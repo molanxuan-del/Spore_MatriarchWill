@@ -146,7 +146,7 @@ public final class Wave0ContractTest {
     private static void governance() throws Exception {
         var g = GovernanceSnapshot.defaults();
         var json = g.toJson();
-        check(json.size() == 119 && json.size() == GovernanceSnapshot.class.getRecordComponents().length, "config coverage");
+        check(json.size() == 129 && json.size() == GovernanceSnapshot.class.getRecordComponents().length, "config coverage");
         var guide = Path.of("docs","SERVER-ADMIN-GUIDE.md");
         if (Files.exists(guide)) {
             var listed = new JsonObject();
@@ -156,7 +156,17 @@ public final class Wave0ContractTest {
                 check(!listed.has(parts[1]), "duplicate governance documentation " + parts[1]);
                 listed.add(parts[1], com.google.gson.JsonParser.parseString(parts[3]));
             }
-            check(json.equals(listed), "default values in admin guide do not match the governance snapshot");
+            check(json.equals(listed) && List.copyOf(json.keySet()).equals(List.copyOf(listed.keySet())),
+                    "default keys, order or values differ in the admin guide");
+            var toml=new JsonObject();
+            for (String line : Files.readAllLines(guide.resolveSibling("matriarchwill-common.toml"))) {
+                if (line.isBlank() || line.startsWith("#")) continue;
+                var pair=line.split(" = ",2);
+                check(pair.length==2 && !toml.has(pair[0]),"bad TOML example");
+                toml.add(pair[0],com.google.gson.JsonParser.parseString(pair[1]));
+            }
+            check(json.equals(toml) && List.copyOf(json.keySet()).equals(List.copyOf(toml.keySet())),
+                    "default keys, order or values differ in the TOML example");
         }
         for (var component : GovernanceSnapshot.class.getRecordComponents()) {
             Object value = component.getAccessor().invoke(g);
@@ -174,6 +184,21 @@ public final class Wave0ContractTest {
         check(g.vaultInitialB() == 120 && g.vaultBaseCapB() + g.vaultPerMindCapB() * 2 == 2400
                 && g.queenPassiveBPerMin() + 2 * g.mindTributeBPerMin() + 3 * g.cradleTributeTier1BPerMin() == 46,
                 "vault and income");
+        check(g.supplyFreeRadiusBlocks()==256 && g.supplyLossStepBlocks()==256
+                && g.supplyLossPerStep()==0.08 && g.supplyLossMax()==0.40 && g.relayHopLoss()==0.03
+                && g.relayLossMax()==0.20 && g.transferSpeedBlocksPerSec()==40.0 && g.relaySpeedBlocksPerSec()==80.0
+                && g.transferMinDelayTicks()==40 && g.transferAbortLossRatio()==0.50,"supply network defaults");
+        for (String field:List.of("transfer_min_delay_ticks","relay_speed_blocks_per_sec",
+                "supply_free_radius_blocks","supply_loss_step_blocks","transfer_speed_blocks_per_sec")) {
+            var bad=json.deepCopy();
+            bad.addProperty(field,0);
+            reject(() -> GovernanceSnapshot.fromJson(bad));
+        }
+        for (String field:List.of("supply_loss_per_step","supply_loss_max","relay_hop_loss","relay_loss_max","transfer_abort_loss_ratio")) {
+            var bad=json.deepCopy();
+            bad.addProperty(field,1.01);
+            reject(() -> GovernanceSnapshot.fromJson(bad));
+        }
         check(g.hatchSlots(2,10) == 17 && g.hatchSlots(0,0)==3 && g.hatchMaxConcurrentSlots()==0
                 && g.hatchTicks(UnitTier.NORMAL)==200 && g.hatchTicks(UnitTier.EVOLVED)==400
                 && g.hatchTicks(UnitTier.SPECIAL)==500 && g.hatchTicks(UnitTier.HYPER)==800

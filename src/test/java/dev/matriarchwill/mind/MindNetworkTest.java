@@ -16,11 +16,19 @@ public final class MindNetworkTest {
     private static String transfer(String... legs) { return "{'transfers':["+String.join(",",legs)+"]}"; }
     public static void main(String[] args) throws Exception {
         var f = new Fixture();
+        f.minds.queen("overworld",new dev.matriarchwill.api.WorldBridgePort.BlockPos(600,0,0));
         f.node("n1",10,6,false); f.node("n2",3,0,false);
         long sum = total(f);
         String batch = transfer(leg("vault","n2",S+1),leg("n2","n1",2*S+1),leg("n1","vault",S+1));
         var result = f.call("transfer_biomass","move",batch);
-        assert result.accepted() && result.chargedE()==S && total(f)==sum;
+        assert result.accepted() && result.chargedE()==S && result.applied()==null && total(f)==sum-(4*S+3);
+        assert f.minds.node("n1").balance==9*S-1 && f.minds.node("n2").balance==S-1;
+        assert f.minds.transfers().save().pending().size()==3;
+        f.minds.tickStart(40);
+        assert total(f)==sum-(4*S+3);
+        f.minds.tickStart(41);
+        f.minds.tickStart(41);
+        f.now=42;
         assert f.minds.node("n1").balance==11*S && f.minds.node("n2").balance==2*S;
         var json = parse(batch.replace((char)39,(char)34));
         var replay = f.minds.transfers().batch(f.context("transfer_biomass","move",json),json);
@@ -46,16 +54,20 @@ public final class MindNetworkTest {
         JsonObject g=f.config.toJson(); g.addProperty("cost_transfer_e",0);
         f.config=GovernanceSnapshot.fromJson(g);
         assert f.call("transfer_biomass","free",transfer(leg("vault","n1",1))).chargedE()==0;
+        assert f.minds.node("n1").balance==11*S;
+        f.minds.tickStart(f.now+40);
+        f.now+=41;
         assert f.minds.node("n1").balance==11*S+1;
         assert f.call("assign_research","lab","{'action':'assign','node_ref':'n1'}").chargedE()==4*S;
         assert f.ledger.enroll("lastSoldier",new dev.matriarchwill.economy.UpkeepTracker.Member(
                 dev.matriarchwill.core.UnitTier.EVOLVED,true,false,1));
         f.ledger.upkeep().leave("lastSoldier",false);
-        f.minds.tickEnd(5);
+        f.minds.tickEnd(f.now);
         assert f.minds.researchNode().orElseThrow().equals("n1");
         Fixture restored=new Fixture();
         restored.minds.restore("queen",f.minds.save("queen"));
         assert restored.minds.researchNode().isEmpty();
+        restored.now=f.now+1;
         restored.node("n1",11,6,false);
         assert restored.minds.researchNode().orElseThrow().equals("n1");
         assert restored.call("assign_research","revoke","{'action':'revoke','node_ref':'n1','expected_rev':1}").accepted();

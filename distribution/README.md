@@ -1,6 +1,6 @@
 # Windows x64 发行 · 0.2.0 / B3.1
 
-正式清单为 30 项工具（24 个 Java 桥接、6 个 Node 私有工具）和 119 项 COMMON 治理配置。
+正式清单为 30 项工具（24 个 Java 桥接、6 个 Node 私有工具）和 129 项 COMMON 治理配置。
 
 在项目根使用 Node >=22.19 和 Windows PowerShell。先按 agent 说明安装生产依赖，使用可信的 Mod JAR 和官方 Node x64 ZIP。指定一个新的输出目录。
 

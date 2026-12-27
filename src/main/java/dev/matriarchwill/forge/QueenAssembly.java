@@ -89,6 +89,7 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
                 () -> world.entity("queen").flatMap(world.adapter()::readMatriarchHeat).orElse(null),
                 () -> status().map(s -> s.sample().heatOpening()).orElse(false));
         ledger.cooling(this::coolingJson);
+        ledger.incomeRoute((ref,g) -> minds.toVault(world.supplyPosition(ref),g));
         var services = new QueenCore.Services(ledger,minds,production,perception,vision,legion,fire,behavior,
                 evolution,feedback,new VentHeatToolHandler(tools,cooling));
         core = new QueenCore(tools,blocks,adapters,config,world.auth,world,this,tickets,services,this,heat,ledger::totals);
@@ -138,6 +139,8 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
         fire.releaseStopped();
         minds.connected(active());
         if (!active()) return;
+        var origin=world.queenSite();
+        if (origin!=null) minds.queen(origin.dimension(),origin.center());
         world.refresh(false);
         ledger.towers(world.towers());
         legion.beginPaths(tick);
@@ -165,7 +168,8 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
         if (!old.queenEpoch().equals(scope.queenEpoch())) return;
         legion.stopAll(tick);
         production.revoke();
-        minds.reignChanged();
+        if (world.auth.owner()==null || !old.queenEpoch().equals(world.auth.scopes().queenEpoch())) minds.reignChanged();
+        else minds.connected(false);
         cooling.close();
         vision.close();
         listed.forEach(core.overview()::revoke);

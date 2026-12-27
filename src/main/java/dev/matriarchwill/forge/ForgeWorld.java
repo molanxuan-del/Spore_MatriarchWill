@@ -148,6 +148,11 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
             }
         }
     }
+    private void lostMind(String ref) {
+        if (ref==null) return;
+        accounts.lost(ref);
+        stack.minds.lost(ref);
+    }
     void leave(Entity entity) {
         requireMainThread();
         tactics.leave(entity);
@@ -158,10 +163,12 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
             scans.remove(ref);
             tactics.remove(ref);
             if (e.getRemovalReason()==Entity.RemovalReason.KILLED || e.isDeadOrDying()) {
-                stack.minds.lost(ref);
+                if (species(e).equals(OrganKind.PROTO.id())) lostMind(ref);
                 stack.legion.lost(ref);
                 produced.remove(e.getUUID());
                 if (OrganKind.recyclable(species(e))) stack.ledger.recycle(ref,true);
+            } else if (e.getRemovalReason()==Entity.RemovalReason.DISCARDED && species(e).equals(OrganKind.PROTO.id())) {
+                lostMind(ref);
             } else stack.minds.offline(ref);
             stack.production.cradle(ref,false);
             if (e instanceof dev.matriarchwill.evolution.MutationDraw.Host) spore.bindMutation(e,null,null,null,this::tick);
@@ -236,6 +243,10 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         return spore.controller(queen,online,tick -> dispatcher.vent(queen,tick));
     }
     @Override List<Boolean> tendrils() { return spore.tendrils(get("queen")); }
+    @Override BlockPos supplyPosition(String ref) {
+        var source=get(ref);
+        return source!=null && ref.equals(authorizedNode(source)) ? block(source.blockPosition()) : null;
+    }
     @Override DeploymentQuoter.Site queenSite() {
         var queen=get("queen");
         return queen==null ? null : new DeploymentQuoter.Site("queen",auth.dimension(),block(queen.blockPosition()));
@@ -283,7 +294,7 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         produced.remove(e.getUUID());
         attempts.remove(e.getUUID());
         priorCradles.remove(ref);
-        if (species(e).equals(OrganKind.PROTO.id())) stack.minds.lost(ref);
+        if (species(e).equals(OrganKind.PROTO.id())) lostMind(ref);
         return true;
     }
     private String authorizedNode(Entity e) {
@@ -315,7 +326,10 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         var cradles=new LinkedHashSet<String>();
         towers=0;
         for (var e : known) {
-            if (!live(e)) continue;
+            if (!live(e)) {
+                if (e.isDeadOrDying() && species(e).equals(OrganKind.PROTO.id())) lostMind(aliases.get(e.getUUID()));
+                continue;
+            }
             String type=species(e);
             if (type.equals("spore:vigil") && domain(e)) towers++;
             if (type.equals("spore:cradle") && authorizedNode(e)!=null) {
@@ -449,7 +463,7 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
                 || parent instanceof LivingEntity carrier && (domain(carrier) || produced.contains(parent.getUUID()));
         if (!known) return;
         if (route==HatchHooks.Route.QUEEN) {
-            if (species(child).equals("spore:matriarch") && parent instanceof LivingEntity) stack.minds.lost(ref(parent));
+            if (species(child).equals("spore:matriarch") && parent instanceof LivingEntity) lostMind(ref(parent));
             return;
         }
         produced.add(child.getUUID());

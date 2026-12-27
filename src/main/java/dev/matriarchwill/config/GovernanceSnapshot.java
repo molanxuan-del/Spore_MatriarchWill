@@ -36,6 +36,17 @@ public record GovernanceSnapshot(
         double cradleTributeTier2BPerMin,
         double cradleTributeTier3BPerMin,
         int chargeProtoConstructorBiomass,
+        // Horizontal logistics, rates and in-transit settlement
+        int supplyFreeRadiusBlocks,
+        int supplyLossStepBlocks,
+        double supplyLossPerStep,
+        double supplyLossMax,
+        double relayHopLoss,
+        double relayLossMax,
+        double transferSpeedBlocksPerSec,
+        double relaySpeedBlocksPerSec,
+        int transferMinDelayTicks,
+        double transferAbortLossRatio,
         // Energy and command seats
         int energyInitial,
         int energyBaseCap,
@@ -158,6 +169,7 @@ public record GovernanceSnapshot(
     private static final GovernanceSnapshot DEFAULTS = new GovernanceSnapshot(
             GriefMode.STANDARD, false, RendererMode.AUTO, false, EchoMode.ITEM,
             120, 1800, 300, 20, 4, 6.0, 3.0, 1.5, 20,
+            256, 256, 0.08, 0.40, 0.03, 0.20, 40.0, 80.0, 40, 0.50,
             18, 100, 20, 0.2, 0.05, 2, 2, 0,
             0, 0, 1, 1, 20, 8, 4,
             0.03, 0.08, 0.2, 0.6, 0.3, 0.25, 0.6,
@@ -176,6 +188,11 @@ public record GovernanceSnapshot(
                 vaultInitialB, vaultBaseCapB, vaultPerMindCapB, queenPassiveBPerMin,
                 mindTributeBPerMin, cradleTributeTier1BPerMin, cradleTributeTier2BPerMin,
                 cradleTributeTier3BPerMin, chargeProtoConstructorBiomass);
+        require(supplyFreeRadiusBlocks>0 && supplyLossStepBlocks>0 && transferMinDelayTicks>0);
+        require(Double.isFinite(transferSpeedBlocksPerSec) && transferSpeedBlocksPerSec>0
+                && Double.isFinite(relaySpeedBlocksPerSec) && relaySpeedBlocksPerSec>0);
+        for (double ratio : new double[]{supplyLossPerStep,supplyLossMax,relayHopLoss,relayLossMax,transferAbortLossRatio})
+            require(ratio >= 0 && ratio <= 1);
         nonNegative(
                 energyInitial, energyBaseCap, energyPerMindCap, energyBaseRegenPerSec,
                 energyPerMindRegenPerSec, directBaseSlots, directPerMindSlots, directPerTowerSlots);

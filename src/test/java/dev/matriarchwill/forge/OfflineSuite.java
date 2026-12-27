@@ -10,6 +10,8 @@ public final class OfflineSuite {
         dev.matriarchwill.economy.QueenLedgerTest.main(args);
         dev.matriarchwill.economy.CradleEconomyTest.main(args);
         dev.matriarchwill.mind.MindNetworkTest.main(args);
+        dev.matriarchwill.mind.SupplyNetworkTest.main(args);
+        dev.matriarchwill.mind.ShipmentTest.main(args);
         dev.matriarchwill.hatch.ProductionTest.main(args);
         dev.matriarchwill.natural.ProtoIncomeTest.main(args);
         dev.matriarchwill.perception.PerceptionTest.main(args);
@@ -24,7 +26,8 @@ public final class OfflineSuite {
         dev.matriarchwill.feedback.ForgeLedgerTest.main(args);
         LaneIAssemblyTest.main(args);
         LaneISlotsTest.main(args);
+        LaneISupplyTest.main(args);
         LaneIForgeTest.main(args);
-        System.out.println("OfflineSuite PASS 20 assertion entry points plus separate Wave0ContractTest");
+        System.out.println("OfflineSuite PASS 23 assertion entry points plus separate Wave0ContractTest");
     }
 }

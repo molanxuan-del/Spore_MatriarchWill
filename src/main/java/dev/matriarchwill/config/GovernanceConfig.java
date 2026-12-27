@@ -35,9 +35,17 @@ public final class GovernanceConfig implements GovernanceProvider {
                 };
                 binding = builder.defineInList(key, value.getAsString(), allowed);
             } else if (value.getAsNumber() instanceof Double) {
-                double maximum = key.equals("cradle_recycle_refund_ratio") ? 0.60
-                        : key.startsWith("cradle_tribute_tier") ? 12.0 : Double.MAX_VALUE;
-                binding = builder.defineInRange(key, value.getAsDouble(), 0.0, maximum);
+                double maximum = switch (key) {
+                    case "supply_loss_per_step","supply_loss_max","relay_hop_loss","relay_loss_max",
+                            "transfer_abort_loss_ratio" -> 1.0;
+                    case "cradle_recycle_refund_ratio" -> 0.60;
+                    default -> key.startsWith("cradle_tribute_tier") ? 12.0 : Double.MAX_VALUE;
+                };
+                double minimum=key.endsWith("_speed_blocks_per_sec") ? Double.MIN_VALUE : 0.0;
+                binding = builder.defineInRange(key, value.getAsDouble(), minimum, maximum);
+            } else if (key.equals("supply_free_radius_blocks") || key.equals("supply_loss_step_blocks")
+                    || key.equals("transfer_min_delay_ticks")) {
+                binding = builder.defineInRange(key, value.getAsInt(), 1, Integer.MAX_VALUE);
             } else if (key.startsWith("hatch_time_")) {
                 binding = builder.defineInRange(key, value.getAsInt(), 1, Integer.MAX_VALUE / 20);
             } else binding = builder.defineInRange(key, value.getAsInt(), 0, Integer.MAX_VALUE);

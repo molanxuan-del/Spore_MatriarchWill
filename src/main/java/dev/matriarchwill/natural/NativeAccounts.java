@@ -19,6 +19,8 @@ public final class NativeAccounts implements MindNetworkManager.Accounts, ProtoI
         this.resolve=resolve; this.authorized=authorized; this.tick=tick;
     }
     public Map<String,Long> carry() { return Map.copyOf(fractional); }
+    /** Never carry fractional deposits from a confirmed-dead incarnation. */
+    public void lost(String ref) { fractional.remove(ref); frozen.add(ref); }
     public void restore(Map<String,Long> saved) {
         require(fractional.isEmpty());
         saved.forEach((ref,b) -> { id(ref); require(b>=0 && b<FIXED_SCALE); });

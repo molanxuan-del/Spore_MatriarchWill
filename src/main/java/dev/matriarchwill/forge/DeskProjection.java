@@ -13,7 +13,7 @@ final class DeskProjection {
     private String displayId(String key, String ref) {
         return labels.computeIfAbsent(key+"/"+ref, ignored -> key + (labels.size()+1));
     }
-    private final Deque<JsonObject> timeline = new ArrayDeque<>(), transfers = new ArrayDeque<>();
+    private final Deque<JsonObject> timeline = new ArrayDeque<>();
 
     DeskProjection(QueenAssembly stack) { this.stack = stack; }
 
@@ -29,24 +29,10 @@ final class DeskProjection {
         row.addProperty("tick",encodeTick(tick));
         row.addProperty("op",op);
         row.addProperty("ok",result.accepted());
-        if (result.accepted()) row.addProperty("stage",Boolean.TRUE.equals(result.observed()) ? "observed"
+        if (result.accepted()) row.addProperty("stage",op.equals("transfer_biomass") ? "in_transit"
+                : Boolean.TRUE.equals(result.observed()) ? "observed"
                 : Boolean.TRUE.equals(result.applied()) ? "applied" : Boolean.TRUE.equals(result.delivered()) ? "delivered" : "accepted");
         append(timeline,row);
-        if (!op.equals("transfer_biomass") || !result.accepted()) return;
-        for (var raw : result.privateResult().getAsJsonArray("results")) {
-            var leg = raw.getAsJsonObject();
-            if (!string(leg,"status").equals("applied")) continue;
-            String from = id(leg,"from"), to = id(leg,"to");
-            if (!from.equals("vault") && !to.equals("vault")) continue;
-            boolean send = from.equals("vault");
-            var movement = new JsonObject();
-            movement.addProperty("tick",encodeTick(tick));
-            movement.addProperty("node_ref",send ? to : from);
-            movement.addProperty("direction",send ? "to_mind" : "to_vault");
-            movement.addProperty("vault_delta_b",string(leg,"vault_delta_b"));
-            movement.addProperty("mind_delta_b",string(leg,"mind_delta_b"));
-            append(transfers,movement);
-        }
     }
 
     private static JsonObject registry(String name, boolean ready) {
@@ -128,9 +114,8 @@ final class DeskProjection {
         var tools = new JsonArray();
         timeline.forEach(tools::add);
         out.add("tools",tools);
-        var entries = new JsonArray();
-        transfers.forEach(entries::add);
-        out.add("transfers",entries);
+        stack.minds.transfers().summary().entrySet().forEach(e -> out.add(e.getKey(),e.getValue()));
+        stack.ledger.lastTribute().ifPresent(t -> out.add("last_tribute",t.json()));
         return out;
     }
 }

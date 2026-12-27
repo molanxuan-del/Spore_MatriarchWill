@@ -18,7 +18,15 @@ public final class LaneAForgeTest {
         config.spec().acceptConfig(tree);
         assert config.reload();
         assert config.current().equals(GovernanceSnapshot.defaults());
-        assert tree.size() == 119;
+        assert tree.size() == 129;
+        var toml=java.nio.file.Path.of("docs",GovernanceConfig.FILE);
+        if (java.nio.file.Files.isRegularFile(toml)) {
+            try {
+                var parsed=new com.electronwill.nightconfig.toml.TomlParser().parse(java.nio.file.Files.readString(toml));
+                assert parsed.valueMap().equals(tree.valueMap());
+                System.out.println("NightConfig TOML 129/129 defaults equal Forge spec");
+            } catch (java.io.IOException e) { throw new AssertionError(e); }
+        }
         assert tree.valueMap().keySet().equals(config.current().toJson().keySet());
         tree.set("structure_grief_mode", "safe_base");
         tree.set("heat_per_energy", 0.875);
@@ -30,12 +38,16 @@ public final class LaneAForgeTest {
         tree.set("cradle_energy_upkeep_per_min", 1.5);
         tree.set("hatch_max_concurrent_slots", 5);
         tree.set("hatch_time_calamity_sec", 150);
+        tree.set("relay_hop_loss",0.04);
+        tree.set("transfer_min_delay_ticks",60);
+        tree.set("transfer_abort_loss_ratio",0.75);
         config.spec().afterReload();
         assert config.reload();
         var good = config.current();
         assert good.structureGriefMode() == GriefMode.SAFE_BASE && good.heatPerEnergy() == 0.875;
         assert good.maxCommandsPerTick() == 3 && good.mindCoolingPerSec() == 2.5
                 && good.chestOpenBonusCoolingPerSec() == 7.5 && good.chestCloseDelayTicks() == 60;
+        assert good.relayHopLoss()==0.04 && good.transferMinDelayTicks()==60 && good.transferAbortLossRatio()==0.75;
         assert good.cradleTributeTier3BPerMin()==1.25 && good.cradleEnergyUpkeepPerMin()==1.5
                 && good.hatchSlots(2,10)==5 && good.hatchTimeCalamitySec()==150;
         tree.set("cradle_recycle_refund_ratio", 0.61);

@@ -25,7 +25,18 @@ public final class LaneIForgeTest {
     }
     private static void legacy(CompoundTag snapshot) {
         CompoundTag old=snapshot.copy();
+        var legacyMind=section(old,"mind_receipts");
+        legacyMind.remove("shipments");
+        for (var raw:legacyMind.getAsJsonArray("nodes")) raw.getAsJsonObject().remove("lost");
+        section(old,"mind_receipts",legacyMind);
         var config=section(old,"setup_config_snapshot");
+        for(String key : List.of("supply_free_radius_blocks","supply_loss_step_blocks","supply_loss_per_step",
+                "supply_loss_max","relay_hop_loss","relay_loss_max","transfer_speed_blocks_per_sec",
+                "relay_speed_blocks_per_sec","transfer_min_delay_ticks","transfer_abort_loss_ratio")) config.remove(key);
+        assert config.size()==119;
+        section(old,"setup_config_snapshot",config);
+        var patch1=QueenData.load(old);
+        assert !patch1.quarantined() && patch1.setupSnapshot().toJson().size()==129;
         config.keySet().removeIf(k -> k.startsWith("cradle_") || k.startsWith("hatch_") || k.equals("cost_organ_cradle_e"));
         config.addProperty("cradle_tribute_b_per_min",6);
         config.addProperty("hatch_base_rate",6);
@@ -56,7 +67,7 @@ public final class LaneIForgeTest {
         object(ledger,"sources").add("CRADLE/legacy",parse("{'tick':8,'fraction':6}".replace((char)39,'"')));
         section(old,"vault",vault);
         var restored=QueenData.load(old);
-        assert !restored.quarantined() && restored.setupSnapshot().toJson().size()==119;
+        assert !restored.quarantined() && restored.setupSnapshot().toJson().size()==129;
         try(var a=load(restored)) {
             assert a.production.save().queue().active().get(0).elapsed()==8;
             assert a.ledger.save().sources().get("CRADLE/legacy").fraction()==6*FIXED_SCALE;
@@ -143,6 +154,13 @@ public final class LaneIForgeTest {
             assert a.fire.unknown("oambiguous");
             a.fire.cancel("oambiguous",10);
             tag=data.save(new CompoundTag());
+            var shipments=object(section(tag,"mind_receipts"),"shipments").getAsJsonArray("pending");
+            assert shipments.size()==1;
+            var movement=shipments.get(0).getAsJsonObject();
+            for(String field:List.of("transfer_id","from","to","amount_b","distance_loss_b","net_deliver_b",
+                    "route_mode","relay_node_refs","start_tick","arrive_tick")) assert movement.has(field):field;
+            assert movement.get("start_tick").getAsLong()==2 && movement.get("arrive_tick").getAsLong()==42;
+            assert movement.get("net_deliver_b").getAsLong()==120001;
             for (var key : QueenData.Section.values()) assert tag.getByteArray(key.key()).length>2 : key;
             reservedB=a.core.balance().reservedB();
             reservedE=a.core.balance().reservedE();
@@ -162,7 +180,7 @@ public final class LaneIForgeTest {
             a.core.start(11);
             assert a.minds.researchNode().orElseThrow().equals("m1") && a.evolution.active("m1");
             var row=ok(a,"query_minds","funds","{}").privateResult().getAsJsonArray("minds").get(0).getAsJsonObject();
-            assert amount(row,"balance_b")==13*FIXED_SCALE+1 && integer(row,"active_rules_count")==1;
+            assert amount(row,"balance_b")==12*FIXED_SCALE && a.minds.transfers().save().pending().size()==1 && integer(row,"active_rules_count")==1;
             var close=ok(a,"vent_heat","check","{'action':'status'}").privateResult();
             assert flag(close,"heat_opening") && tick(close,"close_ready_tick")==82 : close;
             var proof=new BombardReceipt("oambiguous","u1",1,false,false,null);
@@ -170,7 +188,12 @@ public final class LaneIForgeTest {
             a.fire.recordShot(proof,11);
             assert a.core.balance().reservedB()==8*FIXED_SCALE && a.core.balance().reservedE()==0;
             a.core.end();
-            run(a,12,401);
+            run(a,12,41);
+            assert a.minds.transfers().save().pending().size()==1;
+            run(a,42,42);
+            assert a.minds.transfers().save().pending().isEmpty();
+            assert amount(a.minds.summary().get(0).getAsJsonObject(),"balance_b")==13*FIXED_SCALE+1;
+            run(a,43,401);
             assert a.production.queueLength()==1;
             run(a,402,425);
             assert a.production.queueLength()==0 && a.core.balance().reservedB()==0;
@@ -178,6 +201,6 @@ public final class LaneIForgeTest {
             assert !a.core.balance().opening();
             assert !QueenData.load(restored.save(new CompoundTag())).quarantined();
         }
-        System.out.println("Lane I PASS 109/112 upgrade, concurrent slots, post-restart refund, 13 populated NBT partitions, reservations, fractional mind, templates, batch, vent and hatch resume");
+        System.out.println("Lane I PASS 109/112/119 upgrade, concurrent slots, post-restart refund, 13 populated NBT partitions, reservations, fractional mind, templates, batch, vent and hatch resume");
     }
 }

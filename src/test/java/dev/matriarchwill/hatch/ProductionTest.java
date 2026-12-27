@@ -83,8 +83,15 @@ public final class ProductionTest implements DeploymentQuoter.Catalog, Productio
         var blind=f.call("deploy_and_produce","blind",far.replace("'action':'quote'","'action':'deploy_organ','allow_out_of_range':true"));
         assert blind.accepted() && last.pos().equals(new BlockPos(-2,65,0));
         f.node("n1",50,0,false);
-        var support=f.call("support_mind","support","{'ability':'deploy_organ','node_ref':'n1','params':{'kind':'spore:vigil'}}");
-        assert support.accepted() && support.chargedB()==40*S && last.pos().x()==600;
+        String request="{'ability':'deploy_organ','node_ref':'n1','params':{'kind':'spore:vigil'}}";
+        try {
+            f.call("support_mind","underfunded",request);
+            throw new AssertionError("remote support must include the 16% surcharge");
+        } catch (ProtocolException expected) { assert expected.error()==PublicError.BUDGET_LIMIT; }
+        assert f.ledger.biomass()==42*S && f.ledger.transferIn(10*S);
+        var support=f.call("support_mind","support",request);
+        assert support.accepted() && support.chargedB()==40*S+40*S*16/100 && last.pos().x()==600;
+        assert string(object(support.privateResult(),"quote"),"zone_tier").equals("mind_zone");
         assert f.ledger.upkeep().used()==0;
         assert !f.call("support_mind","pulse","{'ability':'observe_pulse','node_ref':'n1','params':{}}").accepted();
         for(var kind:OrganKind.values()) {

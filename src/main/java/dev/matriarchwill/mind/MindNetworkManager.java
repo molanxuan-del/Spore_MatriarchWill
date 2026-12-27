@@ -2,6 +2,7 @@ package dev.matriarchwill.mind;
 
 import com.google.gson.*;
 import dev.matriarchwill.api.MindNetworkService;
+import dev.matriarchwill.config.GovernanceSnapshot;
 import dev.matriarchwill.api.WorldBridgePort.BlockPos;
 import dev.matriarchwill.core.Envelope.*;
 import dev.matriarchwill.economy.QueenLedger;
@@ -30,8 +31,8 @@ public final class MindNetworkManager implements MindNetworkService {
     static final class Node {
         Sample sample;
         long balance, earmarked, changed = -1, transferred = -1;
-        boolean loaded;
-        boolean active() { return loaded && sample.linked && !sample.dormant; }
+        boolean loaded, lost;
+        boolean active() { return loaded && !lost && sample.linked && !sample.dormant; }
         long reserved() { return Math.min(balance, sample.reserved + Math.min(earmarked, balance - sample.reserved)); }
         long free() { return balance - reserved(); }
     }
@@ -42,6 +43,32 @@ public final class MindNetworkManager implements MindNetworkService {
     private String research;
     private int revision;
     private boolean linked = true;
+    private String dimension;
+    private BlockPos vault;
+    public void queen(String dimension, BlockPos origin) {
+        this.dimension=Objects.requireNonNull(dimension);
+        vault=Objects.requireNonNull(origin);
+    }
+    public BlockPos queenPos(String dim) {
+        if (!linked || vault==null || !dimension.equals(dim)) throw new ProtocolException(PublicError.NOT_AVAILABLE);
+        return vault;
+    }
+    BlockPos position(String ref) {
+        if ("vault".equals(ref)) return queenPos(dimension);
+        var sample=active(ref).sample;
+        queenPos(sample.dimension);
+        return sample.pos;
+    }
+    public SupplyNetwork.Route route(BlockPos from, BlockPos to, GovernanceSnapshot g) {
+        if (from==null || to==null || !linked) throw new ProtocolException(PublicError.NOT_AVAILABLE);
+        Map<String,BlockPos> online=new TreeMap<>();
+        for(var node:nodes.values()) if (node.active() && node.sample.dimension.equals(dimension))
+            online.put(node.sample.ref,node.sample.pos);
+        return SupplyNetwork.resolveRoute(from,to,online,g);
+    }
+    public SupplyNetwork.Route toVault(BlockPos source,GovernanceSnapshot g) {
+        return route(source,queenPos(dimension),g);
+    }
     private java.util.function.BooleanSupplier trialFree = () -> true;
     public void trialFree(java.util.function.BooleanSupplier free) { trialFree = Objects.requireNonNull(free); }
     private final MindRuleEngine rules;
@@ -56,10 +83,12 @@ public final class MindNetworkManager implements MindNetworkService {
         this.support = support;
         rules = new MindRuleEngine(this, actions);
         transfers = new BidirectionalTransferService(this, ledger);
+        ledger.logistics(transfers::inboundVault,transfers::summary);
         handlers = MindToolHandlers.create(registry, this, ledger);
     }
-    public record SavedNode(Sample sample, long changed, long transferred) {}
-    public record State(String reign, List<SavedNode> nodes, String research, int revision, MindRuleEngine.State rules) {
+    public record SavedNode(Sample sample, long changed, long transferred,boolean lost) {}
+    public record State(String reign, List<SavedNode> nodes, String research, int revision, MindRuleEngine.State rules,
+                        BidirectionalTransferService.State shipments) {
         public State { id(reign); nodes=List.copyOf(nodes); }
     }
     public State save(String reign) {
@@ -67,15 +96,18 @@ public final class MindNetworkManager implements MindNetworkService {
         for (Node n : nodes.values()) {
             var s=n.sample;
             saved.add(new SavedNode(new Sample(s.ref,s.region,s.dimension,s.pos,s.linked,s.dormant,n.balance,
-                    Math.min(n.balance,s.reserved),s.tick),n.changed,n.transferred));
+                    Math.min(n.balance,s.reserved),s.tick),n.changed,n.transferred,n.lost));
         }
-        return new State(reign,saved,research,revision,rules.save());
+        return new State(reign,saved,research,revision,rules.save(),transfers.save());
     }
     /** Saved balances remain stale until the same incarnation has been sampled live. */
     public void restore(String reign, State state) {
         require(nodes.isEmpty() && state.revision>=0);
         for (var n : state.nodes) {
+            require(!nodes.containsKey(n.sample.ref));
             sample(n.sample);
+            nodes.get(n.sample.ref).lost=n.lost;
+            require(!n.lost || n.sample.balance==0 && n.sample.reserved==0);
             nodes.get(n.sample.ref).changed=n.changed;
             nodes.get(n.sample.ref).transferred=n.transferred;
             offline(n.sample.ref);
@@ -84,11 +116,12 @@ public final class MindNetworkManager implements MindNetworkService {
             research=state.research;
             revision=state.revision;
             rules.restore(state.rules);
+            if (state.shipments!=null) transfers.restore(state.shipments);
         }
     }
     public void sample(Sample value) {
         Node node = nodes.computeIfAbsent(value.ref, k -> new Node());
-        if (node.sample != null && value.tick < Math.max(node.sample.tick, node.changed)) return;
+        if (node.lost || node.sample != null && value.tick < Math.max(node.sample.tick, node.changed)) return;
         node.sample = value;
         node.loaded = true;
         node.balance = value.balance;
@@ -98,9 +131,19 @@ public final class MindNetworkManager implements MindNetworkService {
         if (node != null) node.loaded = false;
     }
     public void lost(String ref) {
-        offline(ref);
+        Node n=nodes.get(ref);
+        if (n==null || n.lost) return;
         rules.remove(ref);
+        n.loaded=false;
+        n.lost=true;
+        n.balance=n.earmarked=0;
+        var s=n.sample;
+        n.sample=new Sample(s.ref,s.region,s.dimension,s.pos,false,true,0,0,s.tick);
         if (Objects.equals(research, ref)) { research = null; revision++; }
+    }
+    boolean destroyed(String ref) {
+        Node n=nodes.get(ref);
+        return n!=null && n.lost;
     }
     public void connected(boolean queenActive) { linked = queenActive; }
     public void reignChanged() {
@@ -134,22 +177,28 @@ public final class MindNetworkManager implements MindNetworkService {
             var n = nodes.get(ref);
             n.balance = b;
             n.changed = tick;
+            var s=n.sample;
+            n.sample=new Sample(s.ref,s.region,s.dimension,s.pos,s.linked,s.dormant,b,Math.min(b,s.reserved),tick);
         });
         return true;
     }
     @Override public List<QueenToolHandler> handlers() { return handlers; }
-    @Override public int onlineCount() { return linked ? (int)nodes.values().stream().filter(Node::active).count() : 0; }
-    @Override public boolean online(String ref) { return linked && nodes.containsKey(ref) && nodes.get(ref).active(); }
+    private boolean currentDimension(Node n) { return dimension==null || dimension.equals(n.sample.dimension); }
+    @Override public int onlineCount() { return linked ? (int)nodes.values().stream().filter(Node::active).filter(this::currentDimension).count() : 0; }
+    @Override public boolean online(String ref) { return linked && nodes.containsKey(ref) && nodes.get(ref).active() && currentDimension(nodes.get(ref)); }
     public static boolean inside(BlockPos a, BlockPos b, int horizontal, int vertical) {
         return Math.abs((long)a.x()-b.x()) <= horizontal && Math.abs((long)a.z()-b.z()) <= horizontal
                 && Math.abs((long)a.y()-b.y()) <= vertical;
     }
     @Override public boolean covers(String dimension, BlockPos pos) {
-        return linked && nodes.values().stream().anyMatch(n -> n.active() && n.sample.dimension.equals(dimension)
+        return linked && nodes.values().stream().anyMatch(n -> n.active() && currentDimension(n) && n.sample.dimension.equals(dimension)
                 && inside(n.sample.pos, pos, 128, 128));
     }
     @Override public Optional<String> researchNode() {
         return Optional.ofNullable(research).filter(this::online);
+    }
+    @Override public void tickStart(long now) {
+        if (linked) transfers.advance(now);
     }
     @Override public void tickEnd(long now) { rules.tick(now, config.current()); }
     JsonObject assign(JsonObject args) {
@@ -173,8 +222,13 @@ public final class MindNetworkManager implements MindNetworkService {
         return online(node) ? Optional.of(nodes.get(node).sample) : Optional.empty();
     }
     public List<String> onlineRefs() { return nodes.keySet().stream().filter(this::online).toList(); }
-    public JsonArray summary() { return query(new JsonObject()).getAsJsonArray("minds"); }
+    public JsonArray summary() { return rows(new JsonObject()).getAsJsonArray("minds"); }
     JsonObject query(JsonObject args) {
+        var out=rows(args);
+        transfers.summary().entrySet().forEach(e -> out.add(e.getKey(),e.getValue()));
+        return out;
+    }
+    private JsonObject rows(JsonObject args) {
         Set<String> filter = new HashSet<>();
         if (args.has("node_refs")) for (var v : args.getAsJsonArray("node_refs")) filter.add(id(v.getAsString()));
         long below = args.has("low_balance_below_b") ? amount(args,"low_balance_below_b") : Long.MAX_VALUE;
@@ -195,7 +249,7 @@ public final class MindNetworkManager implements MindNetworkService {
             r.addProperty("node_ref", s.ref);
             r.addProperty("online", online(s.ref));
             r.addProperty("sampled_tick", encodeTick(s.tick));
-            if (!linked || !n.loaded || !s.linked) continue;
+            if (!linked || !n.loaded || !s.linked || !currentDimension(n)) continue;
             r.addProperty("dormant", s.dormant);
             r.addProperty("region_ref", s.region);
             r.addProperty("coverage_radius", 128);

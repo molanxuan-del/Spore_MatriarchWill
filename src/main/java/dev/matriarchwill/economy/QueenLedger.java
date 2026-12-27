@@ -2,6 +2,7 @@ package dev.matriarchwill.economy;
 
 import com.google.gson.JsonObject;
 import dev.matriarchwill.api.EconomyService;
+import dev.matriarchwill.mind.SupplyNetwork;
 import dev.matriarchwill.config.GovernanceSnapshot;
 import dev.matriarchwill.core.Envelope.*;
 import dev.matriarchwill.core.OverviewToolHandlers.Totals;
@@ -25,9 +26,27 @@ public final class QueenLedger implements EconomyService {
     public record State(long vault, long energy, long lastTick, long serial, List<Hold> holds,
                         Map<String,Income> sources, UpkeepTracker.State upkeep, Map<String,Long> recycling,
                         long unresolvedB, long unresolvedE, long cradleRemainder,
-                        long lastRefundedB, long lastFreedEnergy) {
+                        long lastRefundedB, long lastFreedEnergy, Tribute lastTribute) {
         public State { holds = List.copyOf(holds); sources = Map.copyOf(sources); recycling = Map.copyOf(recycling); }
     }
+    public record Tribute(long tick, long gross, long credited, long loss, String mode, int hops) {
+        public Tribute { require(tick>=0 && gross==FIXED_SCALE && loss>=0 && credited>=0 && gross-loss==credited
+                && ("direct".equals(mode) || "relay".equals(mode)) && hops>=0); }
+        public JsonObject json() {
+            var row=new JsonObject();
+            row.addProperty("tick",encodeTick(tick));
+            row.addProperty("local_debited_b",encodeFixed(gross));
+            row.addProperty("vault_credited_b",encodeFixed(credited));
+            row.addProperty("distance_loss_b",encodeFixed(loss));
+            row.addProperty("route_mode",mode);
+            row.addProperty("relay_hops",hops);
+            return row;
+        }
+    }
+    private Tribute lastTribute;
+    private LongSupplier inbound = () -> 0;
+    private Supplier<JsonObject> logistics=JsonObject::new;
+    private BiFunction<String,GovernanceSnapshot,SupplyNetwork.Route> incomeRoute;
     private final GovernanceProvider config;
     private final ToolRegistry registry;
     private final Map<String,Income> sources = new HashMap<>();
@@ -67,6 +86,7 @@ public final class QueenLedger implements EconomyService {
             require(saved.cradleRemainder >= 0 && saved.cradleRemainder < 1200);
             cradleRemainder = saved.cradleRemainder;
             require(saved.lastRefundedB>=0 && saved.lastFreedEnergy>=0);
+            lastTribute=saved.lastTribute;
             refunded=saved.lastRefundedB;
             freed=saved.lastFreedEnergy;
             sources.putAll(saved.sources());
@@ -86,7 +106,7 @@ public final class QueenLedger implements EconomyService {
         }
     }
     public State save() { return new State(vault, energy, lastTick, serial, List.copyOf(holds.values()), sources,
-            upkeep.save(),recycling.save(),unresolvedB,unresolvedE,cradleRemainder,refunded,freed); }
+            upkeep.save(),recycling.save(),unresolvedB,unresolvedE,cradleRemainder,refunded,freed,lastTribute); }
     public boolean holds(BudgetReservation ticket) { return lookup(ticket) != null; }
     public long capacityB() { return cap; }
     public long capacityE() { return energyCap; }
@@ -94,7 +114,21 @@ public final class QueenLedger implements EconomyService {
     public long energy() { return energy; }
     public long availableB() { return vault - heldB; }
     public long availableE() { return energy - heldE; }
-    public long space() { return Math.max(0, cap - vault); }
+    /** Incoming shipments have priority over new credits. Outgoing reservations remain unspendable. */
+    public long space() { return Math.max(0,Math.max(0,cap-vault)-inbound.getAsLong()); }
+    public boolean acceptInbound(long amount) {
+        if (amount < 0 || amount>inbound.getAsLong() || amount>Math.max(0,cap-vault)) return false;
+        vault+=amount;
+        return true;
+    }
+    public void logistics(LongSupplier pending, Supplier<JsonObject> summary) {
+        inbound=Objects.requireNonNull(pending);
+        logistics=Objects.requireNonNull(summary);
+    }
+    public void incomeRoute(BiFunction<String,GovernanceSnapshot,SupplyNetwork.Route> router) {
+        incomeRoute=Objects.requireNonNull(router);
+    }
+    public Optional<Tribute> lastTribute() { return Optional.ofNullable(lastTribute); }
     public UpkeepTracker upkeep() { return upkeep; }
     public RecycleGuard recycling() { return recycling; }
     public void towers(int active) { require(active >= 0); towers = active; }
@@ -154,6 +188,7 @@ public final class QueenLedger implements EconomyService {
     public void newReign() {
         recycling.newReign();
         refunded=freed=0;
+        lastTribute=null;
     }
     public void recycledOrgan(String ref, boolean wasSustained) {
         var g=config.current();
@@ -213,8 +248,12 @@ public final class QueenLedger implements EconomyService {
                         : g.cradleTributeTier3BPerMin()));
         int part = previous.fraction + step;
         sources.put(source, new Income(tick, part % period, receipt));
-        if (part < period || space() < FIXED_SCALE || !debitLocalPoint.getAsBoolean()) return false;
-        vault += FIXED_SCALE;
+        if (part < period || incomeRoute==null) return false;
+        var route=incomeRoute.apply(ref,g);
+        long loss=route.loss(FIXED_SCALE), net=FIXED_SCALE-loss;
+        if (space()<net || !debitLocalPoint.getAsBoolean()) return false;
+        vault += net;
+        lastTribute=new Tribute(tick,FIXED_SCALE,net,loss,route.mode(),route.relayNodeRefs().size());
         return true;
     }
     @Override public void recordNaturalIncome(String receipt, IncomeSource kind, String ref, int gain, long tick) {
@@ -320,6 +359,8 @@ public final class QueenLedger implements EconomyService {
     public Totals totals(GovernanceSnapshot g) {
         Float current = heat.get();
         var telemetry=cooling.get().deepCopy();
+        logistics.get().entrySet().forEach(e -> telemetry.add(e.getKey(),e.getValue()));
+        if (lastTribute!=null) telemetry.add("last_tribute",lastTribute.json());
         productionTelemetry().entrySet().forEach(e -> telemetry.add(e.getKey(),e.getValue()));
         return new Totals(vault, heldB, cap, toFixed(g.queenPassiveBPerMin()), upkeep.rate(g),
                 energy, heldE, energyCap, energyRate(g), current == null ? 0 : current, opening.getAsBoolean(),

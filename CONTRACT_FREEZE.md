@@ -1,6 +1,6 @@
 # 母皇意志 B3.1 冻结契约
 
-本仓为 `dev.matriarchwill` 的独立开发基线。版本 `0.2.0`，协议 `schema=1`。当前合编版共 30 项工具、119 项治理配置。Forge 与离线驱动共用 `QueenAssembly` 装配，使用不同的世界和渲染入口。
+本仓为 `dev.matriarchwill` 的独立开发基线。版本 `0.2.0`，协议 `schema=1`。当前合编版共 30 项工具、129 项治理配置。Forge 与离线驱动共用 `QueenAssembly` 装配，使用不同的世界和渲染入口。
 
 ## 写入边界
 
@@ -44,7 +44,7 @@ Mixin JSON 位于 `src/main/resources/matriarchwill.<域>.mixins.json`，类放�
 | registry | `QueenToolHandler`、`ToolSpec`、`ToolContext`、`ToolRegistry` | quote 只读，execute 收已核定预留，禁止用消耗性原生调用询价 |
 | registry | `ConditionBlock`、`ActionBlock`、`RuleEvalContext`、`PriorityRule.Block`、`TacticalDirective`、`BehaviorBlockRegistry` | 注册 IF / THEN，按合法感官、能力、冲突和治理条件筛选 |
 | registry | `ModAdapter`、`SpeciesClassification`、`SpawnParams`、`SpawnReceipt`、`BombardAim`、`BombardConfig`、`BombardReceipt`、`AdapterRegistry` | 原生 Entity、Level 由 Object 临时传递，位置用 `WorldBridgePort.BlockPos`。未知入世、发射结果待核账 |
-| registry / config | `GovernanceProvider`、`GovernanceRegistry`、`GovernanceSnapshot` | `GovernanceConfig` 校验 119 项 TOML 快照后通过 `GovernanceRegistry` 原子发布，各领域每次事务只读取一次 current()。JSON 用 snake_case，Java 用 camelCase |
+| registry / config | `GovernanceProvider`、`GovernanceRegistry`、`GovernanceSnapshot` | `GovernanceConfig` 校验 129 项 TOML 快照后通过 `GovernanceRegistry` 原子发布，各领域每次事务只读取一次 current()。JSON 用 snake_case，Java 用 camelCase |
 
 ## 构建与安全
 
@@ -60,3 +60,7 @@ node build-source.cjs --jdk "<JDK17>" --gradle "<Gradle8.13>" --forge-cache "<�
 纯 Java 测试在仓库根目录按 `.github/workflows/ci.yml` 的 `-sourcepath` 选取依赖。类路径仅加 Gson 2.10，用 `java -ea` 运行 `Wave0ContractTest` 和 `LaneIAssemblyTest`。带 Forge 映射依赖的离线构建还执行 `OfflineSuite`。Pi 0.80.3 从 `createModels()` 实例调用 `models.streamSimple`，不从包顶层导入该方法。
 
 当前门禁全程离线，不启动 Minecraft，不推送。运行依赖、私人配置、原图、档案、构建产物和测试证据不进 Git。
+
+## 补给修订
+
+保持 30 项工具、schema 1 和 13 个存档分区。`transfer_biomass` 改为发出即扣、在途不可撤回、START 才入账。心智节点需明确区分 `offline` 和 `lost`。路由仅使用可信短号与服务端采样坐标。对外仅给距离、路径短号和金额明细。`deploy_and_produce` 的报价将核心、远方心智辖区和盲投区分开，`support_mind` 由总仓付款时沿用相同规则。129 个 COMMON 键与默认值见 `docs/matriarchwill-common.toml` 和管理员手册。

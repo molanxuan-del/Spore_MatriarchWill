@@ -6,6 +6,7 @@ import dev.matriarchwill.config.GovernanceSnapshot;
 import dev.matriarchwill.core.*;
 import dev.matriarchwill.core.Envelope.ToolQuote;
 import dev.matriarchwill.mind.MindNetworkManager;
+import dev.matriarchwill.mind.SupplyNetwork;
 import dev.matriarchwill.registry.ToolContext;
 import java.math.*;
 import java.util.Optional;
@@ -32,6 +33,10 @@ public final class DeploymentQuoter {
             if (delivered==0) return 0;
             var d = price.details();
             long location = amount(d,"placement_b");
+            if (d.has("zone_tier") && string(d,"zone_tier").equals("mind_zone")) {
+                return location+SupplyNetwork.portion(delivered*(baseB+extraB),
+                        d.get("loss_ratio").getAsBigDecimal(),RoundingMode.CEILING);
+            }
             if (flag(d,"in_coverage")) return location;
             long content = delivered*((baseB+extraB)/FIXED_SCALE);
             return location + toFixed(Math.max(farMinimum,BigDecimal.valueOf(content)
@@ -152,16 +157,23 @@ public final class DeploymentQuoter {
             }
             default -> throw invalid();
         }
-        boolean covered = local ? MindNetworkManager.inside(site.center,pos,128,128)
-                : MindNetworkManager.inside(site.center,pos,256,64) || minds.covers(site.dimension,pos);
+        // A supported mind is the physical producer, never the origin of treasury-backed resources.
+        if (local && !MindNetworkManager.inside(site.center,pos,128,128)) throw new ProtocolException(PublicError.NOT_AVAILABLE);
+        BlockPos vault=local ? minds.queenPos(site.dimension) : site.center;
+        double distance=SupplyNetwork.distance(vault,pos);
+        boolean core=distance<=g.supplyFreeRadiusBlocks() && Math.abs((long)vault.y()-pos.y())<=64;
+        boolean remote=!core && minds.covers(site.dimension,pos);
+        boolean covered=core || remote;
         if (!covered && (local || !action.equals("quote") && !(a.has("allow_out_of_range") && flag(a,"allow_out_of_range"))))
             throw new ProtocolException(PublicError.NOT_AVAILABLE);
+        var route=remote ? minds.route(vault,pos,g) : null;
         long contentB = (shell ? g.shellBaseB() : 0L) + count*(long)(base+extra);
         long contentE = (shell ? g.shellBaseE() : 0L) + count*(long)unitE;
         long farB = covered ? 0 : Math.max(g.outOfRangeBMin(), BigDecimal.valueOf(contentB)
                 .multiply(BigDecimal.valueOf(g.outOfRangeBMult())).setScale(0,RoundingMode.CEILING).longValueExact());
         int farE = covered ? 0 : g.outOfRangeE();
-        long b = toFixed(Math.addExact(contentB,Math.addExact(farB,locationB)));
+        long distanceB=remote ? SupplyNetwork.portion(toFixed(contentB),route.lossRatio(),RoundingMode.CEILING) : toFixed(farB);
+        long b = Math.addExact(toFixed(contentB+locationB),distanceB);
         long e = toFixed(contentE+locationE+farE);
         long until = c.request().expiresTick();
         var details = new JsonObject();
@@ -173,6 +185,12 @@ public final class DeploymentQuoter {
         details.addProperty("out_of_range_b",encodeFixed(toFixed(farB)));
         details.addProperty("out_of_range_e",encodeFixed(toFixed(farE)));
         details.addProperty("in_coverage",covered);
+        details.addProperty("zone_tier",core ? "queen_core" : remote ? "mind_zone" : "out_of_range");
+        details.addProperty("route_mode",remote ? route.mode() : "direct");
+        details.addProperty("relay_hops",remote ? route.relayNodeRefs().size() : 0);
+        details.addProperty("distance_blocks",distance);
+        details.addProperty("loss_ratio",remote ? route.lossRatio() : BigDecimal.valueOf(core ? 0 : g.outOfRangeBMult()));
+        details.addProperty("distance_surcharge_b",encodeFixed(distanceB));
         details.addProperty("total_b",encodeFixed(b));
         details.addProperty("total_e",encodeFixed(e));
         details.addProperty("quote_expires_tick",encodeTick(until));

@@ -51,11 +51,11 @@ public record MindToolHandlers(ToolSpec spec, MindNetworkManager network, QueenL
                 default -> throw invalid();
             };
             if (op().equals("transfer_biomass") && StreamSupport.stream(result.getAsJsonArray("results").spliterator(),false)
-                    .noneMatch(v -> string(v.getAsJsonObject(),"status").equals("applied"))) {
+                    .noneMatch(v -> string(v.getAsJsonObject(),"status").equals("in_transit"))) {
                 return new ToolOutcome(false,null,false,null,null,0,0,0,PublicError.NOT_AVAILABLE,new JsonObject(),result);
             }
             Integer rev = result.has("rev") ? integer(result,"rev") : null;
-            return new ToolOutcome(true,true,true,null,rev,q.costB(),q.costE(),q.heatDelta(),null,new JsonObject(),result);
+            return new ToolOutcome(true,true,op().equals("transfer_biomass") ? null : Boolean.TRUE,null,rev,q.costB(),q.costE(),q.heatDelta(),null,new JsonObject(),result);
         } catch (ProtocolException ex) { return ToolOutcome.rejected(ex.error()); }
     }
 }

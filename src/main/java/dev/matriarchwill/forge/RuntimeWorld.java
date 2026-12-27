@@ -50,6 +50,7 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
     abstract Optional<VisionDesk.Eye> eye(String ref);
     abstract SporeCoolingController controller(IntSupplier online);
     abstract DeploymentQuoter.Site queenSite();
+    abstract BlockPos supplyPosition(String ref);
     abstract List<Boolean> tendrils();
     abstract boolean newborn(String unit);
     abstract void install();

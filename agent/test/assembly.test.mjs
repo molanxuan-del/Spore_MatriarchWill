@@ -76,6 +76,12 @@ test('full CoreDriver + Pi + desk: vent, pulse, funded transfer, image delivery,
   assert.equal(vent.private_result.cooling_breakdown.mind_bonus_per_sec, 3)
   assert.equal(minds.private_result.minds.length, 2)
   assert.equal(transfer.private_result.total_conserved, true)
+  const shipment = transfer.private_result.results[0]
+  assert.equal(shipment.status, 'in_transit')
+  assert.equal(shipment.route_mode, 'direct')
+  assert.equal(shipment.distance_loss_b, '0')
+  assert.equal(shipment.destination_credited_b, '0')
+  assert.equal(BigInt(shipment.arrive_tick) - BigInt(shipment.start_tick), 40n)
   assert.equal(blocks.private_result.if.length, 16)
   assert.equal(blocks.private_result.then.length, 12)
   const image_id = capture.private_result.image_id
@@ -105,7 +111,7 @@ test('full CoreDriver + Pi + desk: vent, pulse, funded transfer, image delivery,
     const raw = await readFile(join(bridge.dir, 'desk.json'), 'utf8')
     assert(!raw.includes(marker) && !raw.includes(image_id))
     const data = readDeskPanels(raw)
-    return data.vent_heat?.vent_state === 'closing' && data
+    return data.vent_heat?.vent_state === 'closing' && data.transfers?.[0]?.status === 'arrived' && data
   })
   assert.equal(panel.minds.find(m => m.node_ref === 'm1').balance_b, '1560001')
   assert.equal(panel.vent_heat.surviving_tendril_groups, 4)

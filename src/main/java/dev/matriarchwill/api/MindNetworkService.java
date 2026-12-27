@@ -14,6 +14,8 @@ public interface MindNetworkService {
     boolean online(String nodeRef);
     boolean covers(String dimension, BlockPos pos);
     Optional<String> researchNode();
+    /** START after sampling and treasury limits, before command admission. */
+    void tickStart(long nowTick);
     /** END after authorized evidence arrives. No model wake for local contingencies. */
     void tickEnd(long nowTick);
 }

@@ -73,6 +73,7 @@ public final class CradleEconomyTest {
             }
             if (gain==11) {
                 l=new QueenLedger(f.registry,()->f.config,l.save());
+                l.incomeRoute((ref,g) -> f.minds.toVault(new dev.matriarchwill.api.WorldBridgePort.BlockPos(0,0,0),g));
                 for (int i=0;i<8;i++) l.cradle("c"+i,true);
                 l.advance(2,0,8);
             }

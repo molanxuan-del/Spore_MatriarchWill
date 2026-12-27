@@ -115,8 +115,10 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
         return actor instanceof Actor a && entity(a.ref).orElse(null)==a ? Optional.of(a.ref) : Optional.empty();
     }
     @Override public boolean isLoaded(Object level,BlockPos p) {
-        return level==this && isAvailable() && Math.abs((long)p.x()) <= 512 && Math.abs((long)p.z()) <= 512
-                && p.y() >= -64 && p.y() <= 319;
+        if (level!=this || !isAvailable() || p.y() < -64 || p.y()>319) return false;
+        if (Math.abs((long)p.x())<=512 && Math.abs((long)p.z())<=512) return true;
+        return actors.values().stream().anyMatch(a -> a.type.equals("spore:proto") && a.linked
+                && a.reign.equals(stack.scope.queenEpoch()) && MindNetworkManager.inside(a.block(),p,128,128));
     }
     @Override public boolean mobGriefing(Object level) { return level==this && isAvailable(); }
     @Override public boolean sensitive(Object level,BlockPos pos) { return !isLoaded(level,pos) || protectedSites.contains(pos); }
@@ -197,6 +199,11 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
         return true;
     }
     @Override public void opened(long tick) { cues.put("vent",tick); }
+    @Override BlockPos supplyPosition(String ref) {
+        requireMainThread();
+        var source=actors.get(ref);
+        return isAvailable() && source!=null && source.linked ? source.block() : null;
+    }
     @Override DeploymentQuoter.Site queenSite() {
         return isAvailable() ? new DeploymentQuoter.Site("queen",DIMENSION,actors.get("queen").block()) : null;
     }

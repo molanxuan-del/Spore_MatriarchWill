@@ -17,11 +17,20 @@ public final class Fixture implements WorldBridgePort, MindRuleEngine.Actions {
     public final MindNetworkManager minds;
     public int alerts, spawned, captures, retreats;
     public boolean writable = true;
+    public boolean uncertain;
+    public int writes;
     public long now=1;
     public Fixture() throws IOException {
         registry=ToolRegistry.loadManifest();
         ledger=new QueenLedger(registry,()->config);
-        minds=new MindNetworkManager(registry,()->config,ledger,(before,after)->writable,this,null);
+        minds=new MindNetworkManager(registry,()->config,ledger,(before,after)->{
+            writes++;
+            if (uncertain) throw new ProtocolException(PublicError.PENDING_REVIEW);
+            return writable;
+        },this,null);
+        minds.queen("overworld",new BlockPos(0,0,0));
+        ledger.incomeRoute((ref,g) -> minds.toVault(minds.activeSample(ref).map(MindNetworkManager.Sample::pos)
+                .orElse(new BlockPos(0,0,0)),g));
         ledger.handlers().forEach(registry::register);
         minds.handlers().forEach(registry::register);
     }

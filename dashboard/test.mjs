@@ -5,6 +5,13 @@ const read=f=>readFileSync(new URL(f,import.meta.url),'utf8').replaceAll('\r\n',
 const sample=readDeskPanels(read('sample-replay.jsonl'))
 const lines=describe(sample).flat().join(' ')
 assert.equal(describe(sample).length,8)
+const review=describe({transfers:[{...sample.transfers[0],status:'pending_review'}]}).flat().join(' ')
+assert(review.includes('待复核')&&!review.includes('守恒'))
+for (const text of ['在途 1 笔','中继 3 座','路损 0.09','已抵达','已截断','退回 0.455','最近上交']) assert(lines.includes(text),text)
+const hidden='b34b1436-4c87-4e28-b477-52dc32ea32c4'
+const forged=readDeskPanels({panels:{transfers:[{transfer_id:hidden,from:hidden,to:'vault',relay_node_refs:['m1',hidden,'private_docs'],
+  pos:{x:12345,z:54321},source_x:12345,uuid:hidden,secret:'unsafe'}]}})
+assert.deepEqual(forged.transfers,[{to:'vault',relay_node_refs:['m1']}])
 for (const label of ['孵化槽 8 / 8','队列 12','摇篮生效 3','休眠 1','维护 3 精力/分','返还 48 质','释放 1 精力/分'])
   assert(lines.includes(label),label)
 const reduced=readDeskPanels({panels:{balance:{active_hatch_slots:10,max_hatch_slots:6,refunded_b:'12000',suspended_cradles:2}}})

@@ -38,7 +38,7 @@
       "op": "balance",
       "group": "A",
       "layer": "java_bridge",
-      "description": "查看总仓、精力、预留、热量与散热、胸腔状态、联网心智、直属席位、军费和孵化产能汇总。",
+      "description": "查看总仓、精力、预留、热量与散热、胸腔状态、联网心智、直属席位、军费和孵化产能汇总。含在途净额、中继、最近上交和截胡摘要。",
       "parameters": {"type":"object","properties":{},"required":[],"additionalProperties":false},
       "mutates_state": false,
       "requires_queen": true,
@@ -480,7 +480,7 @@
       "op": "query_minds",
       "group": "D",
       "layer": "java_bridge",
-      "description": "查看获准心智的在线状态、采样刻、研究职责与可用余额。离线只报旧采样。",
+      "description": "查看获准心智的在线状态、采样刻、研究职责与可用余额。离线只报旧采样。附在途、直连或中继路径及最近结算摘要。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -514,7 +514,7 @@
       "op": "transfer_biomass",
       "group": "D",
       "layer": "java_bridge",
-      "description": "总仓与在线心智双向调配，或心智间转账。只动可用余额，拒绝超容和自转，不触发上交。每批 1 精力。",
+      "description": "总仓与在线心智双向或心智间调拨。每批 1 精力，发出即扣可用余额，自动选直连或中继。回执标示在途净额、路损和到达刻，不可撤回。终点或中继死亡中断，普通卸载等复核。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -931,7 +931,7 @@
       "op": "deploy_and_produce",
       "group": "F",
       "layer": "java_bridge",
-      "description": "生产 1–32 只，按兵种固定时长并行孵化，灾厄用定向重构体，其他用保育体。建造、选址和越界分项报价。在孵锁定，等待可调序或撤销。队列和回收免费，placement 可省略或传 program。recycle_organ 只退己方器官实付基础造价的至多 60%。",
+      "description": "生产 1–32 只，按兵种固定时长并行孵化，灾厄用定向重构体，其他用保育体。建造、选址和越界分项报价。在孵锁定，等待可调序或撤销。队列和回收免费，placement 可省略或传 program。recycle_organ 只退己方器官实付基础造价的至多 60%。询价列出母皇核心、联网心智辖区或盲投区及实际距离附加。",
       "parameters": {
         "type": "object",
         "properties": {

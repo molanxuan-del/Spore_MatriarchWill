@@ -179,6 +179,14 @@ public final class QueenData extends SavedData {
                 var cooling=List.of("mind_cooling_per_sec","chest_open_bonus_cooling_per_sec","chest_close_delay_ticks");
                 if (cooling.stream().noneMatch(config::has)) cooling.forEach(key -> config.add(key, defaults.get(key)));
             }
+            if (config.size()==119) {
+                for (String key : List.of("supply_free_radius_blocks","supply_loss_step_blocks","supply_loss_per_step",
+                        "supply_loss_max","relay_hop_loss","relay_loss_max","transfer_speed_blocks_per_sec",
+                        "relay_speed_blocks_per_sec","transfer_min_delay_ticks","transfer_abort_loss_ratio")) {
+                    require(!config.has(key));
+                    config.add(key,defaults.get(key));
+                }
+            }
             data.setup = GovernanceSnapshot.fromJson(config);
             data.ledger = IdempotencyLedger.restore(read(tag, "idempotency"));
             data.plan = read(tag, "wake_plan");
