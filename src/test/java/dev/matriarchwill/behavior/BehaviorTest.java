@@ -30,6 +30,9 @@ public final class BehaviorTest {
     }
 
     public static void main(String[] args) throws Exception {
+        volumesAndIntent();
+        trialOwnerAndDiscovery();
+        mindWindow();
         var w = new LaneDWorld();
         var catalog = w.ok("edit_behavior","{'action':'list_blocks'}");
         assert catalog.getAsJsonArray("if").size() == 16 && catalog.getAsJsonArray("then").size() == 12;
@@ -56,6 +59,9 @@ public final class BehaviorTest {
         assert !w.call("edit_behavior",trial(rule("hold_position","{'script':'x'}"))).accepted();
         var point = new BlockPos(0,0,0);
         w.inventory = true;
+        w.proof=StructureGriefGuard.Evidence.VISIBLE;
+        assert !w.engine.permitsGrief(w,point,w,1,false);
+        w.proof=StructureGriefGuard.Evidence.VISIBLE_OBSTRUCTION;
         assert w.engine.permitsGrief(w,point,w,1,false) && !w.engine.permitsGrief(w,point,w,1,true) && w.inspected == 0;
         w.mode("hardcore");
         assert w.engine.permitsGrief(w,point,w,1,true);
@@ -66,7 +72,7 @@ public final class BehaviorTest {
         assert !w.engine.permitsGrief(w,point,w,1,false);
         w.proof = StructureGriefGuard.Evidence.OBSTRUCTION;
         assert !w.engine.permitsGrief(w,point,w,1,true);
-        w.proof = StructureGriefGuard.Evidence.VISIBLE;
+        w.proof = StructureGriefGuard.Evidence.VISIBLE_OBSTRUCTION;
         w.mode("safe_base");
         assert !w.engine.permitsGrief(w,point,w,1,false);
         assert w.engine.permitsGrief(w,point,w,0,false);
@@ -211,7 +217,7 @@ public final class BehaviorTest {
             w.tags=Set.of();
             w.material="create:andesite_casing";
             w.inventory=true;
-            assert w.guard.permitsAction(w,point,w,1,params,mode)==(mode!=GriefMode.SAFE_BASE);
+            assert w.guard.permitsAction(w,point,w,1,params,mode)==(mode==GriefMode.HARDCORE);
             assert w.guard.permitsAction(w,point,w,0,params,mode);
             for (var id:List.of("minecraft:chest","minecraft:red_bed","minecraft:respawn_anchor","mod:protected_core")) {
                 w.material=id;
@@ -330,7 +336,8 @@ public final class BehaviorTest {
         w.caps=EnumSet.allOf(UnitCapability.class);
         w.ok("edit_behavior",trial(los));
         assert w.engine.update(facts(w,1,"{'block_distance':1}"),true).isEmpty();
-        assert !w.engine.update(facts(w,2,"{'los_blocked':true,'block_distance':1}"),true).isEmpty();
+        assert w.engine.update(facts(w,2,"{'los_blocked':true,'block_distance':1}"),true).isEmpty();
+        assert !w.engine.update(facts(w,2,"{'obstruction_source':'PATH_SEGMENT','block_distance':1}"),true).isEmpty();
         var mind=w.blocks.findCondition("mind_contact_burst_ge").orElseThrow();
         var evidence=facts(w,2,"{'mind_contacts':[{'event_id':'a','kind':'block_contact','age':1},"
                 +"{'event_id':'a','kind':'block_contact','age':1},{'event_id':'b','kind':'vibration','age':2}]}");
@@ -351,5 +358,139 @@ public final class BehaviorTest {
         assert w.engine.attemptConfirmed(d,c,"jobB",contact,report -> true) && w.events.isEmpty();
         assert w.call("edit_behavior",template("mine",rule("breach_path","{}")).replace("howitzer","sinker"))
                 .error()==PublicError.CAPABILITY_UNAVAILABLE;
+    }
+
+    static void volumesAndIntent() throws Exception {
+        var w=new LaneDWorld();
+        var second=new LaneDWorld();
+        second.adapterKey="veto";
+        w.adapters.register(second);
+        var site=new BlockPos(0,64,0);
+        var support=new BlockPos(0,63,0);
+        var bottom=new BlockPos(0,60,0);
+        var ordinary=StructureGriefGuard.Impact.ORDINARY;
+        var directed=StructureGriefGuard.Impact.specific(site,true);
+        var standard=GriefMode.STANDARD;
+        assert w.guard.permitsMineSite(w,site,w,3,standard);
+        assert w.protectionChecks==392 && second.protectionChecks==392;
+        second.veto=bottom;
+        assert !w.guard.permitsMineSite(w,site,w,3,standard);
+        assert !w.guard.permitsImpact(w,support,w,3,standard,ordinary);
+        assert w.guard.permitsImpact(w,site,w,3,standard,ordinary);
+        for (int radius:new int[]{5,7,14}) {
+            second.veto=new BlockPos(0,63-radius,0);
+            assert w.guard.permitsImpact(w,new BlockPos(0,86,0),w,radius,standard,ordinary);
+            assert !w.guard.permitsImpact(w,support,w,radius,standard,ordinary);
+        }
+        second.veto=null;
+        w.unloaded=bottom;
+        assert !w.guard.permitsMineSite(w,site,w,3,standard);
+        w.unloaded=null;
+        w.inventory=true;
+        assert w.guard.permitsImpact(w,site,w,1,standard,ordinary);
+        assert !w.guard.permitsImpact(w,support,w,1,standard,directed);
+        assert !w.guard.permitsImpact(w,new BlockPos(1,63,0),w,0,standard,directed);
+        assert !w.guard.permitsImpact(w,site,w,1,GriefMode.SAFE_BASE,ordinary);
+        var core=new BlockPos(1,63,0);
+        var original=StructureGriefGuard.Impact.specific(core,true);
+        w.proof=StructureGriefGuard.Evidence.VISIBLE_OBSTRUCTION;
+        assert w.guard.permitsImpact(w,core,w,0,standard,original);
+        w.proof=StructureGriefGuard.Evidence.VISIBLE;
+        assert !w.guard.permitsImpact(w,core,w,0,standard,original);
+        assert !w.guard.permitsImpact(w,site,w,0,GriefMode.SAFE_BASE,original);
+        for (var source:StructureGriefGuard.ObstructionSource.values()) {
+            var hit=new StructureGriefGuard.Obstruction(source,site);
+            assert hit.evidence(site,true)==StructureGriefGuard.Evidence.VISIBLE_OBSTRUCTION;
+            assert hit.evidence(support,true)==StructureGriefGuard.Evidence.VISIBLE;
+            assert hit.evidence(support,false)==StructureGriefGuard.Evidence.NONE;
+        }
+        var p=new JsonObject();
+        p.addProperty("target_preference","specific_blocks");
+        var ids=new JsonArray();
+        ids.add("create:casing");
+        p.add("target_blocks",ids);
+        var d=new TacticalDirective("u","breach_path",p,30);
+        var surface=new StructureGriefGuard.ObservedBlock("create:casing",1,tag -> false);
+        var intent=SwellIntent.bind(d,"o",2,5,site,"up",surface);
+        assert intent.revalidate(29,d,"o",2,5,site,"up",surface,true,true).isPresent();
+        assert intent.revalidate(30,d,"o",2,5,site,"up",surface,true,true).isEmpty();
+        assert intent.revalidate(29,d,"o",3,5,site,"up",surface,true,true).isEmpty();
+        assert intent.revalidate(29,d,"o",2,6,site,"up",surface,true,true).isEmpty();
+        assert intent.revalidate(29,d,"o",2,5,support,"up",surface,true,true).isEmpty();
+        assert intent.revalidate(29,d,"o",2,5,site,"north",surface,true,true).isEmpty();
+        assert intent.revalidate(29,d,"o",2,5,site,"up",surface,false,true).isEmpty();
+        assert intent.revalidate(29,d,"o",2,5,site,"up",surface,true,false).isEmpty();
+        var fixed=SwellIntent.bind(d,"o",2,5,site,"up",surface,40);
+        var refresh=new TacticalDirective("u","breach_path",p,50);
+        assert fixed.revalidate(30,refresh,"o",2,5,site,"up",surface,true,true).orElseThrow().expiresTick()==40;
+        assert fixed.revalidate(40,refresh,"o",2,5,site,"up",surface,true,true).isEmpty();
+        ids.add("create:other");
+        var changed=new TacticalDirective("u","breach_path",p,31);
+        assert intent.revalidate(29,changed,"o",2,5,site,"up",surface,true,true).isEmpty();
+        System.out.println("PASS dual-center mine, adapter veto, 5/7/14, offset policy, same-cell obstruction, swell identity");
+    }
+    static void trialOwnerAndDiscovery() throws Exception {
+        var w=new LaneDWorld();
+        var hold=trial(rule("hold_position","{}"));
+        w.engine.speciesDiscovered(species -> false);
+        for (String guess:List.of(w.kind,"spore:knight","spore:sinker","spore:griefer")) {
+            var reply=w.call("edit_behavior",hold.replace("'action':","'species':'"+guess+"','action':"));
+            assert reply.error()==PublicError.NOT_AVAILABLE && reply.chargedB()==0 && reply.chargedE()==0;
+            assert w.call("edit_behavior","{'action':'compare','species':'"+guess+"'}").error()==PublicError.NOT_AVAILABLE;
+        }
+        assert !w.ok("edit_behavior","{'action':'compare'}").toString().contains(w.kind);
+        w.engine.speciesDiscovered(species -> true);
+        w.allowSecondTrial=true;
+        w.ok("edit_behavior",hold);
+        var u=context(w);
+        var v=new RuleEvalContext("v",1,u.channels(),u.capabilities(),w.config,u.evidence());
+        var first=w.engine.update(u,true).get(0);
+        assert w.engine.actionVersion(first,1)>0;
+        w.units.remove("u");
+        assert w.engine.update(u,true).isEmpty();
+        w.ok("edit_behavior",hold.replace("'u'","'v'"));
+        w.add("u",0);
+        assert w.engine.update(u,true).isEmpty() && !w.engine.ready(first,1);
+        assert w.engine.update(v,true).size()==1 && w.engine.trialUnits().equals(Set.of("v"));
+        var reload=new LaneDWorld();
+        reload.allowSecondTrial=true;
+        reload.engine.restore(w.engine.snapshot());
+        assert reload.engine.update(u,true).isEmpty() && reload.engine.update(v,true).size()==1;
+        assert !w.call("manage_force","{'action':'create_team','leader_ref':'v','unit_refs':['u','v']}").accepted();
+        assert !w.call("order_force","{'scope':{'unit_refs':['v']},'order_type':'expedition','expedition_mode':'scout',"
+                +"'destination':{'pos':{'x':1,'y':2,'z':3}}}").accepted();
+        w.ok("manage_direct","{'action':'assign_direct','unit_ref':'u'}");
+        w.ok("edit_behavior",hold);
+        assert !w.engine.update(u,true).isEmpty() && !w.engine.update(v,true).isEmpty();
+        w.ok("manage_direct","{'action':'release_direct','unit_ref':'u'}");
+        assert w.engine.update(u,true).isEmpty() && !w.engine.update(v,true).isEmpty();
+        w.researchSeat="world/queen/mind/2";
+        assert w.engine.update(v,true).isEmpty();
+        reload.ok("edit_behavior",hold);
+        assert reload.engine.update(v,true).isEmpty() && !reload.engine.update(u,true).isEmpty();
+        var legacy=reload.engine.snapshot();
+        legacy.remove("activeTrialOwner");
+        legacy.remove("directTrials");
+        var old=new LaneDWorld();
+        old.engine.restore(legacy);
+        assert old.engine.trialUnits().isEmpty() && old.engine.update(u,true).isEmpty();
+        System.out.println("PASS discovery gate, trial owner A/B reconnect and reload, no expedition, direct release");
+    }
+    static void mindWindow() throws Exception {
+        var w=new LaneDWorld();
+        var result=w.ok("edit_behavior","{'action':'list_blocks'}");
+        var schema=result.getAsJsonArray("if").asList().stream().map(JsonElement::getAsJsonObject)
+                .filter(row -> string(row,"id").equals("mind_contact_burst_ge")).findFirst().orElseThrow();
+        var window=object(object(object(schema,"params"),"properties"),"window_ticks");
+        assert window.get("minimum").getAsInt()==1 && window.get("maximum").getAsInt()==200;
+        for (int ticks:new int[]{0,1,199,200,201,400}) {
+            var request=trial(rule("hold_position","{}")).replace("'always','params':{}",
+                    "'mind_contact_burst_ge','params':{'window_ticks':"+ticks+",'count':2}");
+            var reply=w.call("edit_behavior",request);
+            assert reply.accepted()==(ticks>0 && ticks<=200);
+            if (!reply.accepted()) assert reply.chargedB()==0 && reply.chargedE()==0;
+            if (ticks==200) assert !w.call("edit_behavior",request.replace("'count':2","'count':257")).accepted();
+        }
+        System.out.println("PASS mind window 1..200, 256 retained contacts");
     }
 }

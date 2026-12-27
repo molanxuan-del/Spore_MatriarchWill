@@ -30,16 +30,24 @@ final class HeatPosting extends ToolPipeline.NativeGates {
         JsonObject data = receipt.privateResult();
         if (op.equals("balance") || op.equals("schedule_wakeup")) return true;
         if (!receipt.sessionEpoch().equals(ctx.scopes().sessionEpoch())) return false;
+        if (!stack.perception.permitsSpeciesReplay(receipt.publicResult())
+                || !stack.perception.permitsSpeciesReplay(data)) return false;
         return switch (op) {
-            case "capture_image", "read_image" -> data.has("image_id")
-                    && stack.vision.canReplay(id(data,"image_id"), ctx.nowTick(), op.equals("read_image"));
+            case "capture_image", "read_image" -> {
+                if (!data.has("image_id")) yield false;
+                String image = id(data,"image_id");
+                boolean read = op.equals("read_image");
+                if (!stack.vision.replayAuthorized(image, ctx.nowTick(), read)) yield false;
+                if (!renderer(ctx)) throw new ProtocolException(PublicError.RENDERER_UNAVAILABLE);
+                yield stack.vision.canReplay(image, ctx.nowTick(), read, ctx.request().requestId());
+            }
             case "list_images" -> {
                 boolean allowed = data.has("images");
                 if (allowed) for (var row : data.getAsJsonArray("images"))
                     if (!stack.vision.canReplay(id(row.getAsJsonObject(), "image_id"), ctx.nowTick(), false)) allowed = false;
                 yield allowed;
             }
-            case "get_units", "observe_unit", "read_intel", "query_units" -> stack.perception.mayReplay(ctx, data);
+            case "get_units", "observe_unit", "read_intel", "query_units", "tune_mutation" -> stack.perception.mayReplay(ctx, data);
             case "catalog" -> stack.canReplayCatalog(receipt.publicResult());
             case "query_minds" -> {
                 boolean allowed = data.has("minds");

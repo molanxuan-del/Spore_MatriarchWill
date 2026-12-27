@@ -57,6 +57,125 @@ public final class Wave4CoreTest {
                 100000, 5, 5, parse("{\"action\":\"assign_direct\",\"unit_ref\":\"u1\"}"));
     }
 
+    private static int bytes(ToolResult result) {
+        return result.toJson().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+    }
+
+    private static void reads(ToolRegistry registry, SessionAuthManager auth, Fake fake) {
+        var ledger = new IdempotencyLedger();
+        var pipeline = new ToolPipeline(registry, GovernanceSnapshot::defaults, auth, new Port(), e -> false, ledger, fake, fake);
+        var scope = auth.scopes();
+        int[] marks = {0};
+        for (String op : List.of("get_units", "read_intel")) {
+            registry.register(new QueenToolHandler() {
+                public ToolSpec spec() { return registry.spec(op).orElseThrow(); }
+                public ToolQuote quote(ToolContext c, JsonObject args) { return fake.quote(c,args); }
+                public ToolOutcome execute(ToolContext c, JsonObject args, BudgetReservation hold) {
+                    if (spec().mutatesState()) c.afterRead(() -> marks[0]++);
+                    var data = new JsonObject();
+                    data.addProperty("text","密");
+                    var preview = new ToolOutcome(true,true,null,true,null,2,3,1,null,new JsonObject(),data);
+                    int size = Integer.parseInt(c.request().requestId().substring(1));
+                    int padding = size - bytes(ToolResult.of(c.request(),preview,false,c.nowTick(),c.nowTick()));
+                    data.addProperty("text","密"+"a".repeat(padding));
+                    return new ToolOutcome(true,true,null,true,null,2,3,1,null,new JsonObject(),data);
+                }
+            });
+            for (int size : List.of(65535,65536,65537)) {
+                String id = op.charAt(0)+Integer.toString(size);
+                var args = new JsonObject();
+                if (op.equals("get_units")) args.addProperty("species","unknown_sample_01");
+                else args.addProperty("mode","events");
+                var r = new ToolRequest(scope.sessionEpoch(),id,op,null,null,null,null,100000,5,5,args);
+                var result = pipeline.submit(r,10);
+                if (size <= MAX_JSON_BYTES) {
+                    assert result.accepted() && bytes(result)==size;
+                    assert pipeline.submit(r,11).replay();
+                } else {
+                    assert !result.accepted() && result.error()==NOT_AVAILABLE && result.chargedE()==0;
+                    assert !ledger.needsReview(scope,id);
+                }
+            }
+        }
+        assert marks[0]==2 && fake.charges==4 && fake.releases==2;
+        assert ledger.save().getAsJsonArray("leases").isEmpty();
+    }
+
+    private static void transfers(ToolRegistry registry, SessionAuthManager auth) {
+        registry.register(new QueenToolHandler() {
+            public ToolSpec spec() { return registry.spec("transfer_biomass").orElseThrow(); }
+            public ToolQuote quote(ToolContext c, JsonObject args) { return ToolQuote.free(c.request().expiresTick()); }
+            public ToolOutcome execute(ToolContext c, JsonObject args, BudgetReservation hold) {
+                var data = new JsonObject();
+                var legs = new JsonArray();
+                int sent = Integer.parseInt(c.request().requestId().substring(1));
+                for (int i=0; i<2; i++) {
+                    var item = new JsonObject();
+                    item.addProperty("status", i<sent ? "in_transit" : i==sent ? "pending_review" : "rejected");
+                    item.addProperty("before_b","100");
+                    legs.add(item);
+                }
+                data.add("results",legs);
+                return new ToolOutcome(true,true,null,null,null,0,0,0,sent<2?PENDING_REVIEW:null,new JsonObject(),data);
+            }
+        });
+        var ledger = new IdempotencyLedger();
+        var pipeline = new ToolPipeline(registry, GovernanceSnapshot::defaults, auth, new Port(), e -> false, ledger, null, new ToolPipeline.Gates(){});
+        var args = parse("""
+            {"transfers":[{"from":"m1","to":"m2","amount_b":"1"},{"from":"m2","to":"vault","amount_b":"1"}]}
+            """);
+        for (int sent=0; sent<=2; sent++) {
+            var request = new ToolRequest(auth.scopes().sessionEpoch(),"t"+sent,"transfer_biomass",null,null,null,null,
+                    1000,2,0,args);
+            var result = pipeline.submit(request,12);
+            assert result.accepted() && (result.error()==PENDING_REVIEW)==(sent<2);
+            assert integer(result.publicResult(),"in_transit_count")==sent;
+            assert integer(result.publicResult(),"transfer_review_count")==(sent<2?1:0);
+            assert !result.toPublicJson().toString().contains("before_b");
+        }
+    }
+
+    private static void retention(ToolRegistry registry, SessionAuthManager auth, Fake fake) {
+        var scope = auth.scopes();
+        var ledger = new IdempotencyLedger();
+        var pipeline = new ToolPipeline(registry, GovernanceSnapshot::defaults, auth, new Port(), e -> false, ledger, fake, fake);
+        var overview = new OverviewToolHandlers(registry);
+        overview.reign(scope.queenEpoch());
+        overview.handlers().forEach(registry::register);
+        var paid = request(auth,"debit");
+        assert pipeline.submit(paid,10).accepted();
+        var write = new ToolRequest(scope.sessionEpoch(),"freeWrite","schedule_wakeup",null,null,null,null,
+                100000,0,0,parse("{\"action\":\"cancel\"}"));
+        assert pipeline.submit(write,10).accepted();
+        fake.failedWrite = true;
+        assert pipeline.submit(request(auth,"uncertain"),10).error()==PENDING_REVIEW;
+        fake.failedWrite = false;
+        long start = System.nanoTime();
+        for (int i=0; i<2000; i++) {
+            var read = new ToolRequest(scope.sessionEpoch(),"q"+i,"catalog",null,null,null,null,100000,0,0,new JsonObject());
+            assert pipeline.submit(read,11).accepted();
+            var denied = new ToolRequest(scope.sessionEpoch(),"d"+i,paid.op(),null,null,null,null,100000,0,0,paid.args());
+            assert pipeline.submit(denied,11).error()==BUDGET_LIMIT;
+        }
+        long saving = System.nanoTime();
+        var save = ledger.save();
+        int length = save.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        assert ledger.size()==3+IdempotencyLedger.MAX_DETAILS && length < 150000;
+        System.out.printf("4000 temporary receipts: %d rows, %d JSON bytes, run %.1f ms, save %.1f ms%n",
+                ledger.size(),length,(saving-start)/1e6,(System.nanoTime()-saving)/1e6);
+        var rotated = IdempotencyLedger.restore(save);
+        rotated.expire(scope,12,true,lease -> { throw new AssertionError(); });
+        assert rotated.size()==3 && rotated.needsReview(scope,"uncertain");
+        var restored = IdempotencyLedger.restore(JsonParser.parseString(save.toString()).getAsJsonObject());
+        restored.expire(scope,1211,false,lease -> { throw new AssertionError(); });
+        assert restored.size()==3 && restored.needsReview(scope,"uncertain");
+        var restart = new ToolPipeline(registry, GovernanceSnapshot::defaults, auth, new Port(), e -> false, restored, fake, fake);
+        assert restart.submit(paid,1212).error()==NOT_AVAILABLE && fake.charges==1;
+        assert restart.submit(write,1212).error()==NOT_AVAILABLE;
+        assert restart.submit(request(auth,"uncertain"),1212).error()==PENDING_REVIEW;
+        assert fake.executions==2;
+    }
+
     public static void main(String[] args) throws Exception {
         if (!Wave4CoreTest.class.desiredAssertionStatus()) throw new IllegalStateException("Enable -ea");
         var registry = ToolRegistry.fromManifest(Wire.manifest());
@@ -65,6 +184,12 @@ public final class Wave4CoreTest {
         var auth = new SessionAuthManager();
         auth.setup(null);
         auth.claim(UUID.randomUUID(), "overworld", false);
+        reads(registry,auth,new Fake(registry));
+        transfers(registry,auth);
+        var second = ToolRegistry.fromManifest(Wire.manifest());
+        var payer = new Fake(second);
+        second.register(payer);
+        retention(second,auth,payer);
         var scope = auth.scopes();
         var ledger = new IdempotencyLedger();
         var pipeline = new ToolPipeline(registry, GovernanceSnapshot::defaults, auth, new Port(), e -> false, ledger, fake, fake);

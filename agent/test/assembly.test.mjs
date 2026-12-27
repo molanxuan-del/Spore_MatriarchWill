@@ -3,18 +3,19 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { delimiter, join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
 import { publish, readJson } from '../files.mjs'
 import { readSession, active, BridgeClient } from '../bridge-client.mjs'
 import { createRunner } from '../pi-runner.mjs'
-import { loadManifest } from '../tools.mjs'
+import { createTools, loadManifest } from '../tools.mjs'
 import { readDeskPanels, describe } from '../../dashboard/panels.mjs'
 import { root, work, temp, until, replay } from './fixtures.mjs'
 
 // A complete, CRC-checked 640x360 test raster delivered by the external renderer protocol.
-function raster() {
+function raster(shade = 0) {
   function chunk(name, body) {
     const bytes = Buffer.alloc(body.length + 12)
     bytes.writeUInt32BE(body.length)
@@ -27,8 +28,10 @@ function raster() {
   header.writeUInt32BE(640)
   header.writeUInt32BE(360, 4)
   header[8] = 8
+  const pixels = Buffer.alloc(641 * 360)
+  pixels[1] = shade
   return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
-    chunk('IDAT', deflateSync(Buffer.alloc(641 * 360))), chunk('IEND', Buffer.alloc(0))])
+    chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))])
 }
 
 const java = process.env.MW_TEST_JAVA, gson = process.env.MW_TEST_GSON
@@ -77,6 +80,8 @@ test('full CoreDriver + Pi + desk: vent, pulse, funded transfer, image delivery,
   assert.equal(vent.private_result.cooling_breakdown.chest_open_bonus_per_sec, 10)
   assert.equal(vent.private_result.cooling_breakdown.mind_bonus_per_sec, 3)
   assert.equal(minds.private_result.minds.length, 2)
+  assert.equal(transfer.public_result.in_transit_count, 1)
+  assert.equal(transfer.public_result.transfer_review_count, 0)
   assert.equal(transfer.private_result.total_conserved, true)
   const shipment = transfer.private_result.results[0]
   assert.equal(shipment.status, 'in_transit')
@@ -141,6 +146,9 @@ test('full CoreDriver + Pi + desk: vent, pulse, funded transfer, image delivery,
   assert.equal(panel.registries.filter(x => x.status === 'ready').length, 4)
   assert.equal(panel.transfers[0].vault_delta_b, '-120001')
   assert.equal(panel.transfers[0].mind_delta_b, '120001')
+  const publicTransfer = panel.tools.find(row => row.op === 'transfer_biomass')
+  assert.deepEqual(publicTransfer, { tick: transfer.received_tick, op: 'transfer_biomass', ok: true,
+    stage: 'in_transit', in_transit_count: 1, transfer_review_count: 0 })
   assert(describe(panel).flat().join(' ').includes('守恒'))
   await until(async () => BigInt((await bridge.verifySession()).tick) >= BigInt(close.private_result.close_ready_tick))
   const closed = (await call('vent_heat', 'closed', { action: 'status' })).details
@@ -154,8 +162,145 @@ test('full CoreDriver + Pi + desk: vent, pulse, funded transfer, image delivery,
     const revoked = (await call('read_image', key, { image_id })).details
     assert.equal(revoked.error, 'not_available')
     assert.equal(revoked.charged_e, '0')
+    assert.equal(revoked.heat_delta, 0)
   }
   await until(async () => stat(join(bridge.dir, 'images', image_id + '.png')).then(()=>false,e=>e.code==='ENOENT'))
   assert(!(await replay(bridge.dir)).includes(marker))
+  assert.equal((await exit)[0], 0)
+})
+
+test('Pi and Java agree on bound production, live camera, local principal and takeover caps', {
+  skip: !(java && gson) && 'Set MW_TEST_JAVA and MW_TEST_GSON', timeout: 30000
+}, async t => {
+  const world = await temp()
+  const classes = process.env.MW_TEST_CLASSES ?? join(root, 'build-work/lane-i/classes')
+  const child = spawn(java, ['-XX:-UsePerfData', '-ea', '-cp', [classes, gson, root].join(delimiter),
+    'dev.matriarchwill.forge.CoreDriver', '--world', world, '--tick-ms', '25', '--ticks', '144'],
+  { cwd: work, windowsHide: true, stdio: ['ignore', 'inherit', 'inherit'] })
+  const exit = once(child, 'exit')
+  t.after(() => { if (child.exitCode === null) child.kill() })
+  const session = await until(async () => {
+    const h = await readSession(world).catch(() => undefined)
+    return active(h) && h
+  })
+  const manifest = loadManifest()
+  const tools = limits => {
+    const bridge = new BridgeClient(world, session, { manifestHash:manifest.sha256, timeoutMs:5000, ...limits })
+    const deck = createTools({ manifest, bridge })
+    return async (op,id,args) => {
+      const tool = deck.find(t => t.name === op)
+      return (await tool.execute(id, tool.prepareArguments(args))).details
+    }
+  }
+  const call = tools({})
+  const limited = tools({ cap_b:'0', cap_e:'0' })
+  const deploy = 'deploy_and_produce'
+  const pool = {action:'quote',species:'spore:random',variant:'random',placement:{mode:'program'}}
+  const quoted = await call(deploy,'draw',pool)
+  assert(quoted.accepted)
+  const price = quoted.private_result.quote
+  assert.match(price.quote_token, /^random:[0-9a-f-]{36}$/)
+  const make = {...pool,action:'produce',variant:price.quote_token}
+  const product = await call(deploy,'make',make)
+  assert(product.accepted)
+  assert.deepEqual(product.private_result.quote, price)
+  assert.equal((await call(deploy,'spent',make)).error, 'stale_order')
+  assert.equal((await call(deploy,'queue',{action:'queue_list'})).private_result.queue[0].species, price.species)
+  const transfer = {transfers:[{from:'m1',to:'m2',amount_b:'120000'}]}
+  assert.equal((await limited('transfer_biomass','budget',transfer)).error, 'budget_limit')
+  const dispatched = await call('transfer_biomass','exact',transfer)
+  assert(dispatched.accepted && dispatched.public_result.in_transit_count === 1)
+  const order = {order_type:'guard',scope:{unit_refs:['u1']},takeover_ticks:5}
+  const denial = await limited('order_force','zero',order)
+  assert(!denial.accepted && denial.error === 'budget_limit' && denial.charged_e === '0' && denial.heat_delta === 0)
+  const rule = {action:'upsert',node_ref:'m1',rule_kind:'auto_capture',condition:{camera_ref:'none'}}
+  assert.equal((await call('set_mind_rule','invalidEye',rule)).error, 'capability_unavailable')
+  const scan = await call('read_intel','limited',{mode:'mental_domain',limit:1})
+  assert(scan.accepted && scan.private_result.targets.length === 1)
+  assert.equal((await exit)[0], 0)
+})
+
+// Observe the sealed private copy, then take the source away before the next admission tick.
+// Waiting for images/*.png here would test a post-delivery loss, not the preflight race.
+for (const ms of [50, 100]) test('R30 real file bridge, ' + ms + 'ms removal after preflight', {
+  skip: !(java && gson) && 'Set MW_TEST_JAVA and MW_TEST_GSON', timeout: 30000
+}, async t => {
+  const world = await temp()
+  const classes = process.env.MW_TEST_CLASSES ?? join(root, 'build-work/lane-i/classes')
+  const child = spawn(java, ['-XX:-UsePerfData', '-ea', '-cp', [classes, gson, root].join(delimiter),
+    'dev.matriarchwill.forge.CoreDriver', '--world', world, '--tick-ms', String(ms), '--ticks', '48'],
+  { cwd: work, windowsHide: true, stdio: ['ignore', 'inherit', 'inherit'] })
+  const exit = once(child, 'exit')
+  t.after(() => { if (child.exitCode === null) child.kill() })
+  const session = await until(async () => {
+    const h = await readSession(world).catch(() => undefined)
+    return active(h) && h
+  })
+  const manifest = loadManifest()
+  const bridge = new BridgeClient(world, session, { manifestHash: manifest.sha256, timeoutMs: 5000 })
+  const renderer = join(bridge.root, 'renderer_bridge')
+  await mkdir(renderer)
+  const pulse = () => writeFile(join(renderer, 'heartbeat'), 'alive')
+  await pulse()
+  await until(async () => (await bridge.verifySession()).renderer_status === 'external')
+  const call = (op, args, id) => bridge.request(manifest.tools.find(t => t.op === op), args, 'race', id)
+  const capture = await call('capture_image', { unit_ref: 'u1' }, 'eye')
+  assert(capture.accepted)
+  const { image_id } = capture.private_result
+  const job = await until(() => readJson(join(renderer, image_id + '.json'), true))
+  const captured_tick = await until(async () => {
+    const { tick } = await bridge.verifySession()
+    return BigInt(tick) >= BigInt(job.submitted_tick) && tick
+  })
+  const bytes = raster()
+  await publish(join(renderer, image_id + '.capture.json'), { captured_tick })
+  await writeFile(join(renderer, image_id + '.tmp'), bytes)
+  await rename(join(renderer, image_id + '.tmp'), join(renderer, image_id + '.png'))
+  let index = 0
+  const frame = async () => (await call('list_images', {}, 'list' + (++index))).private_result.images[0]
+  assert.equal((await until(frame)).image_id, image_id)
+  const spool = join(bridge.dir, 'rendering', session.queen_epoch)
+  const source = join(spool, image_id + '.png')
+  const dest = join(bridge.dir, 'images', image_id + '.png')
+  const part = async () => (await readdir(spool)).find(name => /^read-.*\.part$/.test(name))
+  for (const fault of ['move', 'crc', 'swap']) {
+    await pulse()
+    await until(async () => !await part())
+    const [receipt, changed] = await Promise.all([call('read_image', { image_id }, fault), (async () => {
+      const end = Date.now() + 4000
+      while (true) {
+        const name = await part()
+        if (name && (await stat(join(spool, name))).size === bytes.length) break
+        assert(Date.now() < end, 'no private read stage')
+        await delay(2)
+      }
+      await assert.rejects(stat(dest), { code: 'ENOENT' })
+      if (fault === 'move') await rename(source, source + '.moved')
+      else {
+        const other = raster(fault === 'swap' ? 127 : 0)
+        if (fault === 'crc') other[30] ^= 1
+        await writeFile(source, other)
+      }
+      return (await bridge.verifySession()).tick
+    })()])
+    assert(BigInt(changed) < BigInt(receipt.received_tick))
+    assert.equal(receipt.accepted, false)
+    assert.equal(receipt.error, 'not_available')
+    assert.equal(receipt.charged_b, '0')
+    assert.equal(receipt.charged_e, '0')
+    assert.equal(receipt.heat_delta, 0)
+    await assert.rejects(stat(dest), { code: 'ENOENT' })
+    const row = await frame()
+    assert.equal(row.image_id, image_id)
+    assert.equal(row.read, false)
+    assert.equal(row.price_e, '960000')
+    assert.equal((await bridge.snapshot('state')).balance.energy_reserved, '0')
+    t.diagnostic(ms + 'ms ' + fault + ' tick ' + changed + ' < ' + receipt.received_tick +
+      ', accepted=false charged_e=0 heat_delta=0 reserved=0 unread')
+    await writeFile(source, bytes)
+  }
+  const retry = await call('read_image', { image_id }, 'retry')
+  assert(retry.accepted && retry.charged_e === '960000' && retry.heat_delta === 4)
+  assert.deepEqual(await readFile(dest), bytes)
   assert.equal((await exit)[0], 0)
 })

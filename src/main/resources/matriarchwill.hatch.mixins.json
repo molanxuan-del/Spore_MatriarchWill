@@ -9,7 +9,8 @@
     "ProtoMixin",
     "VerwaMixin",
     "WombMixin",
-    "CradleMixin"
+    "CradleMixin",
+    "CradleTentacleMixin"
   ],
   "injectors": {
     "defaultRequire": 0

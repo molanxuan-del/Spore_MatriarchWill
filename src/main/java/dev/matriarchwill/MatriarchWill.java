@@ -16,8 +16,6 @@ import net.minecraftforge.fml.loading.FMLEnvironment;
 public final class MatriarchWill {
     public static final String MOD_ID = "matriarchwill";
 
-    private VisionDesk.Renderer local;
-
     public MatriarchWill(FMLJavaModLoadingContext context) {
         var bus = context.getModEventBus();
         var config = new GovernanceConfig();
@@ -25,13 +23,16 @@ public final class MatriarchWill {
         var file=net.minecraftforge.fml.loading.FMLPaths.CONFIGDIR.get().resolve(GovernanceConfig.FILE);
         var mode=MycelialEchoItem.startupMode(file,config.current().mycelialEchoMode());
         MycelialEchoItem.register(bus,mode);
-        if (FMLEnvironment.dist == Dist.CLIENT) {
-            DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> this::installClient);
-        }
-        MinecraftForge.EVENT_BUS.register(new ForgeRuntime(config,local));
+        if (FMLEnvironment.dist == Dist.CLIENT)
+            DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> installClient(config));
+        else install(config, null);
     }
 
-    private void installClient() {
-        local = dev.matriarchwill.client.vision.ClientVisionBridge.installClient();
+    private static void installClient(GovernanceConfig config) {
+        install(config, dev.matriarchwill.client.vision.ClientVisionBridge.installClient());
+    }
+
+    private static void install(GovernanceConfig config, VisionDesk.Renderer local) {
+        MinecraftForge.EVENT_BUS.register(new ForgeRuntime(config, local));
     }
 }

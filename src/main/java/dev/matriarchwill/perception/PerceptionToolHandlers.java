@@ -32,14 +32,20 @@ public record PerceptionToolHandlers(PerceptionEngine engine, ToolSpec spec) imp
 
     private Result resolve(ToolContext ctx, JsonObject args, boolean preview) {
         ctx.world().requireMainThread();
-        if (!engine.scopes.equals(ctx.scopes()) || ctx.nowTick() >= ctx.request().expiresTick()) return null;
+        if (!engine.scopes.equals(ctx.scopes()) || ctx.nowTick() >= ctx.request().expiresTick()
+                || ctx.request().startTick() != null && (ctx.nowTick() < ctx.request().startTick()
+                || ctx.nowTick() >= ctx.request().endTick())) return null;
         GovernanceSnapshot gov = ctx.governance();
         int max = Math.min(20, gov.batchMaxItems());
         return switch (op()) {
-            case "get_units" -> new Result(gov.costGetUnitsE(), engine.list(args));
+            case "get_units" -> new Result(gov.costGetUnitsE(), engine.list(args,preview));
             case "observe_unit" -> new Result(0, engine.observe(id(args, "unit_ref")));
             case "query_units" -> {
                 List<String> list = refs(args, "unit_refs", max);
+                if (args.has("species")) {
+                    String filter = string(args, "species");
+                    list = list.stream().filter(ref -> engine.matchesSample(ref, filter)).toList();
+                }
                 boolean paid = list.stream().anyMatch(ref -> engine.hasSample(ref) && !engine.direct(ref));
                 boolean served = paid || list.stream().anyMatch(engine::hasSample);
                 yield new Result(!served ? 0 : paid ? gov.costQueryNondirectBatchE() : gov.costQueryDirectE(),
@@ -53,40 +59,23 @@ public record PerceptionToolHandlers(PerceptionEngine engine, ToolSpec spec) imp
         String mode = string(args, "mode");
         long now = ctx.nowTick();
         int price = ctx.governance().costReadIntelBatchE();
-        if (mode.equals("mental_domain") && !args.has("target_ref")) {
-            JsonObject out = new JsonObject();
-            JsonArray rows = new JsonArray();
-            List<String> receipts = new ArrayList<>();
-            for (String ref : engine.domain.targets(ctx.world())) {
-                if (!preview) {
-                    var row = engine.domain.scan(ctx.world(), ref, now);
-                    if (row == null) continue;
-                    rows.add(row);
-                }
-                String key = mode + "/" + ref;
-                if (!engine.seen(now, key)) receipts.add(key);
-            }
-            out.add("targets", rows);
-            return new Result(receipts.isEmpty() ? 0 : price, out, () -> receipts.forEach(key -> engine.mark(now,key)));
+        if (mode.equals("mental_domain")) {
+            var page = engine.domain.page(ctx, args, max, preview);
+            if (page == null) return null;
+            var receipts = page.refs().stream().map(ref -> mode + "/" + ref)
+                    .filter(key -> !engine.seen(now,key)).toList();
+            return new Result(receipts.isEmpty() ? 0 : price, page.data(),
+                    () -> receipts.forEach(key -> engine.mark(now,key)));
         }
-        if (mode.equals("mental_domain") || mode.equals("see_through")) {
-            String target = id(args, "target_ref");
-            String key = mode + "/" + target;
-            JsonObject data;
-            if (mode.equals("mental_domain")) {
-                if (preview && !engine.domain.available(ctx.world(), target)) return null;
-                data = preview ? new JsonObject() : engine.domain.scan(ctx.world(), target, now);
-            } else {
-                String eye = id(args, "observer_ref");
-                if (!engine.authorized(eye, SensoryChannel.SEE_THROUGH)) return null;
-                if (preview && !engine.sight.available(ctx.world(), eye, target, now)) return null;
-                data = preview ? new JsonObject() : engine.sight.inspect(ctx.world(), eye, target, now);
-                price = ctx.governance().costSeeThroughE();
-                key += "/" + eye;
-            }
+        if (mode.equals("see_through")) {
+            String target = id(args, "target_ref"), eye = id(args, "observer_ref");
+            if (!engine.authorized(eye, SensoryChannel.SEE_THROUGH)) return null;
+            if (preview && !engine.sight.available(ctx.world(), eye, target, now)) return null;
+            JsonObject data = preview ? new JsonObject() : engine.sight.inspect(ctx.world(), eye, target, now);
             if (data == null) return null;
-            String receipt = key;
-            return new Result(engine.seen(now, receipt) ? 0 : price, data, () -> engine.mark(now, receipt));
+            String receipt = mode + "/" + target + "/" + eye;
+            return new Result(engine.seen(now, receipt) ? 0 : ctx.governance().costSeeThroughE(),
+                    data, () -> engine.mark(now, receipt));
         }
         require(Set.of("events", "region", "enemy", "block_contacts").contains(mode));
         List<String> ids = args.has("event_ids") ? refs(args, "event_ids", max) : List.of();
@@ -135,8 +124,10 @@ public record PerceptionToolHandlers(PerceptionEngine engine, ToolSpec spec) imp
                     || ticket.reservedE() < cost) return ToolOutcome.rejected(BUDGET_LIMIT);
             var outcome = new ToolOutcome(true, true, null, true, null, 0, cost,
                     (float) (r.points * ctx.governance().heatPerEnergy()), null, new JsonObject(), r.data);
-            if (r.mark != null) r.mark.run();
-            engine.acknowledge(r.data);
+            ctx.afterRead(() -> {
+                if (r.mark != null) r.mark.run();
+                engine.acknowledge(r.data);
+            });
             return outcome;
         } catch (IllegalArgumentException | ArithmeticException | ClassCastException bad) {
             return ToolOutcome.rejected(INVALID_REQUEST);

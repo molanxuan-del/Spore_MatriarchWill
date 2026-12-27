@@ -29,7 +29,7 @@ public final class DefaultBehaviorBlocks {
         condition(r,"path_or_los_blocked",BLOCK_CONTACT,"max_distance?:n");
         condition(r,"last_contact_outcome_is",BLOCK_CONTACT,"outcome:broken|resisted|protected");
         condition(r,"last_contact_hardness_in",BLOCK_CONTACT,"tiers:a");
-        condition(r,"mind_contact_burst_ge",MIND_SIGNAL,"window_ticks:i:1 count:i:1");
+        condition(r,"mind_contact_burst_ge",MIND_SIGNAL,"window_ticks:i:1:200 count:i:1:256");
         condition(r,"squad_confirmed_loss_ratio_ge",SQUAD_LEDGER,"ratio:n:0:1");
         condition(r,"cooldown_elapsed",RULE_STATE,"ticks:i");
         condition(r,"always",null,"");
@@ -125,7 +125,9 @@ public final class DefaultBehaviorBlocks {
                 case "target_unseen_ticks_ge" -> yes(e,"ever_seen") && !yes(e,"visible") && num(e,"unseen_ticks") >= num(p,"ticks");
                 case "target_in_focus_list" -> yes(e,"visible") && yes(e,"in_focus_list");
                 case "target_outside_zone" -> yes(e,"target_outside_zone");
-                case "path_or_los_blocked" -> (yes(e,"blocked") || yes(e,"los_blocked"))
+                case "path_or_los_blocked" -> e.has("obstruction_source") && num(e,"block_distance")>0
+                        && Arrays.stream(StructureGriefGuard.ObstructionSource.values())
+                        .anyMatch(source -> source.name().equals(string(e,"obstruction_source")))
                         && (!p.has("max_distance") || num(e,"block_distance") <= num(p,"max_distance"));
                 case "last_contact_outcome_is" -> p.get("outcome").equals(e.get("outcome"));
                 case "last_contact_hardness_in" -> p.getAsJsonArray("tiers").contains(

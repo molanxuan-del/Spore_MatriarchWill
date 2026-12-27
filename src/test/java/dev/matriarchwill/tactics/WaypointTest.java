@@ -37,6 +37,20 @@ public final class WaypointTest {
         assert step(start,new Point(7,64,0),1).x()==7;
         assert step(start,far,1).x()==8 && step(start,far,48).x()==24;
         assert step(start,start,16).equals(start);
+        var steps=new FlightSteps();
+        var up=new Point(0,224,0);
+        for (int expected:new int[]{24,12,6,4}) {
+            var attempt=steps.candidate(start,up,32);
+            assert attempt.y()==64+expected && advances(start,attempt,up);
+            assert steps.retry()==(expected>4);
+        }
+        assert steps.candidate(start,up,32).y()==88 && steps.retry();
+        assert steps.candidate(start,up,32).y()==76;
+        steps.reset();
+        var near=new Point(0,74,0);
+        assert steps.candidate(start,near,32).equals(near) && steps.retry();
+        assert steps.candidate(start,near,32).y()==69 && steps.retry();
+        assert steps.candidate(start,far,32).x()==24;
         assert ground(76,y->y==64).orElseThrow()==64;
         assert ground(77,y->y==64).isEmpty();
         assert ground(64,y->false).isEmpty();

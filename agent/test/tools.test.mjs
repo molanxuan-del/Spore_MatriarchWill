@@ -106,7 +106,13 @@ test('PNG private delivery, renderer and model gates, wrong token, epoch rotatio
   assert.equal(denied.details.error, 'renderer_unavailable')
   assert.equal(denied.details.charged_e, '0')
   await publish(join(bridge.root, 'session.json'), { ...session, renderer_status: 'unavailable' })
-  assert.equal((await read.execute('none', args)).details.error, 'renderer_unavailable')
+  for (const error of ['renderer_unavailable', 'not_available']) {
+    const [, result] = await Promise.all([respond(dir, { accepted: false, error, charged_e: '0', heat_delta: 0 }),
+      read.execute('none-' + error, args)])
+    assert.equal(result.details.error, error)
+    assert.equal(result.details.charged_e, '0')
+    assert.equal(result.details.heat_delta, 0)
+  }
   await publish(join(bridge.root, 'session.json'), { ...session, queen_epoch: 'q2' })
   assert.equal((await read.execute('old', args)).details.error, 'not_available')
   assert.deepEqual(await readdir(join(dir, 'inbox')), [])
@@ -233,4 +239,86 @@ test('specific_blocks validates exact IDs and tags before submitting either dest
       assert.equal(details.charged_e,'0')
     }
   }
+})
+
+test('Pi rejects invalid conditional branches before dispatch', async () => {
+  const {branches} = await import('./contract-cases.mjs')
+  const tools = byName({})
+  for (const [op,good,...bad] of branches) {
+    assert.deepEqual(tools[op].prepareArguments(good),good)
+    for (const args of bad) {
+      assert.throws(()=>tools[op].prepareArguments(args),{code:'INVALID_ARGUMENT'})
+      const {details} = await tools[op].execute('bad',args)
+      assert.equal(details.error,'invalid_request')
+      assert.equal(details.charged_e,'0')
+      assert.equal(details.charged_b,'0')
+    }
+  }
+  const errors = loadManifest().tools.find(t=>t.op==='get_units').public_errors
+  assert(errors.includes('heat_limit') && errors.includes('pending_review'))
+})
+
+test('local principal uses exact amounts even at zero treasury, explicit zero stays zero', async () => {
+  const {bridge,dir} = await fixture()
+  const state = await readJson(join(dir,'state.json'))
+  const tool = byName({bridge}).transfer_biomass
+  const transfers = [{from:'m1',to:'m2',amount_b:'9007199254740993'},{from:'m2',to:'vault',amount_b:'7'}]
+  for (const vault_b of ['0','1','9007199254740999']) {
+    await publish(join(dir,'state.json'),{...state,balance:{...state.balance,vault_b,vault_reserved_b:'0'}})
+    for (const cap of [undefined,'0','1','9007199254741000','9007199254741001']) {
+      bridge.capB = cap
+      const [request] = await Promise.all([respond(dir),tool.execute(vault_b+'-'+cap,{transfers})])
+      assert.equal(request.cap_b,cap==='0'||cap==='1'?cap:'9007199254741000')
+    }
+  }
+})
+
+test('read_image precommit refusal does not read the file, postcommit loss keeps the bill', async () => {
+  const {dir,bridge} = await fixture()
+  const read = byName({bridge,supportsImages:true}).read_image
+  const args = {image_id:'image_1'}
+  let reads = 0
+  const image = bridge.image.bind(bridge)
+  bridge.image = async (...a) => { reads++; return image(...a) }
+  const [,denied] = await Promise.all([respond(dir,{accepted:false,delivered:false,error:'not_available',
+    charged_e:'0',heat_delta:0}),read.execute('before',args)])
+  assert.equal(reads,0)
+  assert.equal(denied.details.charged_e,'0')
+  assert.equal(denied.details.heat_delta,0)
+  assert.equal(denied.details.delivered,false)
+  const {rename} = await import('node:fs/promises')
+  bridge.image = async (...a) => {
+    await rename(join(dir,'images','image_1.png'),join(dir,'images','lost.png'))
+    return image(...a)
+  }
+  const [,lost] = await Promise.all([respond(dir,{delivered:true,heat_delta:4}),read.execute('after',args)])
+  assert.equal(lost.details.charged_e,'960000')
+  assert.equal(lost.details.heat_delta,4)
+  assert.equal(lost.details.error,'not_available')
+  assert(!lost.details.accepted && !lost.details.delivered && lost.content.length===1)
+})
+
+test('order replays normalize rejected member references', async () => {
+  const {bridge,dir} = await fixture()
+  const [,r] = await Promise.all([respond(dir,{private_result:{rejected:[{ref:'u1'},{unit_ref:'u2'}]}}),
+    byName({bridge}).order_force.execute('order',{order_type:'guard',scope:{team_ref:'t'}})])
+  assert.deepEqual(r.details.private_result.rejected,[{unit_ref:'u1'},{unit_ref:'u2'}])
+})
+
+test('bridge registers a possible effect before inbox rename and fails closed on cursor write error', async () => {
+  const {bridge,dir} = await fixture()
+  const calls = []
+  const tools = byName({bridge,beforeEffect:async(spec,id)=>{
+    calls.push([spec.op,id,(await readdir(join(dir,'inbox'))).map(f=>f.split('.').at(-1))])
+    if (id==='blocked') throw new Error('not_available')
+  }})
+  await tools.read_image.execute('unsupported',{image_id:'i'})
+  assert.deepEqual(calls,[])
+  const args = {transfers:[{from:'m1',to:'m2',amount_b:'1'}]}
+  const blocked = await tools.transfer_biomass.execute('blocked',args)
+  assert(!blocked.details.accepted)
+  assert.equal(blocked.details.charged_b,'0')
+  assert.deepEqual(await readdir(join(dir,'inbox')),[])
+  await Promise.all([respond(dir),tools.transfer_biomass.execute('registered',args)])
+  assert.deepEqual(calls,[['transfer_biomass','blocked',['tmp']],['transfer_biomass','registered',['tmp']]])
 })

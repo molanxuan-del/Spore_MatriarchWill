@@ -41,6 +41,15 @@ function project(row) {
       if(k==='snapshot_id' && /^r[a-f0-9]{30}$/.test(v)) out[k]='snap'+BigInt('0x'+v.slice(1,11)).toString()
       if(k==='block_ref' && /^[a-z][a-z0-9_]{0,30}$/.test(v) && !/key|auth|private|session|skill|secret|token|bearer|uuid|images|^sk_|[a-f0-9]{20}/i.test(v)) out[k]=v
     }
+    if (out.op==='transfer_biomass') {
+      if (obj.error==='pending_review'||out.stage==='pending_review'||Number(out.transfer_review_count)>0) {
+        out.stage='pending_review'
+        out.ok=false
+      } else if (out.stage==='in_transit' && !(Number(out.in_transit_count)>0)) {
+        out.stage='unknown'
+        out.ok=false
+      }
+    }
     return out
   }
   return {...clean(row),...clean(row?.panels)}
@@ -52,7 +61,7 @@ function mergeFrame(previous,row) {
   const prior=Array.isArray(previous.tools)?previous.tools:[]
   const tools=Array.isArray(next.tools)?[...next.tools]:[]
   // Retain events missing from a later Java window. Match occurrences, including same-tick duplicates.
-  const key=x=>[x.tick,x.op,x.ok].join('/')
+  const key=x=>[x.tick,x.op,x.ok,x.in_transit_count,x.transfer_review_count].join('/')
   const remaining=new Map()
   for(const item of tools) remaining.set(key(item),(remaining.get(key(item))??0)+1)
   for(const item of prior){
@@ -61,10 +70,10 @@ function mergeFrame(previous,row) {
     else tools.push(item)
   }
   if(next.op || next.event){
-    const {tick,op,stage,ok,event}=next
+    const {tick,op,stage,ok,event,in_transit_count,transfer_review_count}=next
     // A synchronous Java result may already be represented by the same desk snapshot.
     if(!next.tools?.some?.(x=>key(x)===key(next)))
-      tools.push({tick,op,stage,ok,event})
+      tools.push({tick,op,stage,ok,event,in_transit_count,transfer_review_count})
   }
   const byTick=x=>/^\d{1,19}$/.test(x.tick)?BigInt(x.tick):0n
   tools.sort((a,b)=>Number(byTick(a)-byTick(b)))
@@ -96,6 +105,12 @@ function describe(input) {
       '\n到账 '+points(t.destination_credited_b)+'  截损 '+points(t.abort_loss_b)+'  退回 '+points(t.origin_refunded_b??t.refund_b)+
       (t.status==='pending_refund'?'  尚欠 '+points(t.pending_refund_b):'')
   }
+  const toolLine=x=>{
+    const head=show(x.tick)+'  '+show(x.op??x.event)+'  '
+    if (x.op!=='transfer_biomass') return head+show(x.stage)+'  成功 '+show(x.ok)
+    const state=x.stage==='pending_review'?'待核 / 未确认':x.stage==='in_transit'?'在途':'未确认'
+    return head+state+'  已发出 '+show(x.in_transit_count)+' 笔  待核 '+show(x.transfer_review_count)+' 笔'
+  }
   const thermal=value=>b.heat_readable===false?'未知':show(value)
   const tribute=b.last_tribute
   const stages=['accepted','delivered','applied','observed','unknown']
@@ -119,7 +134,7 @@ function describe(input) {
        '  阻塞 '+show(x.blocked_count)+'  到位 '+show(x.arrived_count??x.in_position_count)+
        (x.order_type==='bombard_point'?'  已发轮次 '+(x.rounds_fired??'未知'):'')+'  '+stages.map(s=>s+' '+show(x[s+'_count']??x[s]??(x.stage===s?true:undefined))).join(' → '))],
     ['演化与注册表',...['ToolRegistry','BehaviorBlockRegistry','AdapterRegistry','GovernanceRegistry'].map(k=>k+'  '+show(Array.isArray(p.registries)?p.registries.find(x=>x.registry===k)?.status:undefined)),...rows(p.blocks,x=>'积木 '+show(x.block_ref)+' v'+show(x.version)),...rows(p.templates,x=>'模板 '+show(x.template_ref)+' v'+show(x.rev))],
-    ['工具时间线',...rows(p.tools??(p.op?[p]:[]),x=>show(x.tick)+'  '+show(x.op??x.event)+'  '+show(x.stage)+'  成功 '+show(x.ok))]
+    ['工具时间线',...rows(p.tools??(p.op?[p]:[]),toolLine)]
   ]
 }
 if(typeof module!=='undefined') module.exports={project,describe,mergeFrame}

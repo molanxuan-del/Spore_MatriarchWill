@@ -4,6 +4,7 @@ import dev.matriarchwill.behavior.MatriarchTacticalGoal;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.Entity;
 import dev.matriarchwill.forge.OrdnanceHooks;
+import dev.matriarchwill.fire.NativeImpact;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
@@ -70,10 +71,16 @@ abstract class NativeMeleeGateMixin {
                 && !MatriarchTacticalGoal.meleeAllowed(actor)) ci.setReturnValue(false);
     }
 
+    @Inject(method="explodeGriefer()V",at=@At("HEAD"),remap=false,require=0,cancellable=true)
+    private void mw$beforeRelease(CallbackInfo ci) {
+        if (!OrdnanceHooks.beforeRelease((Entity)(Object)this)) ci.cancel();
+    }
+
     @Inject(method="explodeGriefer()V",remap=false,require=0,cancellable=true,
             at=@At(value="INVOKE",remap=false,target="Lcom/Harbinger/Spore/ExtremelySusThings/Utilities;convertBlocks(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/core/BlockPos;DLnet/minecraft/world/level/block/state/BlockState;)V"))
     private void mw$verifyConversion(CallbackInfo ci) {
-        if (!OrdnanceHooks.canConvert(this,7)) {
+        var source=(Entity)(Object)this;
+        if (!NativeImpact.allows(source,source.getOnPos(),7) || !OrdnanceHooks.canConvert(this,7)) {
             ((Entity)(Object)this).discard();
             ci.cancel();
         }

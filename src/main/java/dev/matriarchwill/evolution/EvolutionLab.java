@@ -16,6 +16,10 @@ public final class EvolutionLab implements EvolutionService {
         boolean authorized(String source, String node, long tick);
         boolean templateAvailable(String species, String template);
         void inherit(String successor, String template);
+        /** RuntimeWorld forwards this to the same per-reign discovery gate used by production. */
+        default boolean discovered(String species) { return false; }
+        default String species(String ref) { return null; }
+        default void recordDiscoveredFromSuccession(String species, String source, String successor, long tick) {}
         default boolean mutationReady() { return false; }
         default int templateVersion(String species,String template) { return 0; }
         default boolean templateAvailable(String species,String template,int version) { return false; }
@@ -56,6 +60,7 @@ public final class EvolutionLab implements EvolutionService {
     }
     private boolean valid(Batch b) {
         return b != null && b.left>0 && authority.mutationReady()
+                && authority.discovered("spore:inf_human") && authority.discovered(b.target)
                 && (b.template==null || b.version>0 && authority.templateAvailable(b.target,b.template,b.version));
     }
     public boolean active(String node) {
@@ -91,11 +96,13 @@ public final class EvolutionLab implements EvolutionService {
 
     Plan plan(ToolContext c, JsonObject a) {
         String node = id(a, "node_ref"), target = string(a, "target_species");
+        String source = string(a,"source_species");
+        check(authority.discovered(source) && authority.discovered(target),PublicError.NOT_AVAILABLE);
         String template = a.has("template_id") ? id(a, "template_id") : null;
         int level = integer(a, "level");
         boolean apply = string(a, "action").equals("bias");
         require(apply || string(a, "action").equals("quote"));
-        require(string(a, "source_species").equals("spore:inf_human") && MutationDraw.DEFAULTS.contains(target)
+        require(source.equals("spore:inf_human") && MutationDraw.DEFAULTS.contains(target)
                 && level >= 1 && level <= 5);
         check(authority.online(node),PublicError.NOT_AVAILABLE);
         check(authority.mutationReady(),PublicError.CAPABILITY_UNAVAILABLE);
@@ -153,6 +160,8 @@ public final class EvolutionLab implements EvolutionService {
     @Override public void recordSuccessor(String source, String successor, long tick) {
         if (id(source).equals(id(successor)) || !migrated.add(source)) return;
         legion.migrateMember(source, successor, tick);
+        String species = authority.species(successor);
+        if (species != null) authority.recordDiscoveredFromSuccession(species, source, successor, tick);
         Candidate pending = candidates.remove(source);
         if (pending != null && pending.tick == tick && authority.templateAvailable(pending.target,pending.template,pending.version))
             authority.inherit(successor,pending.template,pending.version);

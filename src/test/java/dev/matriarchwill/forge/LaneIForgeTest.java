@@ -23,6 +23,52 @@ public final class LaneIForgeTest {
     private static void section(CompoundTag tag,String key,JsonObject tree) {
         tag.putByteArray(key,tree.toString().getBytes(StandardCharsets.UTF_8));
     }
+    /** Old saves omitted both plan coordinates and, before supply routes, the routing quote. */
+    private static void legacyOrder(CompoundTag original,int keys) {
+        assert section(original,"setup_config_snapshot").size()==keys;
+        for (boolean uncertain:List.of(false,true)) {
+            var copy=original.copy();
+            var production=section(copy,"production");
+            var plan=object(object(object(production,"orders"),"hatch"),"plan");
+            var details=object(object(plan,"price"),"details");
+            for (String field:List.of("radius","center","local")) plan.remove(field);
+            if (keys<129) for (String field:List.of("zone_tier","route_mode","distance_blocks","relay_hops",
+                    "distance_surcharge_b","loss_ratio","in_coverage")) details.remove(field);
+            if (uncertain) {
+                details.addProperty("placement_mode","area");
+                details.remove("radius");
+            }
+            section(copy,"production",production);
+            var restored=QueenData.load(copy);
+            assert !restored.quarantined();
+            CompoundTag after;
+            try (var a=load(restored)) {
+                assert a.production.save().queue().active().get(0).elapsed()==8;
+                run(a,11,422);
+                assert a.production.deliveries().failedCount()==0 && a.production.needsReview("hatch")==uncertain;
+                assert a.production.deliveries().deliveredCount()==(uncertain?0:1);
+                assert a.production.queueLength()==(uncertain?1:0);
+                after=restored.save(new CompoundTag());
+            }
+            var again=QueenData.load(after);
+            assert !again.quarantined();
+            try (var a=load(again)) {
+                assert a.production.needsReview("hatch")==uncertain;
+                a.core.start(423);
+                if (uncertain) {
+                    var page=ok(a,"deploy_and_produce","frozen","{'action':'queue_list'}").privateResult();
+                    assert page.toString().contains("pending_review") && a.core.balance().reservedB()>=8*FIXED_SCALE;
+                    long held=a.core.balance().reservedB();
+                    ok(a,"deploy_and_produce","cancel","{'action':'queue_cancel','queue_id':'hatch'}");
+                    assert a.core.balance().reservedB()==held-8*FIXED_SCALE;
+                }
+                a.core.end();
+                assert !a.production.needsReview("hatch") && a.production.queueLength()==0;
+                assert a.production.deliveries().deliveredCount()==(uncertain?0:1);
+            }
+        }
+        System.out.println("PASS E03 CompoundTag "+keys+" old order delivered once or kept for review, reload and cancellation");
+    }
     private static void legacy(CompoundTag snapshot) {
         CompoundTag old=snapshot.copy();
         var legacyMind=section(old,"mind_receipts");
@@ -35,6 +81,7 @@ public final class LaneIForgeTest {
         section(old,"setup_config_snapshot",config);
         var patch2=QueenData.load(old);
         assert !patch2.quarantined() && patch2.setupSnapshot().toJson().size()==132;
+        legacyOrder(old,129);
         for(String key : List.of("supply_free_radius_blocks","supply_loss_step_blocks","supply_loss_per_step",
                 "supply_loss_max","relay_hop_loss","relay_loss_max","transfer_speed_blocks_per_sec",
                 "relay_speed_blocks_per_sec","transfer_min_delay_ticks","transfer_abort_loss_ratio")) config.remove(key);
@@ -42,6 +89,7 @@ public final class LaneIForgeTest {
         section(old,"setup_config_snapshot",config);
         var patch1=QueenData.load(old);
         assert !patch1.quarantined() && patch1.setupSnapshot().toJson().size()==132;
+        legacyOrder(old,119);
         config.keySet().removeIf(k -> k.startsWith("cradle_") || k.startsWith("hatch_") || k.equals("cost_organ_cradle_e"));
         config.addProperty("cradle_tribute_b_per_min",6);
         config.addProperty("hatch_base_rate",6);
@@ -71,6 +119,7 @@ public final class LaneIForgeTest {
         ledger.remove("cradleRemainder");
         object(ledger,"sources").add("CRADLE/legacy",parse("{'tick':8,'fraction':6}".replace((char)39,'"')));
         section(old,"vault",vault);
+        legacyOrder(old,112);
         var restored=QueenData.load(old);
         assert !restored.quarantined() && restored.setupSnapshot().toJson().size()==132;
         try(var a=load(restored)) {
@@ -84,6 +133,7 @@ public final class LaneIForgeTest {
         for (String key:List.of("chest_close_delay_ticks","chest_open_bonus_cooling_per_sec","mind_cooling_per_sec")) config.remove(key);
         section(old,"setup_config_snapshot",config);
         assert !QueenData.load(old).quarantined();
+        legacyOrder(old,109);
         config.remove("energy_initial");
         section(old,"setup_config_snapshot",config);
         assert QueenData.load(old).quarantined();

@@ -7,7 +7,9 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.Explosion;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import dev.matriarchwill.forge.OrdnanceHooks;
+import dev.matriarchwill.fire.NativeImpact;
 import dev.matriarchwill.hatch.HatchHooks;
+import dev.matriarchwill.spore.SporeCoreAdapter;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
@@ -65,12 +67,12 @@ abstract class NativeRangedGateMixin {
     @Inject(method="blowUp(Lnet/minecraft/server/level/ServerLevel;)V",remap=false,require=0,cancellable=true,
             at=@At(value="HEAD",remap=false))
     private void mw$checkMine(CallbackInfo ci) {
-        if (!HatchHooks.mayDetonate(this)) ci.cancel();
+        if (!SporeCoreAdapter.mineReady((Entity)(Object)this) || !HatchHooks.mayDetonate(this)) ci.cancel();
     }
     @Inject(method="blowUp(Lnet/minecraft/server/level/ServerLevel;)V",remap=false,require=0,cancellable=true,
             at=@At(value="INVOKE",remap=false,target="Lcom/Harbinger/Spore/ExtremelySusThings/Utilities;convertBlocks(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/core/BlockPos;DLnet/minecraft/world/level/block/state/BlockState;)V"))
     private void mw$checkConversion(CallbackInfo ci) {
-        if (!HatchHooks.mayDetonate(this)) {
+        if (!SporeCoreAdapter.mineReady((Entity)(Object)this) || !HatchHooks.mayDetonate(this)) {
             ((Entity)(Object)this).discard();
             ci.cancel();
         }
@@ -79,7 +81,8 @@ abstract class NativeRangedGateMixin {
     @Inject(method="explodeNuke(Lnet/minecraft/core/BlockPos;ZI)V",remap=false,require=0,cancellable=true,
             at=@At(value="INVOKE",remap=false,target="Lcom/Harbinger/Spore/ExtremelySusThings/Utilities;convertBlocks(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/core/BlockPos;DLnet/minecraft/world/level/block/state/BlockState;)V"))
     private void mw$verifyConversion(CallbackInfo ci) {
-        if (!OrdnanceHooks.canConvert(this,14)) {
+        var source=(Entity)(Object)this;
+        if (!NativeImpact.allows(source,source.getOnPos(),14) || !OrdnanceHooks.canConvert(this,14)) {
             ((Entity)(Object)this).discard();
             ci.cancel();
         }

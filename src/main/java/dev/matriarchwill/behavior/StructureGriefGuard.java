@@ -11,6 +11,24 @@ import dev.matriarchwill.registry.*;
 /** Only inspects the supplied impact volume for vetoes. Never returns a block, coordinate or match. */
 public final class StructureGriefGuard {
     public enum Evidence { NONE, OBSTRUCTION, VISIBLE, VISIBLE_OBSTRUCTION, AUTHORIZED_POINT }
+    public enum ObstructionSource { PATH_SEGMENT, MOVEMENT_CONTACT, AUTHORIZED_TARGET_RAY }
+    public record Obstruction(ObstructionSource source,BlockPos at) {
+        public Evidence evidence(BlockPos requested,boolean visible) {
+            if (source==null || at==null || !at.equals(requested)) return visible ? Evidence.VISIBLE : Evidence.NONE;
+            return visible ? Evidence.VISIBLE_OBSTRUCTION : Evidence.OBSTRUCTION;
+        }
+    }
+    public enum ActionOrigin { ORDINARY, SPECIFIC_BLOCKS }
+    /** Carry the original target through offsets, terrain conversion and final affected-block filtering. */
+    public record Impact(ActionOrigin origin,BlockPos target,boolean obstructing) {
+        public static final Impact ORDINARY=new Impact(ActionOrigin.ORDINARY,null,false);
+        public Impact {
+            if (origin==null || origin==ActionOrigin.SPECIFIC_BLOCKS && target==null) throw new IllegalArgumentException();
+        }
+        public static Impact specific(BlockPos target,boolean obstructing) {
+            return new Impact(ActionOrigin.SPECIFIC_BLOCKS,target,obstructing);
+        }
+    }
     private static final Set<String> IMMUTABLE=Set.of("minecraft:bedrock","minecraft:barrier",
             "minecraft:command_block","minecraft:chain_command_block","minecraft:repeating_command_block",
             "minecraft:end_portal_frame");
@@ -77,24 +95,52 @@ public final class StructureGriefGuard {
             if (!world.mobGriefing(level) || !world.isLoaded(level,pos)) return false;
             Evidence proof=explicitPoint ? Evidence.AUTHORIZED_POINT : surface.evidence(level,pos,actor);
             boolean visible=proof==Evidence.VISIBLE || proof==Evidence.VISIBLE_OBSTRUCTION;
-            if (!explicitPoint && !visible && proof!=Evidence.OBSTRUCTION) return false;
+            boolean blocked=proof==Evidence.OBSTRUCTION || proof==Evidence.VISIBLE_OBSTRUCTION;
+            if (!explicitPoint && specific==null && !priority && !blocked) return false;
             if (specific!=null) {
                 if (!visible) return false;
                 var block=surface.observedBlock(level,pos);
                 if (block==null || !block.matches(specific)) return false;
-                if (mode==GriefMode.STANDARD && proof!=Evidence.VISIBLE_OBSTRUCTION
-                        && surface.isSafeBaseProtected(level,pos)) return false;
             }
-            if (adapters.isProtectedBlock(level,pos,actor)) return false;
             if (priority && (mode!=GriefMode.HARDCORE || !visible || !surface.isPriorityContainerOrBed(level,pos)))
                 return false;
-            int r = (int)Math.ceil(radius);
-            for (int x = -r; x <= r; x++) for (int y = -r; y <= r; y++) for (int z = -r; z <= r; z++) {
-                BlockPos at = new BlockPos(Math.addExact(pos.x(), x), Math.addExact(pos.y(), y), Math.addExact(pos.z(), z));
-                if (!at.equals(pos) && (!world.isLoaded(level, at) || adapters.isProtectedBlock(level, at, actor))) return false;
-                if (mode == GriefMode.SAFE_BASE && surface.isSafeBaseProtected(level, at)) return false;
+            return permitsImpact(level,pos,actor,radius,mode,
+                    specific==null ? Impact.ORDINARY : Impact.specific(pos,blocked));
+        } catch (RuntimeException | LinkageError unknown) { return false; }
+    }
+
+    /** Called only after the launch/charge identity and authority have been verified. */
+    public boolean permitsImpact(Object level,BlockPos center,Object actor,float radius,GriefMode mode,Impact impact) {
+        return volume(level,center,actor,radius,mode,impact,false);
+    }
+    public boolean permitsMineSite(Object level,BlockPos site,Object actor,int radius,GriefMode mode) {
+        return volume(level,site,actor,radius,mode,Impact.ORDINARY,true);
+    }
+    private boolean volume(Object level,BlockPos center,Object actor,float radius,GriefMode mode,Impact impact,
+                           boolean includeSupport) {
+        world.requireMainThread();
+        if (level==null || actor==null || center==null || mode==null || impact==null
+                || !Float.isFinite(radius) || radius<0 || radius>32) return false;
+        try {
+            if (!world.mobGriefing(level)) return false;
+            int r=(int)Math.ceil(radius);
+            // A shifted blast must not bypass a policy change at the original selected target.
+            if (impact.origin==ActionOrigin.SPECIFIC_BLOCKS && !impact.target.equals(center)
+                    && !permitsCell(level,impact.target,actor,mode,impact)) return false;
+            // Union of the feet and support cubes. No duplicate claim queries at their overlap.
+            int bottom=includeSupport ? -r-1 : -r;
+            for (int x=-r;x<=r;x++) for (int y=bottom;y<=r;y++) for (int z=-r;z<=r;z++) {
+                var at=new BlockPos(Math.addExact(center.x(),x),Math.addExact(center.y(),y),Math.addExact(center.z(),z));
+                if (!permitsCell(level,at,actor,mode,impact)) return false;
             }
             return true;
         } catch (RuntimeException | LinkageError unknown) { return false; }
+    }
+    private boolean permitsCell(Object level,BlockPos at,Object actor,GriefMode mode,Impact impact) {
+        if (!world.isLoaded(level,at) || adapters.isProtectedBlock(level,at,actor)) return false;
+        if (mode==GriefMode.HARDCORE || mode==GriefMode.STANDARD && impact.origin==ActionOrigin.ORDINARY) return true;
+        if (!surface.isSafeBaseProtected(level,at)) return true;
+        return mode==GriefMode.STANDARD && impact.obstructing && at.equals(impact.target)
+                && surface.evidence(level,at,actor)==Evidence.VISIBLE_OBSTRUCTION;
     }
 }

@@ -48,7 +48,7 @@ export class BridgeClient {
       data.queen_epoch === this.session.queen_epoch && (name !== 'state' || data.world_key === this.session.world_key))
     return data
   }
-  async request(spec, args, turn, call, signal) {
+  async request(spec, args, turn, call, signal, beforeDispatch) {
     const h = await this.verifySession()
     const { session_epoch, tick } = h
     const request_id = requestId(session_epoch, turn, call)
@@ -75,9 +75,13 @@ export class BridgeClient {
         const available = amount(total) - amount(reserved)
         return String(ceiling !== undefined && amount(ceiling) < available ? amount(ceiling) : available > 0n ? available : 0n)
       }
+      const localTransfer = op === 'transfer_biomass' && args.transfers.every(t => t.from !== 'vault')
+      const principal = localTransfer ? args.transfers.reduce((sum,t) => sum + amount(t.amount_b), 0n) : 0n
       request = { schema: 1, kind: 'tool_request', session_epoch, request_id, op, args,
         expires_tick: String(amount(tick) + 200n),
-        cap_b: cap(balance?.vault_b, balance?.vault_reserved_b, this.capB),
+        cap_b: localTransfer
+          ? String(this.capB === undefined || principal < amount(this.capB) ? principal : amount(this.capB))
+          : cap(balance?.vault_b, balance?.vault_reserved_b, this.capB),
         cap_e: cap(balance?.energy, balance?.energy_reserved, queryCap) }
       if (op === 'order_force' || op === 'bombard_point') {
         request.order_id = 'o' + request_id.slice(1)
@@ -99,15 +103,18 @@ export class BridgeClient {
         request.expected_rev = args.expected_rev
       }
     }
+    amount(request.cap_b)
     amount(request.expires_tick)
     check(Buffer.byteLength(JSON.stringify(request)) <= 65536)
     signal?.throwIfAborted()
+    if (prior || pending) await beforeDispatch?.()
     // Never reuse an old private receipt: force Java to re-authorize the replay.
     if (await regular(ticket, 1048576, true)) {
       check(prior)
       await retry(() => unlink(ticket))
     }
     if (!pending) await publish(target, request, join(inbox, request_id + '.tmp'), async () => {
+      if (!prior) await beforeDispatch?.()
       await this.verifySession()
       signal?.throwIfAborted()
     })
@@ -115,7 +122,7 @@ export class BridgeClient {
     do {
       signal?.throwIfAborted()
       await this.verifySession()
-      const r = await readJson(ticket, true)
+      const r = await readJson(ticket, true, 65536)
       if (r) {
         check(r.schema === 1 && r.kind === 'tool_result' && r.session_epoch === session_epoch &&
           r.request_id === request_id && typeof r.accepted === 'boolean')

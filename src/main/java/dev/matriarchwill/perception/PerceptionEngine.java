@@ -6,6 +6,9 @@ import dev.matriarchwill.api.EventBusSink;
 import dev.matriarchwill.api.EventBusSink.Event;
 import dev.matriarchwill.api.PerceptionService;
 import dev.matriarchwill.core.Envelope.ReignScopes;
+import dev.matriarchwill.core.Envelope.BudgetReservation;
+import dev.matriarchwill.core.Envelope.ToolOutcome;
+import dev.matriarchwill.core.Envelope.ToolRequest;
 import dev.matriarchwill.core.SensoryChannel;
 import dev.matriarchwill.core.UnitTier;
 import dev.matriarchwill.registry.*;
@@ -54,7 +57,17 @@ public final class PerceptionEngine implements PerceptionService {
     }
 
     private record Sample(double x, double y, double z, float hp, float max, long tick) {}
-    private record Pending(Event event, long incarnation, BooleanSupplier valid, String species, boolean witnessedContact) {}
+    private record Pending(Event event, long incarnation, BooleanSupplier valid, String species,
+                           ContactFeedbackTracker.Contact contact) {
+        boolean witnessedContact() { return contact != null; }
+        Pending resolved() {
+            if (contact == null) return this;
+            var payload = event.payload();
+            payload.addProperty("outcome", contact.outcome().wire());
+            return new Pending(new Event(event.eventId(),event.kind(),event.sourceRef(),event.nodeRef(),event.seenTick(),payload),
+                    incarnation,valid,species,contact);
+        }
+    }
     static final class Delivered {
         final Event event;
         final long incarnation;
@@ -67,7 +80,7 @@ public final class PerceptionEngine implements PerceptionService {
             incarnation = p.incarnation;
             receivedTick = now;
             expiresTick = now > Long.MAX_VALUE - 1200 ? Long.MAX_VALUE : now + 1200;
-            witnessedContact = p.witnessedContact;
+            witnessedContact = p.witnessedContact();
             species = p.species;
         }
     }
@@ -89,7 +102,7 @@ public final class PerceptionEngine implements PerceptionService {
     public boolean confirmedContact(Event event) { return event != null && event == offeringContact; }
 
     private boolean offer(Pending pending) {
-        offeringContact = pending.witnessedContact ? pending.event : null;
+        offeringContact = pending.witnessedContact() ? pending.event : null;
         try { return sink.offer(pending.event); }
         finally { offeringContact = null; }
     }
@@ -102,7 +115,12 @@ public final class PerceptionEngine implements PerceptionService {
     private long snapshotRev, currentTick;
     private Predicate<String> directSeats;
     private Predicate<String> contactReceivers = node -> true;
-    private Set<String> listedSeats = Set.of();
+    private record Listing(String ref, long incarnation, SpeciesClassification type, boolean direct,
+                           boolean elite, String team, Set<String> zones) {}
+    private record Cursor(long revision, long tick, JsonObject filter, int offset) {}
+    private List<Listing> listed = List.of();
+    private final Map<String,Cursor> cursors = new LinkedHashMap<>();
+    private final Set<UUID> discoveryProofs = new HashSet<>();
     private boolean blind;
     private final Map<String, String> aliases = new LinkedHashMap<>();
     private final Set<String> discovered = new HashSet<>(), newly = new HashSet<>();
@@ -110,6 +128,21 @@ public final class PerceptionEngine implements PerceptionService {
     public void domainPlayers(java.util.function.Supplier<List<String>> online, Predicate<Object> liveNonSpectator) {
         domain.players(online, liveNonSpectator);
     }
+    /** FileBridge must defer these requests (including replays) until after END encounter refresh. */
+    public static boolean requiresDomainRecheck(ToolRequest request) {
+        if (request == null || !"read_intel".equals(request.op())) return false;
+        var mode = request.args().get("mode");
+        return mode != null && mode.isJsonPrimitive() && "mental_domain".equals(mode.getAsString());
+    }
+
+    /** For a split pipeline only. Consume the same tick's quote once, via the normal settlement path. */
+    public ToolOutcome reverifyAndCommitDomainRead(ToolContext end, BudgetReservation ticket) {
+        end.world().requireMainThread();
+        if (!requiresDomainRecheck(end.request()) || !scopes.equals(end.scopes()))
+            return ToolOutcome.rejected(PublicError.NOT_AVAILABLE);
+        return registry.find("read_intel").orElseThrow().execute(end,end.request().args(),ticket);
+    }
+
     public void directSeats(Predicate<String> current) { directSeats = Objects.requireNonNull(current); }
     public void interruptSight(String ref) { sight.interrupt(ref); }
     public void sampleSight(String observer,String target,long now,boolean visible) {
@@ -157,11 +190,28 @@ public final class PerceptionEngine implements PerceptionService {
         snapshotRev++;
         return true;
     }
+    /** Trusted server facts only. Child UUID is the one-shot evidence shared by all native addition hooks. */
+    public record DiscoveryProof(ReignScopes owner, UUID child, String actualSpecies, boolean joined, boolean owned) {}
+    public boolean recordDiscoveredFromHatch(String species, DiscoveryProof proof) {
+        return recordAddition(species,proof);
+    }
+    public boolean recordDiscoveredFromSuccession(String species, DiscoveryProof proof) {
+        return recordAddition(species,proof);
+    }
+    private boolean recordAddition(String species, DiscoveryProof proof) {
+        return proof != null && scopes.equals(proof.owner) && proof.joined && proof.owned && proof.child != null
+                && species != null && species.matches("spore:[a-z0-9_./-]+") && species.equals(proof.actualSpecies)
+                && blind && !discovered.contains(species) && discoveryProofs.add(proof.child)
+                && recordObservedSpecies(species);
+    }
     public void observedEye(String ref) {
         if (authorized(ref, EYE_VIEW)) recordObservedSpecies(units.get(ref).type.species());
     }
     private static String code(int n) { return String.format(Locale.ROOT, "unknown_sample_%02d", n); }
-    public boolean discovered(String species) { return !blind || discovered.contains(species); }
+    public boolean discovered(String species) {
+        return species != null && !species.startsWith("unknown_sample_")
+                && !species.startsWith("matriarchwill:unknown_sample_") && (!blind || discovered.contains(species));
+    }
     public boolean inRegion(String ref,String node) {
         var unit=units.get(ref);
         return unit!=null && (node.equals(unit.region) || regions.getOrDefault(ref,Set.of()).contains(node));
@@ -183,6 +233,7 @@ public final class PerceptionEngine implements PerceptionService {
         if (blind && newly.contains(u.type.species())) row.addProperty("newly_discovered", true);
     }
     void discoveryReceipt(Delivered hit, JsonObject row) {
+        if (blind && row.has("attacker_species")) row.addProperty("attacker_species", displayedSpecies(hit.species));
         if (blind && newly.contains(hit.species)) {
             row.addProperty("species", hit.species);
             row.addProperty("newly_discovered", true);
@@ -221,7 +272,7 @@ public final class PerceptionEngine implements PerceptionService {
         units.clear();
         regions.clear();
         currentTick = now;
-        snapshotRev++;
+        if (partial != truncated) snapshotRev++;
         partial = truncated;
         for (Unit u : allies) {
             SpeciesClassification type = u.type;
@@ -236,6 +287,7 @@ public final class PerceptionEngine implements PerceptionService {
         }
         previous.forEach((ref, old) -> {
             Unit unit = units.get(ref);
+            if (old.located() && (unit == null || !unit.located() || old.incarnation != unit.incarnation)) snapshotRev++;
             if (unit == null || old.incarnation != unit.incarnation) {
                 samples.remove(ref);
                 sight.interrupt(ref);
@@ -358,23 +410,33 @@ public final class PerceptionEngine implements PerceptionService {
         counts.addProperty(key, counts.has(key) ? integer(counts, key) + 1 : 1);
     }
 
+    boolean matchesSample(String ref, String filter) {
+        return hasSample(ref) && matchesSpecies(units.get(ref),filter);
+    }
+
     private boolean matchesSpecies(Unit u, String filter) {
         String name = species(u);
         return name.equals(filter) || masked(u) && ("matriarchwill:" + name).equals(filter);
     }
 
-    JsonObject list(JsonObject args) {
-        Set<String> seats = new HashSet<>();
-        for (Unit unit : units.values()) if (unit.located() && direct(unit.ref)) seats.add(unit.ref);
-        if (!seats.equals(listedSeats)) {
-            listedSeats = seats;
+    JsonObject list(JsonObject args, boolean preview) {
+        // List identity excludes moving coordinates, HP and the continuously refreshed sample timestamp.
+        var current = units.values().stream().filter(Unit::located)
+                .map(u -> new Listing(u.ref,u.incarnation,u.type,direct(u.ref),u.elite,u.team,regions(u.ref)))
+                .toList();
+        if (!listed.equals(current) && (listed.size() != current.size() || !new HashSet<>(listed).containsAll(current))) {
+            listed = current;
             snapshotRev++;
         }
+        JsonObject filter = args.deepCopy();
+        filter.remove("cursor");
+        filter.remove("limit");
         int offset = 0;
         if (args.has("cursor")) {
-            String[] parts = string(args, "cursor").split(":", -1);
-            require(parts.length == 2 && decodeLong(parts[0]) == snapshotRev);
-            offset = Math.toIntExact(decodeLong(parts[1]));
+            Cursor page = cursors.get(string(args, "cursor"));
+            require(page != null && page.revision == snapshotRev && page.filter.equals(filter)
+                    && currentTick >= page.tick && currentTick - page.tick < 200);
+            offset = page.offset;
         }
         int limit = args.has("limit") ? integer(args, "limit") : 50;
         require(limit >= 1 && limit <= 50);
@@ -382,14 +444,15 @@ public final class PerceptionEngine implements PerceptionService {
         JsonObject tiers = new JsonObject(), species = new JsonObject(), byRegion = new JsonObject();
         JsonArray rows = new JsonArray();
         int total = 0, matched = 0, eligible = 0;
-        for (Unit u : units.values()) {
-            if (!u.located()) continue;
+        for (Listing item : listed) {
+            Unit u = units.get(item.ref);
+            require(u != null && u.incarnation == item.incarnation && authorized(u.ref, SELF_POS));
             total++;
             Set<String> zones = regions.getOrDefault(u.ref, Set.of());
             if (args.has("tier") && !u.type.tier().wire().equals(string(args, "tier"))
                     || args.has("species") && !matchesSpecies(u, string(args, "species"))
                     || args.has("region_ref") && !zones.contains(id(args, "region_ref"))
-                    || args.has("direct_only") && flag(args, "direct_only") && !seats.contains(u.ref)
+                    || args.has("direct_only") && flag(args, "direct_only") && !item.direct
                     || args.has("direct_eligible") && (masked(u) || flag(args, "direct_eligible") != u.eligible())) continue;
             increment(tiers, u.type.tier().wire());
             increment(species, species(u));
@@ -419,7 +482,12 @@ public final class PerceptionEngine implements PerceptionService {
         summary.add("by_region", byRegion);
         result.add("summary", summary);
         result.add("units", rows);
-        if (matched > (long) offset + limit) result.addProperty("next_cursor", snapshotRev + ":" + (offset + limit));
+        if (!preview && matched > (long) offset + limit) {
+            String key = Long.toString(UUID.randomUUID().getMostSignificantBits() & Long.MAX_VALUE) + ":" + (offset + limit);
+            if (cursors.size() >= 128) cursors.remove(cursors.keySet().iterator().next());
+            cursors.put(key,new Cursor(snapshotRev,currentTick,filter,offset+limit));
+            result.addProperty("next_cursor",key);
+        }
         return result;
     }
 
@@ -440,17 +508,17 @@ public final class PerceptionEngine implements PerceptionService {
         };
     }
 
-    void witnessedContact(String ref, long now, JsonObject raw, BooleanSupplier valid) {
+    void witnessedContact(String ref, long now, JsonObject raw, ContactFeedbackTracker.Contact contact) {
         Unit u = units.get(ref);
         if (u != null && (u.region == null || contactReceivers.test(u.region)))
-            stage(new Event("ev" + ++sequence, "block_contact", ref, u.region, now, raw), valid, true);
+            stage(new Event("ev" + ++sequence, "block_contact", ref, u.region, now, raw), contact.valid, contact);
     }
 
-    private void stage(Event e, BooleanSupplier valid) { stage(e, valid, false); }
+    private void stage(Event e, BooleanSupplier valid) { stage(e, valid, null); }
 
-    private void stage(Event e, BooleanSupplier valid, boolean contact) {
+    private void stage(Event e, BooleanSupplier valid, ContactFeedbackTracker.Contact contact) {
         SensoryChannel channel = channel(e.kind());
-        if (channel == null || !authorized(e.sourceRef(), channel)) return;
+        if (channel == null || channel == BLOCK_CONTACT && contact == null || !authorized(e.sourceRef(), channel)) return;
         JsonObject data = new JsonObject(), raw = e.payload();
         try {
             switch (channel) {
@@ -504,6 +572,7 @@ public final class PerceptionEngine implements PerceptionService {
 
     @Override public void tickEnd(long now) {
         currentTick = now;
+        domain.endTick();
         inboxes.values().removeIf(queue -> {
             queue.removeIf(d -> now >= d.expiresTick);
             return queue.isEmpty();
@@ -511,9 +580,10 @@ public final class PerceptionEngine implements PerceptionService {
         int capacity = Math.min(128, governance.current().mindInboxCapacity());
         List<Pending> pending = List.copyOf(staged);
         staged.clear();
-        for (Pending p : pending) {
+        for (Pending stagedEvent : pending) {
+            Pending p = stagedEvent.resolved();
             Event e = p.event;
-            if (e.seenTick() > now || !valid(e, p.incarnation, p.witnessedContact) || !p.valid.getAsBoolean()) continue;
+            if (e.seenTick() > now || !valid(e, p.incarnation, p.witnessedContact()) || !p.valid.getAsBoolean()) continue;
             Deque<Delivered> queue = inboxes.computeIfAbsent(e.nodeRef(), k -> new ArrayDeque<>());
             if (queue.stream().anyMatch(d -> d.event.eventId().equals(e.eventId()))) continue;
             if (capacity < 1 || !offer(p)) {
@@ -565,10 +635,32 @@ public final class PerceptionEngine implements PerceptionService {
         return result;
     }
     public boolean gap() { return !gaps.isEmpty(); }
+    /** Also guard aggregate keys and receipts outside the current page when switching to blind mode. */
+    public boolean permitsSpeciesReplay(com.google.gson.JsonElement value) {
+        if (!blind || value == null || value.isJsonNull()) return true;
+        if (value.isJsonArray()) {
+            for (var item : value.getAsJsonArray()) if (!permitsSpeciesReplay(item)) return false;
+        } else if (value.isJsonObject()) {
+            for (var entry : value.getAsJsonObject().entrySet()) {
+                String key = entry.getKey();
+                var field = entry.getValue();
+                if ("by_species".equals(key)) {
+                    if (!field.isJsonObject()) return false;
+                    for (String species : field.getAsJsonObject().keySet()) if (!displayable(species)) return false;
+                } else if (key.equals("species") || key.endsWith("_species")) {
+                    if (!field.isJsonPrimitive() || !displayable(field.getAsString())) return false;
+                } else if (!permitsSpeciesReplay(field)) return false;
+            }
+        }
+        return true;
+    }
+    private boolean displayable(String name) { return "unknown".equals(name) || discovered(name) || aliases.containsValue(name); }
     public boolean mayReplay(ToolContext c, JsonObject result) {
-        if (!c.scopes().equals(scopes)) return false;
+        if (!c.scopes().equals(scopes) || !permitsSpeciesReplay(result)) return false;
         var args = c.request().args();
         return switch (c.request().op()) {
+            case "tune_mutation" -> "withdraw".equals(string(args,"action"))
+                    || discovered(string(args,"source_species")) && discovered(string(args,"target_species"));
             case "observe_unit" -> {
                 String ref = id(args, "unit_ref");
                 yield observe(ref) != null && (!masked(units.get(ref)) || result.has("species")

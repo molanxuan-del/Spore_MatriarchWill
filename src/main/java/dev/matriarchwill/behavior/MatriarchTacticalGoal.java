@@ -55,6 +55,8 @@ public final class MatriarchTacticalGoal extends Goal {
     private TacticalDirective slot;
     private Vec3 destination;
     private long lastPath = -1;
+    private final dev.matriarchwill.tactics.WaypointPlanner.FlightSteps steps=
+            new dev.matriarchwill.tactics.WaypointPlanner.FlightSteps();
 
 
     public MatriarchTacticalGoal(Mob mob, Orders orders) {
@@ -78,11 +80,11 @@ public final class MatriarchTacticalGoal extends Goal {
     @Override public boolean canContinueToUse() { return active(slot) && orders.current().filter(slot::equals).isPresent(); }
     @Override public boolean requiresUpdateEveryTick() { return true; }
     public boolean travelling() {
-        return slot!=null && ownedPath!=null && destination!=null && (mob.getNavigation().isDone()
-                || mob.getNavigation().getPath()==ownedPath);
+        return slot!=null && ownedPath!=null && destination!=null && mob.getNavigation().getPath()==ownedPath;
     }
     private void stopOwned() {
         if (ownedPath != null && mob.getNavigation().getPath() == ownedPath) mob.getNavigation().stop();
+        steps.reset();
         ownedPath = null;
         destination=null;
     }
@@ -139,9 +141,11 @@ public final class MatriarchTacticalGoal extends Goal {
         if (lastPath >= 0 && now - lastPath < 5 || !orders.pathPermit()) return;
         lastPath = now;
         mob.getLookControl().setLookAt(at.x,at.y,at.z);
-        var proposed=SegmentNavigation.propose(mob,new Point(at.x,at.y,at.z));
-        if (proposed==null || !nav.moveTo(proposed,speed) || nav.getPath()==null) orders.blocked();
-        else {
+        var proposed=SegmentNavigation.propose(mob,new Point(at.x,at.y,at.z),steps);
+        if (proposed==null || !nav.moveTo(proposed,speed) || nav.getPath()==null) {
+            if (!steps.retry()) orders.blocked();
+        } else {
+            steps.reset();
             ownedPath=nav.getPath();
             destination=at;
             if (!slot.actionId().equals("breach_path")) orders.executed(slot);
@@ -154,10 +158,19 @@ public final class MatriarchTacticalGoal extends Goal {
         @FunctionalInterface public interface Proof {
             StructureGriefGuard.Evidence read(Object level, BlockPos pos, Object actor);
         }
+        @FunctionalInterface public interface Obstacle {
+            StructureGriefGuard.Obstruction read(Object level,BlockPos pos,Object actor);
+        }
         private final Proof proof;
-        public ForgeSurface(Proof proof) { this.proof = proof; }
+        private final Obstacle obstacle;
+        public ForgeSurface(Proof proof) { this(proof,(level,pos,actor) -> null); }
+        public ForgeSurface(Proof proof,Obstacle obstacle) { this.proof=proof; this.obstacle=obstacle; }
         @Override public StructureGriefGuard.Evidence evidence(Object level, BlockPos pos, Object actor) {
-            return proof.read(level,pos,actor);
+            var seen=proof.read(level,pos,actor);
+            boolean visible=seen==StructureGriefGuard.Evidence.VISIBLE || seen==StructureGriefGuard.Evidence.VISIBLE_OBSTRUCTION;
+            var hit=obstacle.read(level,pos,actor);
+            if (hit!=null) return hit.evidence(pos,visible);
+            return visible ? StructureGriefGuard.Evidence.VISIBLE : StructureGriefGuard.Evidence.NONE;
         }
         @Override public StructureGriefGuard.ObservedBlock observedBlock(Object level,BlockPos pos) {
             if (!(level instanceof Level world) || !world.getChunkSource().hasChunk(pos.x()>>4,pos.z()>>4)) return null;

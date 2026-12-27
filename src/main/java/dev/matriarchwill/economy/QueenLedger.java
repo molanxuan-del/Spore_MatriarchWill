@@ -184,7 +184,9 @@ public final class QueenLedger implements EconomyService {
         return upkeep.enroll(ref, member, config.current(), b -> spend(b, 0));
     }
     public long recycle(String ref, boolean nativeSalvage) {
-        long credit = Math.min(space(), recycling.claim(ref, nativeSalvage, config.current().recycleRefundCap()));
+        var g=config.current();
+        double ratio=Math.min(0.60,Math.min(g.recycleRefundCap(),g.cradleRecycleRefundRatio()));
+        long credit = Math.min(space(), recycling.claim(ref,nativeSalvage,ratio));
         vault += credit;
         return credit;
     }
@@ -219,8 +221,7 @@ public final class QueenLedger implements EconomyService {
     }
     public void recycledOrgan(String ref, boolean wasSustained) {
         var g=config.current();
-        refunded=Math.min(space(),recycling.claim(ref,false,g.cradleRecycleRefundRatio()));
-        vault+=refunded;
+        refunded=recycle(ref,false);
         freed=wasSustained ? toFixed(g.cradleEnergyUpkeepPerMin()) : 0;
         cradle(ref,false);
     }

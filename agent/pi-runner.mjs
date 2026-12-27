@@ -38,10 +38,27 @@ async function recover(bridge) {
   const row = await readJson(join(bridge.dir,'agent-cursor.json'),true) ?? {}
   if (row.wake_id) return { review:true } // legacy pre-claim cannot prove successful inference
   if (!row.claimed_wake_id || row.completed_wake_id === row.claimed_wake_id) return row
-  for (const id of row.requests ?? []) {
-    if (id === 'local') return {review:true}
-    for (const folder of ['inbox','received','outbox'])
-      if (await regular(join(bridge.dir,folder,shortId(id)+'.json'),1048576,true)) return {review:true}
+  // Registration is durable immediately before publication. The rename may have succeeded
+  // even when Java has already retired both files. Legacy registrations are ambiguous too.
+  if (row.requests?.length) return { review:true }
+  return row
+}
+
+export function toolEvent(op,r,isError) {
+  const row = { op, ok: !isError && r?.accepted === true && !r.error,
+    stage: ['observed','applied','delivered','accepted'].find(s => r?.[s] === true) ?? 'unknown' }
+  if (op === 'transfer_biomass') {
+    const {in_transit_count:sent,transfer_review_count:review} = r?.public_result ?? {}
+    if ([sent,review].every(n => Number.isInteger(n) && n >= 0) && sent + review <= 10) {
+      row.in_transit_count = sent
+      row.transfer_review_count = review
+    }
+    row.stage = row.ok && row.in_transit_count > 0 ? 'in_transit' : 'unknown'
+    row.ok &&= row.in_transit_count > 0
+  }
+  if (r?.error === 'pending_review' || row.transfer_review_count > 0) {
+    row.stage = 'pending_review'
+    row.ok = false
   }
   return row
 }
@@ -137,8 +154,7 @@ export async function createRunner(bridge, config = {}, manifest = loadManifest(
     if (event.type === 'tool_execution_start' && ++calls > maxToolCallsPerTurn) stop('tool_limit')
     if (event.type !== 'tool_execution_end' || !names.has(event.toolName)) return
     const r = event.result?.details
-    const stage = ['observed', 'applied', 'delivered', 'accepted'].find(s => r?.[s] === true) ?? 'unknown'
-    const row = { op: event.toolName, stage, ok: !event.isError && r?.accepted === true && !r.error }
+    const row = toolEvent(event.toolName,r,event.isError)
     if (manifest.public_errors.includes(r?.error)) row.error = r.error
     if (typeof r?.received_tick === 'string' && /^\d{1,19}$/.test(r.received_tick)) row.tick = r.received_tick
     await log(row)
@@ -174,7 +190,7 @@ export async function createRunner(bridge, config = {}, manifest = loadManifest(
 }
 
 // Keep polling during inference. Only the most recent wake is queued, and only one prompt can run.
-export async function runService(config, { once = false, signal, status = () => {}, pollMs = 100 } = {}) {
+export async function runService(config, { once = false, signal, status = () => {}, pollMs = 100, runnerFactory = createRunner } = {}) {
   const manifest = loadManifest()
   let bridge, runner, busy, pending, seen, lastStatus, failure, result, cursor, retryAt = 0
   const save = () => publish(join(bridge.dir,'agent-cursor.json'),cursor,undefined,()=>bridge.verifySession())
@@ -182,6 +198,10 @@ export async function runService(config, { once = false, signal, status = () => 
     const id = spec.layer === 'java_bridge' ? requestId(bridge.session.session_epoch,seen,call) : 'local'
     cursor.requests.push(id)
     await save()
+  }
+  function terminal(fallback) {
+    if (failure) throw failure
+    return result ?? (signal?.aborted ? { stopped:'session_changed' } : fallback)
   }
   function notify(code) {
     if (lastStatus !== code) status(code)
@@ -195,13 +215,15 @@ export async function runService(config, { once = false, signal, status = () => 
       if (once && result) return result
       try {
         const h = await readSession(config.worldDir)
+        if (once && (failure || result)) return terminal()
         if (!active(h) || !sameScope(h, bridge?.session)) {
           if (busy) { abort(); await busy }
+          if (once && bridge) return terminal({stopped:'session_changed'})
           bridge = runner = pending = seen = undefined
         }
         if (!active(h)) {
           notify(h.requires_setup ? 'requires_setup' : 'waiting_matriarch')
-          if (once) return { waiting: true }
+          if (once) return terminal({ waiting: true })
         } else {
           if (!bridge) {
             check(h.tools_manifest_sha256 === manifest.sha256, 'manifest_mismatch')
@@ -215,14 +237,15 @@ export async function runService(config, { once = false, signal, status = () => 
           }
           if (cursor.review) {
             notify('pending_review')
-            if (once) return {stopped:'pending_review'}
+            if (once) return terminal({stopped:'pending_review'})
             await delay(pollMs)
             continue
           }
           const wake = await bridge.snapshot('wake')
+          if (once && (failure || result)) return terminal()
           if (wake.wake === true && wake.wake_id !== seen && (busy || !pending)) pending = wake
           if (!busy && pending && Date.now() >= retryAt) {
-            runner ??= await createRunner(bridge, config, manifest, beforeEffect)
+            runner ??= await runnerFactory(bridge, config, manifest, beforeEffect)
             const next = pending
             pending = undefined
             seen = shortId(next.wake_id)
@@ -231,7 +254,6 @@ export async function runService(config, { once = false, signal, status = () => 
             if (signal?.aborted) break
             notify('active')
             busy = runner.prompt(next).then(async r => {
-              result = r
               if (r.stopped) {
                 notify(r.stopped)
                 cursor.review = cursor.requests.length > 0
@@ -243,19 +265,22 @@ export async function runService(config, { once = false, signal, status = () => 
                 cursor = { claimed_wake_id:seen, completed_wake_id:seen }
                 await save()
               }
+              result = r
             }).catch(e => {
               if (!signal?.aborted && !['not_available', 'session_changed'].includes(e.message) && e.code !== 'ENOENT')
                 failure = e
+              else if (once) result = {stopped:'session_changed'}
             }).finally(() => { busy = undefined })
-          } else if (once && !busy) return { waiting: true }
+          } else if (once && !busy) return terminal({ waiting: true })
           else if (!busy) await runner?.sampleProgress()
         }
       } catch (e) {
         if (e.code !== 'ENOENT' && e.message !== 'not_available') throw e
         if (busy) { abort(); await busy }
+        if (once && bridge) return terminal({stopped:'session_changed'})
         bridge = runner = pending = seen = undefined
         notify('waiting_session')
-        if (once) return { waiting: true }
+        if (once) return terminal({ waiting: true })
       }
       await delay(pollMs)
     }
@@ -263,4 +288,5 @@ export async function runService(config, { once = false, signal, status = () => 
     signal?.removeEventListener('abort', abort)
     if (busy) { abort(); await busy }
   }
+  if (once) return terminal()
 }

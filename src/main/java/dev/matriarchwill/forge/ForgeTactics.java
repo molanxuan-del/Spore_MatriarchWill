@@ -29,7 +29,7 @@ import static dev.matriarchwill.core.Protocol.*;
 import static dev.matriarchwill.forge.ForgeWorld.*;
 
 /** Installs only controllable actors, holds no replacement AI after disconnection. */
-public final class ForgeTactics {
+public final class ForgeTactics implements NativeImpact.Gate {
     private final ForgeWorld world;
     final MatriarchTacticalGoal.ForgeSurface surface;
     private final Map<String,Control> controls = new LinkedHashMap<>();
@@ -57,12 +57,13 @@ public final class ForgeTactics {
     private record Launch(String ref, FireSupport.Point point, BombardConfig config, int radius, boolean armed, String epoch,Directed directed) {}
     private Launch candidate;
     private String wall;
-    private record Swell(BlockPos at, int radius, Directed directed, Consumer<BehaviorEngine.Result> feedback) {}
+    private record Swell(SwellIntent intent,int radius,Directed directed,HardnessTier hardness,
+                         Consumer<BehaviorEngine.Result> feedback) {}
     private final Map<Mob,Swell> swelling = new IdentityHashMap<>();
 
     ForgeTactics(ForgeWorld world) {
         this.world=world;
-        surface=new MatriarchTacticalGoal.ForgeSurface(this::proof);
+        surface=new MatriarchTacticalGoal.ForgeSurface(this::proof,this::obstacle);
     }
     private QueenAssembly stack() { return world.stack; }
     private long now() { return world.tick(); }
@@ -124,20 +125,55 @@ public final class ForgeTactics {
             if (c!=null && c.selected!=null && block(c.selected.getBlockPos()).equals(pos)) {
                 var hit=c.verify(c.selection);
                 if (hit==null) return StructureGriefGuard.Evidence.NONE;
-                // A stale BLOCKED flag or an unrelated target behind a wall is not an obstruction.
-                var nav=mob.getNavigation();
-                if ((mob.horizontalCollision || nav.isStuck() && !nav.isDone())
-                        && mob.getEyePosition().distanceTo(hit.getLocation())<=2.5) {
-                    var forward=contact(mob,3);
-                    if (forward!=null && block(forward.getBlockPos()).equals(pos))
-                        return StructureGriefGuard.Evidence.VISIBLE_OBSTRUCTION;
-                }
                 return StructureGriefGuard.Evidence.VISIBLE;
             }
             var hit=contact(mob,16);
             if (hit!=null && block(hit.getBlockPos()).equals(pos)) return StructureGriefGuard.Evidence.VISIBLE;
         }
         return StructureGriefGuard.Evidence.NONE;
+    }
+    private BlockHitResult collision(Mob mob,Vec3 start,Vec3 end) {
+        double length=start.distanceTo(end);
+        if (!(length>0 && length<=32)) return null;
+        var from=net.minecraft.core.BlockPos.containing(start);
+        var to=net.minecraft.core.BlockPos.containing(end);
+        for (int x=Math.min(from.getX(),to.getX())>>4;x<=Math.max(from.getX(),to.getX())>>4;x++)
+            for (int z=Math.min(from.getZ(),to.getZ())>>4;z<=Math.max(from.getZ(),to.getZ())>>4;z++)
+                if (!mob.level().getChunkSource().hasChunk(x,z)) return null;
+        var hit=mob.level().clip(new ClipContext(start,end,ClipContext.Block.COLLIDER,ClipContext.Fluid.NONE,mob));
+        return hit.getType()==HitResult.Type.BLOCK && !hit.isInside() ? hit : null;
+    }
+    private StructureGriefGuard.Obstruction obstacle(Object level,BlockPos at,Object actor) {
+        if (!(actor instanceof Mob mob) || mob.level()!=level || !world.isLoaded(level,at)) return null;
+        var c=controls.get(world.knownRef(mob).orElse(null));
+        if (c==null || c.mob!=mob || !world.controlled(c.ref)) return null;
+        var path=mob.getNavigation().getPath();
+        double height=mob.getBbHeight()*.5;
+        var center=mob.position().add(0,height,0);
+        if (path!=null && !path.isDone() && (c.move.travelling() || c.ordered()
+                && IndiscriminateTargetGoal.ownsLeg(mob,c.command.orderId(),c.command.revision()))) {
+            var hit=collision(mob,center,path.getNextEntityPos(mob).add(0,height,0));
+            if (hit!=null && block(hit.getBlockPos()).equals(at))
+                return new StructureGriefGuard.Obstruction(StructureGriefGuard.ObstructionSource.PATH_SEGMENT,at);
+        }
+        var delta=new Vec3(mob.getX()-mob.xo,0,mob.getZ()-mob.zo);
+        if (mob.horizontalCollision && delta.lengthSqr()>1.0e-8) {
+            var direction=delta.normalize();
+            double reach=mob.getBbWidth()*.5/Math.max(Math.abs(direction.x),Math.abs(direction.z))+.02;
+            var hit=collision(mob,center.subtract(delta),center.add(direction.scale(reach)));
+            if (hit!=null && block(hit.getBlockPos()).equals(at)
+                    && direction.dot(Vec3.atLowerCornerOf(hit.getDirection().getNormal()))<0
+                    && mob.getBoundingBox().inflate(.025).contains(hit.getLocation()))
+                return new StructureGriefGuard.Obstruction(StructureGriefGuard.ObstructionSource.MOVEMENT_CONTACT,at);
+        }
+        // Only a target with a current, authorized sighting can provide the other end of the ray.
+        var target=mob.getTarget();
+        if (stack().perception.authorized(c.ref,SensoryChannel.VISIBLE_TARGET) && enemy(mob,target)) {
+            var hit=collision(mob,mob.getEyePosition(),target.getBoundingBox().getCenter());
+            if (hit!=null && block(hit.getBlockPos()).equals(at))
+                return new StructureGriefGuard.Obstruction(StructureGriefGuard.ObstructionSource.AUTHORIZED_TARGET_RAY,at);
+        }
+        return null;
     }
     private boolean enemy(Mob mob,LivingEntity other) {
         return world.canSee(mob,other);
@@ -234,7 +270,7 @@ public final class ForgeTactics {
         var c=controls.remove(ref);
         if (c==null) return;
         c.detach();
-        if (swelling.remove(c.mob)!=null) world.spore.swell(c.mob,false);
+        cancelSwell(c.mob);
     }
     void release() {
         List.copyOf(controls.keySet()).forEach(this::remove);
@@ -291,6 +327,7 @@ public final class ForgeTactics {
             if (!c.local && c.movement().isPresent()) c.clearOrder();
             c.applyExtras();
         }
+        for (var actor:List.copyOf(swelling.keySet())) validateSwell(actor);
     }
 
     private final class Control implements MatriarchTacticalGoal.Orders {
@@ -317,6 +354,7 @@ public final class ForgeTactics {
         }
         boolean continuing() {
             return command!=null && !local && !command.hold() && command.visibleTarget()==null
+                    && stack().legion.mayContinueFlight(ref,command.orderId(),command.revision())
                     && Objects.equals(stack().legion.orderOf(ref),command.orderId())
                     && stack().legion.revisionOf(ref)==command.revision()
                     && IndiscriminateTargetGoal.ownsLeg(mob,command.orderId(),command.revision())
@@ -394,13 +432,14 @@ public final class ForgeTactics {
                 }
             }
             if (perception.authorized(ref,SensoryChannel.BLOCK_CONTACT)) {
-                facts.addProperty("blocked",blocked || mob.horizontalCollision || mob.getNavigation().isStuck());
                 var hit=contact(mob,16);
-                if (hit!=null) {
+                var proof=hit==null ? null : obstacle(mob.level(),block(hit.getBlockPos()),mob);
+                if (proof!=null) {
                     double distance=mob.getEyePosition().distanceTo(hit.getLocation());
-                    facts.addProperty("block_distance",distance);
-                    // A loaded forward ray is actual surface evidence. No hidden-target lookup is needed.
-                    facts.addProperty("los_blocked",!facts.has("target_distance") || distance<facts.get("target_distance").getAsDouble());
+                    if (distance>0) {
+                        facts.addProperty("block_distance",distance);
+                        facts.addProperty("obstruction_source",proof.source().name());
+                    }
                 }
             }
             return stack().ruleContext(ref,facts);
@@ -537,13 +576,12 @@ public final class ForgeTactics {
                 && string(directive.params(),"target_preference").equals("visible_containers_or_beds");
         if (artillery ? !MatriarchTacticalGoal.rangedAllowed(actor) : !MatriarchTacticalGoal.meleeAllowed(actor)) return false;
         var context=control.context();
-        boolean obstructed=control.blocked || actor.horizontalCollision || actor.getNavigation().isStuck()
-                || context.evidence().has("los_blocked") && flag(context.evidence(),"los_blocked");
+        boolean obstructed=context.evidence().has("obstruction_source");
         boolean specific=DefaultBehaviorBlocks.specific(directive.params());
         if (!priority && !obstructed && !specific) return false;
         if (swelling.containsKey(actor) || !world.controlled(control.ref)) return false;
         var hit=specific ? control.verify(directive) : contact(actor,artillery ? 16 : 3);
-        if (hit==null || specific && !artillery && actor.getEyePosition().distanceTo(hit.getLocation())>2.5) return false;
+        if (hit==null || !artillery && actor.getEyePosition().distanceTo(hit.getLocation())>2.5) return false;
         var at=hit.getBlockPos();
         var block=block(at);
         var level=(ServerLevel)actor.level();
@@ -585,17 +623,71 @@ public final class ForgeTactics {
             }
             if (specific && control.verify(directive)==null) return false;
             if (blast) {
-                var directed=specific ? new Directed(block,proof(level,block,actor)==StructureGriefGuard.Evidence.VISIBLE_OBSTRUCTION) : null;
-                if (!HookCheck.verified("native_melee") || !world.spore.swell(actor,true)) return false;
-                swelling.put(actor,new Swell(block,radius,directed,feedback));
+                var material=this.surface.observedBlock(level,block);
+                long version=stack().behavior.actionVersion(directive,now());
+                long deadline=Math.min(now()+31,stack().legion.orderDeadline(control.ref));
+                if (!HookCheck.ready("native_melee","explosion_write") || version==0 || deadline<=now() || material==null)
+                    return false;
+                var directed=specific ? new Directed(block,this.surface.evidence(level,block,actor)
+                        ==StructureGriefGuard.Evidence.VISIBLE_OBSTRUCTION) : null;
+                var intent=SwellIntent.bind(directive,stack().legion.orderOf(control.ref),stack().legion.revisionOf(control.ref),
+                        version,block,hit.getDirection().getName(),material,deadline);
+                if (!world.spore.swell(actor,true)) return false;
+                swelling.put(actor,new Swell(intent,radius,directed,surface.hardness(),feedback));
                 return true;
             }
+            var contacts=world.contacts();
+            if (contacts==null) return false;
             var result=world.spore.breakSurface(actor,at);
             if (result.isEmpty()) return false;
-            feedback.accept(new BehaviorEngine.Result(result.get() && level.getBlockState(at).isAir()
-                    ? ContactOutcome.BROKEN : ContactOutcome.RESISTED,now()));
+            var action=new Object();
+            contacts.beginBreak(action,true,control.ref,block,surface.face(),surface.hardness(),false,now(),() -> true);
+            var outcome=result.get() && level.getBlockState(at).isAir() ? ContactOutcome.BROKEN
+                    : !result.get() && !level.getBlockState(at).isAir() ? ContactOutcome.RESISTED : null;
+            if (outcome!=null && contacts.confirmWrite(action,block,now(),outcome))
+                feedback.accept(new BehaviorEngine.Result(outcome,now()));
             return true;
         });
+    }
+
+    private void cancelSwell(Mob actor) {
+        var charge=swelling.remove(actor);
+        if (charge==null) return;
+        if (world.spore.swelling(actor)) world.spore.swell(actor,false);
+        stack().behavior.withdrawCharge(charge.intent);
+    }
+
+    /** A native charge has its own deadline. A refreshed short rule slot may only narrow the authority. */
+    private boolean validateSwell(Mob actor) {
+        var charge=swelling.get(actor);
+        if (charge==null) return true;
+        var intent=charge.intent;
+        var ref=intent.unitRef();
+        var control=controls.get(ref);
+        try {
+            if (control!=null && control.mob==actor && world.controlled(ref) && world.spore.swelling(actor)
+                    && HookCheck.ready("native_melee","explosion_write") && MatriarchTacticalGoal.meleeAllowed(actor)) {
+                var current=stack().behavior.update(control.context(),false).stream()
+                        .filter(d -> "breach_path".equals(d.actionId())).findFirst().orElse(null);
+                var hit=current==null ? null : DefaultBehaviorBlocks.specific(current.params())
+                        ? control.verify(current) : contact(actor,3);
+                if (hit!=null && actor.getEyePosition().distanceTo(hit.getLocation())<=2.5) {
+                    var first=block(hit.getBlockPos());
+                    var mode=world.config.current().structureGriefMode();
+                    int radius=world.spore.impactRadius(actor,false).orElse(-1);
+                    if (radius>=0 && radius<=charge.radius && intent.revalidate(now(),current,stack().legion.orderOf(ref),
+                            stack().legion.revisionOf(ref),stack().behavior.actionVersion(current,now()),first,
+                            hit.getDirection().getName(),surface.observedBlock(actor.level(),first),
+                            stack().guard.permitsAction(actor.level(),first,actor,charge.radius,current.params(),mode),
+                            world.spore.swelling(actor)).isPresent()) return true;
+                }
+            }
+        } catch (RuntimeException | LinkageError unavailable) { /* withdraw only the managed intent */ }
+        cancelSwell(actor);
+        return false;
+    }
+    boolean beforeRelease(Entity entity) {
+        return !(entity instanceof Mob actor) || !swelling.containsKey(actor) || validateSwell(actor);
     }
 
     boolean fire(Mob actor,FireSupport.Point at,BombardConfig cfg) {
@@ -614,7 +706,7 @@ public final class ForgeTactics {
                     || !stack().guard.permitsAction(actor.level(),at.block(),actor,mount.impactRadius(),d.params(),
                     cfg.governance().structureGriefMode())) return false;
             if (DefaultBehaviorBlocks.specific(d.params())) directed=new Directed(at.block(),
-                    proof(actor.level(),at.block(),actor)==StructureGriefGuard.Evidence.VISIBLE_OBSTRUCTION);
+                    surface.evidence(actor.level(),at.block(),actor)==StructureGriefGuard.Evidence.VISIBLE_OBSTRUCTION);
         } else if (!stack().guard.permits(actor.level(),at.block(),actor,mount.impactRadius(),false,true,
                 cfg.governance().structureGriefMode())) return false;
         candidate=new Launch(ref,at,cfg,(int)mount.impactRadius(),mount.armed(),stack().scope.queenEpoch(),directed);
@@ -689,22 +781,18 @@ public final class ForgeTactics {
         if (identity!=null) return identity;
         return world.live(projectile) ? ordnance.get(projectile.getUUID()) : null;
     }
-    private boolean protectedImpact(Directed directed,ServerLevel level,BlockPos at) {
-        if (directed==null) return false;
-        try {
-            if (!world.isLoaded(level,directed.at) || !world.isLoaded(level,at)) return true;
-            if (world.config.current().structureGriefMode()!=GriefMode.STANDARD) return false;
-            return !directed.obstructing && surface.isSafeBaseProtected(level,directed.at)
-                    || !directed.at.equals(at) && surface.isSafeBaseProtected(level,at);
-        } catch (RuntimeException | LinkageError unknown) { return true; }
+    private static StructureGriefGuard.Impact origin(Directed directed) {
+        return directed==null ? StructureGriefGuard.Impact.ORDINARY
+                : StructureGriefGuard.Impact.specific(directed.at,directed.obstructing);
     }
     private boolean permitted(Proof launch, ServerLevel level, BlockPos at,int radius) {
         if (!stack().active() || !launch.epoch.equals(stack().scope.queenEpoch())) return false;
         var actor=world.get(launch.ref);
         var rules=world.config.current();
-        return actor!=null && actor.level()==level && !protectedImpact(launch.directed,level,at) && (!launch.armed || rules.allowArmedNukeBombard()
+        return actor!=null && actor.level()==level && world.controlled(launch.ref)
+                && (!launch.armed || rules.allowArmedNukeBombard()
                 && rules.structureGriefMode()!=GriefMode.SAFE_BASE && HookCheck.ready("nuke","nuke_offset"))
-                && stack().guard.permits(level,at,actor,radius,false,true,rules.structureGriefMode());
+                && stack().guard.permitsImpact(level,at,actor,radius,rules.structureGriefMode(),origin(launch.directed));
     }
     private static boolean tagged(Entity e) { return e!=null && e.getPersistentData().contains(OrdnanceHooks.MARK); }
 
@@ -715,6 +803,8 @@ public final class ForgeTactics {
         Proof launch=proof(shot);
         var hit=event.getRayTraceResult();
         var at=hit instanceof BlockHitResult blockHit ? blockHit.getBlockPos()
+                : hit instanceof EntityHitResult entityHit && "spore:flesh_bomb".equals(world.species(shot))
+                ? entityHit.getEntity().getOnPos()
                 : net.minecraft.core.BlockPos.containing(hit.getLocation());
         if (launch==null ? tagged(shot) : !permitted(launch,level,block(at),launch.radius))
             event.setImpactResult(ProjectileImpactEvent.ImpactResult.STOP_AT_CURRENT_NO_DAMAGE);
@@ -737,42 +827,67 @@ public final class ForgeTactics {
         var pos=block(net.minecraft.core.BlockPos.containing(explosion.getPosition()));
         var direct=OrdnanceHooks.identify(level,explosion);
         var launch=proof(direct);
-        var charge=direct instanceof Mob mob ? swelling.remove(mob) : null;
+        var charge=direct instanceof Mob mob ? swelling.get(mob) : null;
         if (launch==null && charge==null && !tagged(direct)) return;
         var blast=new Blast(direct,launch,charge,event);
         conversions.put(direct,blast);
-        boolean allowed=launch!=null ? permitted(launch,level,pos,launch.radius)
-                : charge!=null && world.controlled(world.ref(direct)) && !protectedImpact(charge.directed,level,pos)
-                && stack().guard.permits(level,pos,direct,charge.radius,false,true,world.config.current().structureGriefMode());
+        boolean allowed=(charge==null || validateSwell((Mob)direct))
+                && allowed(blast,level,pos,charge==null ? launch==null ? 0 : launch.radius : charge.radius);
+        if (charge!=null) swelling.remove((Mob)direct);
         if (!allowed) event.setCanceled(true);
         if (!event.isCanceled()) blasts.put(explosion,blast);
     }
 
+    private boolean allowed(Blast blast,ServerLevel level,BlockPos at,int radius) {
+        if (blast.start.isCanceled() || !stack().active() || blast.direct.level()!=level) return false;
+        if (blast.launch!=null) return permitted(blast.launch,level,at,radius);
+        var charge=blast.charge;
+        return charge!=null && world.controlled(charge.intent.unitRef()) && world.get(charge.intent.unitRef())==blast.direct
+                && stack().guard.permitsImpact(level,at,blast.direct,radius,world.config.current().structureGriefMode(),
+                        origin(charge.directed));
+    }
+    /** Pure pre-write check. Only canConvert consumes the matching Start result. */
+    @Override public boolean permits(Entity source,net.minecraft.core.BlockPos center,int radius) {
+        world.requireMainThread();
+        if (!(source.level() instanceof ServerLevel level) || level.getServer()!=world.server) return false;
+        var blast=conversions.get(source);
+        if (blast!=null) return allowed(blast,level,block(center),radius);
+        var launch=proof(source);
+        if (launch!=null) return permitted(launch,level,block(center),radius);
+        return !tagged(source) && !ordnance.containsKey(source.getUUID()) && !pendingLaunches.containsKey(source)
+                && !swelling.containsKey(source);
+    }
     boolean canConvert(Entity entity,int radius) {
         var blast=conversions.remove(entity);
-        if (blast==null) return !tagged(entity) && proof(entity)==null;
-        if (blast.start.isCanceled() || !(entity.level() instanceof ServerLevel level)) return false;
-        var at=block(entity.blockPosition());
-        if (blast.launch!=null) return permitted(blast.launch,level,at,radius);
-        return blast.charge!=null && world.controlled(world.ref(entity)) && !protectedImpact(blast.charge.directed,level,at)
-                && stack().guard.permits(level,at,entity,radius,false,true,world.config.current().structureGriefMode());
+        if (blast==null) return !tagged(entity) && proof(entity)==null && !swelling.containsKey(entity);
+        return entity.level() instanceof ServerLevel level && allowed(blast,level,block(entity.getOnPos()),radius);
     }
 
     @SubscribeEvent(priority=EventPriority.LOWEST)
     public void detonate(ExplosionEvent.Detonate event) {
         if (!(event.getLevel() instanceof ServerLevel level) || level.getServer()!=world.server) return;
-        var blast=blasts.remove(event.getExplosion());
+        var blast=blasts.get(event.getExplosion());
         if (blast==null) return;
-        var source=blast.launch==null ? blast.direct : world.get(blast.launch.ref);
         var charge=blast.charge;
         var blocks=event.getAffectedBlocks();
-        boolean contact=charge!=null && blocks.contains(nativePos(charge.at)) && world.isLoaded(level,charge.at)
-                && !level.getBlockState(nativePos(charge.at)).isAir();
-        blocks.removeIf(pos -> source==null || !world.isLoaded(level,block(pos))
-                || stack().adapters.isProtectedBlock(level,block(pos),source)
-                || world.config.current().structureGriefMode()==GriefMode.SAFE_BASE && surface.isSafeBaseProtected(level,block(pos)));
-        if (contact) charge.feedback.accept(new BehaviorEngine.Result(blocks.contains(nativePos(charge.at))
-                ? ContactOutcome.RESISTED : ContactOutcome.PROTECTED,now()));
+        var contacts=world.contacts();
+        if (charge!=null && contacts!=null && blocks.contains(nativePos(charge.intent.targetPos()))
+                && world.isLoaded(level,charge.intent.targetPos()) && !level.getBlockState(nativePos(charge.intent.targetPos())).isAir())
+            contacts.beginBreak(event.getExplosion(),true,charge.intent.unitRef(),charge.intent.targetPos(),charge.intent.face(),
+                    charge.hardness,true,now(),() -> !blast.start.isCanceled());
+        blocks.removeIf(pos -> !allowed(blast,level,block(pos),0));
+    }
+    boolean permitsWrite(net.minecraft.world.level.Explosion event,ServerLevel level,net.minecraft.core.BlockPos pos) {
+        var blast=blasts.get(event);
+        return blast==null || allowed(blast,level,block(pos),0);
+    }
+    void writeResult(Object event,net.minecraft.core.BlockPos at,ContactOutcome outcome) {
+        var contacts=world.contacts();
+        if (contacts==null) return;
+        var blast=blasts.get(event);
+        Object evidence=blast!=null && blast.launch!=null ? blast.direct : event;
+        if (contacts.confirmWrite(evidence,block(at),now(),outcome) && blast!=null && blast.charge!=null)
+            blast.charge.feedback.accept(new BehaviorEngine.Result(outcome,now()));
     }
     void finishContacts() {
         blasts.clear();

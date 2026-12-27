@@ -5,6 +5,7 @@ import dev.matriarchwill.api.*;
 import dev.matriarchwill.api.WorldBridgePort.BlockPos;
 import dev.matriarchwill.core.*;
 import dev.matriarchwill.registry.*;
+import dev.matriarchwill.tactics.LegionManager;
 import java.util.*;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -16,6 +17,8 @@ public final class BehaviorEngine implements BehaviorService {
     public interface Access {
         boolean researchOnline();
         boolean directOrTrial(String ref);
+        /** Reign, research node and assignment revision. Null outside that node's live region. */
+        default String trialSeat(String ref) { return null; }
         boolean connected(String ref);
         String species(String ref);
         UnitTier tier(String species);
@@ -41,12 +44,47 @@ public final class BehaviorEngine implements BehaviorService {
     record Trial(String species, List<PriorityRule> rules, long b, long e) {}
     record Version(String id, int rev) {}
     final Map<String, Trial> trials = new LinkedHashMap<>();
+    private final Map<String,String> activeTrialOwner=new HashMap<>();
+    private final Set<String> directTrials=new HashSet<>();
+    private LegionManager legion;
+    public void bindLegion(LegionManager manager) {
+        legion=Objects.requireNonNull(manager);
+        legion.bindTrials(this::trialOnly,this::invalidate);
+    }
+
+    boolean mayGrant(String ref) {
+        return legion!=null && access.connected(ref) && access.directOrTrial(ref)
+                && (legion.isDirect(ref) || access.trialSeat(ref)!=null);
+    }
+    void grant(String ref) {
+        if (legion.isDirect(ref)) {
+            activeTrialOwner.values().removeIf(ref::equals);
+            directTrials.add(ref);
+            return;
+        }
+        String seat=Objects.requireNonNull(access.trialSeat(ref));
+        directTrials.remove(ref);
+        activeTrialOwner.entrySet().removeIf(e -> e.getValue().equals(ref) && !e.getKey().equals(seat));
+        String prior=activeTrialOwner.put(seat,ref);
+        if (prior!=null && !prior.equals(ref)) invalidate(prior);
+        legion.restrictTrial(ref);
+    }
+    public boolean trialOnly(String ref) {
+        return activeTrialOwner.containsValue(ref) && legion!=null && !legion.isDirect(ref);
+    }
+    private boolean authorizedTrial(String unit) {
+        if (legion==null || !access.connected(unit)) return false;
+        boolean owner=legion.isDirect(unit) ? directTrials.contains(unit)
+                : unit.equals(activeTrialOwner.get(access.trialSeat(unit)));
+        return owner && access.directOrTrial(unit);
+    }
     final Map<Version, Template> templates = new HashMap<>();
     final Map<String, Integer> latest = new HashMap<>();
     final Map<Version, Integer> reserves = new HashMap<>();
     final Map<String, Version> bindings = new HashMap<>();
     private record ProductionLock(Version key, int count, int left) {}
     private final Map<String,ProductionLock> production = new HashMap<>();
+    private final Map<String,String> productionOwners = new HashMap<>();
     private Predicate<String> speciesDiscovered = species -> true;
     boolean known(String species) { return speciesDiscovered.test(species); }
     public void speciesDiscovered(Predicate<String> predicate) { speciesDiscovered = Objects.requireNonNull(predicate); }
@@ -94,8 +132,10 @@ public final class BehaviorEngine implements BehaviorService {
         Set<SensoryChannel> channels = Set.of();
         boolean visible;
         PriorityRule selected;
+        long actionVersion;
         History(List<PriorityRule> version, long since) { this.version = version; this.since = since; }
     }
+    private long versionSequence;
     private final Map<String,History> histories = new HashMap<>();
 
     private RuleEvalContext observe(RuleEvalContext c, History h) {
@@ -158,13 +198,21 @@ public final class BehaviorEngine implements BehaviorService {
     }
 
     private List<PriorityRule> rules(String unit) {
-        if (!access.connected(unit)) return List.of();
+        if (!access.connected(unit)) { invalidate(unit); return List.of(); }
         Trial t = trials.get(unit);
-        if (t != null && access.directOrTrial(unit) && t.species.equals(access.species(unit))) return t.rules;
+        if (t!=null && (directTrials.contains(unit) || activeTrialOwner.containsValue(unit))) {
+            if (authorizedTrial(unit) && t.species.equals(access.species(unit))) return t.rules;
+            invalidate(unit);
+        }
         Template bound = templates.get(bindings.get(unit));
         return bound == null || bound.withdrawn || !bound.species.equals(access.species(unit)) ? List.of() : bound.rules;
     }
     public void invalidate(String unit) {
+        activeTrialOwner.values().removeIf(unit::equals);
+        directTrials.remove(unit);
+        resetHistory(unit);
+    }
+    private void resetHistory(String unit) {
         histories.remove(unit);
         attempts.keySet().removeIf(key -> key.ref.equals(unit));
         slots.remove(unit);
@@ -176,7 +224,7 @@ public final class BehaviorEngine implements BehaviorService {
         if (active.isEmpty()) { invalidate(unit); return List.of(); }
         History h = histories.get(unit);
         if (h == null || h.version != active) {
-            invalidate(unit);
+            resetHistory(unit);
             histories.put(unit,h = new History(active,c.nowTick()));
         }
         String previous = h.target;
@@ -186,6 +234,7 @@ public final class BehaviorEngine implements BehaviorService {
         if (urgent || wasVisible != h.visible || !Objects.equals(previous,h.target) || c.nowTick() >= nextEval.getOrDefault(unit,0L)) {
             PriorityRule prior = h.selected;
             slots.put(unit,evaluate(c,active,h));
+            if (h.selected!=prior) h.actionVersion=++versionSequence;
             if (prior != null && h.selected != prior) attempts.keySet().removeIf(k ->
                     k.ref.equals(unit) && k.task.isEmpty() && k.rule==prior);
             nextEval.put(unit,c.nowTick() + c.governance().ruleEvalIntervalTicks());
@@ -200,6 +249,12 @@ public final class BehaviorEngine implements BehaviorService {
             }
         }
         return current;
+    }
+    /** Stable across evaluation refreshes of the same rule, invalidated by every rule switch. */
+    public long actionVersion(TacticalDirective d,long now) {
+        var h=histories.get(d.unitRef());
+        return h!=null && h.selected!=null && h.version==rules(d.unitRef()) && now<d.expiresTick()
+                && slots.getOrDefault(d.unitRef(),List.of()).stream().anyMatch(slot -> slot==d) ? h.actionVersion : 0;
     }
     public boolean ready(TacticalDirective d,long now) {
         History h = histories.get(d.unitRef());
@@ -235,11 +290,13 @@ public final class BehaviorEngine implements BehaviorService {
 
     private record Saved(Map<String,Trial> trials, Map<Version,Template> templates, Map<String,Integer> latest,
                          Map<Version,Integer> reserves, Map<String,Version> bindings,
-                         Map<String,BehaviorToolHandler.Installment> installments, Map<String,ProductionLock> production) {}
+                         Map<String,BehaviorToolHandler.Installment> installments, Map<String,ProductionLock> production,
+                         Map<String,String> activeTrialOwner,Set<String> directTrials,Map<String,String> productionOwners) {}
     private static final Gson STORAGE = new GsonBuilder().enableComplexMapKeySerialization().create();
 
     public JsonObject snapshot() {
-        return STORAGE.toJsonTree(new Saved(trials, templates, latest, reserves, bindings, handler.installments, production)).getAsJsonObject();
+        return STORAGE.toJsonTree(new Saved(trials, templates, latest, reserves, bindings, handler.installments, production,
+                activeTrialOwner,directTrials,productionOwners)).getAsJsonObject();
     }
     public void restore(JsonObject tree) {
         require(trials.isEmpty() && templates.isEmpty());
@@ -248,6 +305,17 @@ public final class BehaviorEngine implements BehaviorService {
         saved.reserves.forEach((v, count) -> require(count >= 0 && saved.templates.containsKey(v)));
         require(saved.templates.keySet().containsAll(saved.bindings.values()));
         trials.putAll(saved.trials);
+        // Legacy saves contain drafts only. Never infer authority from their keys.
+        if (saved.activeTrialOwner!=null) {
+            require(trials.keySet().containsAll(saved.activeTrialOwner.values())
+                    && new HashSet<>(saved.activeTrialOwner.values()).size()==saved.activeTrialOwner.size());
+            activeTrialOwner.putAll(saved.activeTrialOwner);
+        }
+        if (saved.directTrials!=null) {
+            require(trials.keySet().containsAll(saved.directTrials)
+                    && Collections.disjoint(saved.directTrials,activeTrialOwner.values()));
+            directTrials.addAll(saved.directTrials);
+        }
         templates.putAll(saved.templates);
         latest.putAll(saved.latest);
         reserves.putAll(saved.reserves);
@@ -257,13 +325,29 @@ public final class BehaviorEngine implements BehaviorService {
             require(templates.containsKey(lock.key) && lock.left >= 0 && lock.left <= lock.count);
             production.put(id(order),lock);
         });
+        if (saved.productionOwners!=null) saved.productionOwners.forEach((unit,order) -> {
+            var lock=production.get(id(order));
+            require(lock!=null && lock.left<lock.count && lock.key.equals(bindings.get(id(unit))));
+            productionOwners.put(unit,order);
+        });
     }
     public Set<String> managed() {
-        var refs = new LinkedHashSet<>(trials.keySet());
+        var refs = new LinkedHashSet<>(trialUnits());
         refs.addAll(bindings.keySet());
         return refs;
     }
-    public Set<String> trialUnits() { return Set.copyOf(trials.keySet()); }
+    public Set<String> trialUnits() {
+        var result=new LinkedHashSet<>(activeTrialOwner.values());
+        result.addAll(directTrials);
+        for (var ref:List.copyOf(result)) {
+            // Avoid directOrTrial here: the host uses trialUnits itself when checking the free seat.
+            if (legion!=null && access.connected(ref) && (legion.isDirect(ref) ? directTrials.contains(ref)
+                    : ref.equals(activeTrialOwner.get(access.trialSeat(ref))))) continue;
+            invalidate(ref);
+            result.remove(ref);
+        }
+        return Set.copyOf(result);
+    }
     public Map<String,Integer> versions() { return Map.copyOf(latest); }
     public boolean finalized(String species, String id, int rev) {
         Template t = templates.get(new Version(id,rev));
@@ -316,7 +400,16 @@ public final class BehaviorEngine implements BehaviorService {
         if (lock == null || lock.left <= 0 || !finalized(species,lock.key.id,lock.key.rev)
                 || !species.equals(access.species(unitRef)) || !inherit(unitRef,lock.key.id,lock.key.rev)) return false;
         production.put(orderId,new ProductionLock(lock.key,lock.count,lock.left-1));
+        productionOwners.put(unitRef,orderId);
         return true;
+    }
+    /** A matching template alone cannot prove which order consumed the lock. */
+    public Boolean bindingApplied(String order,String unit,String template,int version) {
+        var lock=production.get(order);
+        if (lock==null || !lock.key.equals(new Version(template,version))) return null;
+        if (bindings.containsKey(unit)) return order.equals(productionOwners.get(unit))
+                && lock.key.equals(bindings.get(unit)) && lock.left<lock.count ? Boolean.TRUE : null;
+        return lock.left>0 && templateAvailable(template,version) ? Boolean.FALSE : null;
     }
 
     public boolean bindReserved(String id, int rev, String unit) {
@@ -346,6 +439,15 @@ public final class BehaviorEngine implements BehaviorService {
     @FunctionalInterface public interface NativeAttempt { void perform(Consumer<Result> onContact); }
     private record AttemptKey(String ref, String task, PriorityRule rule, String action, BlockPos pos) {}
     private final Map<AttemptKey, Integer> attempts = new HashMap<>();
+
+    /** Native retreat before release is not a physical attempt and produces no contact report. */
+    public void withdrawCharge(SwellIntent intent) {
+        var history=histories.get(intent.unitRef());
+        if (history==null || history.actionVersion!=intent.actionVersion()) return;
+        String task=intent.orderId()==null ? "" : intent.orderId()+"/"+intent.orderVersion();
+        var key=new AttemptKey(intent.unitRef(),task,history.selected,"breach_path",intent.targetPos());
+        attempts.computeIfPresent(key,(ignored,count) -> count<=1 ? null : count-1);
+    }
 
     @FunctionalInterface public interface ConfirmedAttempt { boolean perform(Consumer<Result> onContact); }
 

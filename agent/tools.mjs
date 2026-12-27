@@ -62,10 +62,11 @@ export function createTools({ manifest = loadManifest(), bridge, documents, supp
         try {
           signal?.throwIfAborted()
           validate(args)
-          const h = await bridge.verifySession()
-          if ((spec.mutates_state || spec.pricing_mode !== 'free') &&
-              !(op === 'math_sandbox' && ['eval','run','list'].includes(args.action)))
-            await beforeEffect?.(spec,callId)
+          await bridge.verifySession()
+          const effect = (spec.mutates_state || spec.pricing_mode !== 'free') &&
+            !(op === 'math_sandbox' && ['eval','run','list'].includes(args.action))
+          const register = effect && beforeEffect ? () => beforeEffect(spec,callId) : undefined
+          if (layer !== 'java_bridge') await register?.()
           if (layer === 'node_local') {
             const data = await mathSandbox(args, documents)
             await bridge.verifySession()
@@ -76,15 +77,22 @@ export function createTools({ manifest = loadManifest(), bridge, documents, supp
             await bridge.verifySession()
             return result({ ...zero, accepted: !data.error, ...data })
           }
-          if (spec.requires_renderer && h.renderer_status === 'unavailable')
-            return result({ ...zero, accepted: false, error: 'renderer_unavailable' })
+          // Java checks the current eye and image before reporting renderer availability.
           if (op === 'read_image' && supportsImages !== true && !describeImage)
             return result({ ...zero, accepted: false, error: 'capability_unavailable' })
-          sent = true
-          const receipt = await bridge.request(spec, args, getTurn(), callId, signal)
+          const receipt = await bridge.request(spec, args, getTurn(), callId, signal, async () => {
+            await register?.()
+            sent = true
+          })
           const { session_epoch, request_id, private_result, ...publicPart } = receipt
+          // Older persisted orders used ref for filtered members.
+          if (op === 'order_force' && Array.isArray(private_result?.rejected)) {
+            private_result.rejected = private_result.rejected.map(({ref,...member}) =>
+              ref && !member.unit_ref ? {...member,unit_ref:ref} : member)
+          }
           if (op !== 'read_image') return result({ ...publicPart, private_result })
-          if (!receipt.accepted || receipt.error) return result({ ...publicPart, accepted: false, delivered: false })
+          if (!receipt.accepted || receipt.error || receipt.delivered === false)
+            return result({ ...publicPart, accepted: false, delivered: false, error: receipt.error ?? 'not_available' })
           try {
             const image = await bridge.image(args.image_id, private_result)
             signal?.throwIfAborted()
@@ -95,8 +103,10 @@ export function createTools({ manifest = loadManifest(), bridge, documents, supp
             await bridge.verifySession()
             return result({ ...publicPart, delivered: true, observation })
           } catch {
+            // Java already committed this receipt. Preserve the actual bill, including heat.
             return result({ accepted: false, delivered: false, error: 'not_available',
-              charged_b: receipt.charged_b, charged_e: receipt.charged_e, replay: receipt.replay })
+              charged_b: receipt.charged_b, charged_e: receipt.charged_e, heat_delta: receipt.heat_delta,
+              replay: receipt.replay })
           }
         } catch (e) {
           const error = manifest.public_errors.includes(e.message) ? e.message : sent ? 'pending_review' : 'not_available'

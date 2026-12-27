@@ -10,6 +10,34 @@ import static dev.matriarchwill.core.Protocol.*;
 public final class CradleEconomyTest {
     private static final long S=FIXED_SCALE;
     private CradleEconomyTest() {}
+    private static void refundCaps() throws Exception {
+        for (int base:new int[]{25,80,40}) for (int tenths:new int[]{0,1,6}) {
+            var f=new Fixture();
+            var tree=f.config.toJson();
+            tree.addProperty("recycle_refund_cap",tenths/10.0);
+            f.config=GovernanceSnapshot.fromJson(tree);
+            var l=f.ledger;
+            long before=l.biomass(), expected=base*S*tenths/10;
+            l.recycling().produced("paid",base*S);
+            l.recycledOrgan("paid",base==80);
+            assert l.biomass()==before+expected && amount(l.productionTelemetry(),"refunded_b")==expected;
+            l.recycling().produced("paid",base*S);
+            l.recycledOrgan("paid",false);
+            assert l.biomass()==before+expected;
+            l.recycling().produced("lost",base*S);
+            l.recycle("lost",true);
+            l.recycledOrgan("lost",false);
+            assert l.biomass()==before+expected;
+            assert l.transferIn(l.space()-1);
+            l.recycling().produced("full",base*S);
+            l.recycledOrgan("full",false);
+            assert amount(l.productionTelemetry(),"refunded_b")==Math.min(1,expected);
+            if (l.space()>0) assert l.transferIn(l.space());
+            l.recycling().produced("none",base*S);
+            l.recycledOrgan("none",false);
+            assert amount(l.productionTelemetry(),"refunded_b")==0 && !l.recycling().holds("none");
+        }
+    }
     private static void minute(int minds,int count,int net) throws Exception {
         var f=new Fixture();
         var l=f.ledger;
@@ -99,6 +127,7 @@ public final class CradleEconomyTest {
         assert l.energy()==30*S-7*GovernanceSnapshot.toFixed(0.12345);
     }
     public static void main(String[] args) throws Exception {
+        refundCaps();
         minute(0,8,4);
         minute(0,12,0);
         minute(2,8,10);

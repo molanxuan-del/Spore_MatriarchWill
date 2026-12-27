@@ -5,6 +5,19 @@ const read=f=>readFileSync(new URL(f,import.meta.url),'utf8').replaceAll('\r\n',
 const sample=readDeskPanels(read('sample-replay.jsonl'))
 const lines=describe(sample).flat().join(' ')
 assert.equal(describe(sample).length,8)
+for (const [sent,review] of [[0,1],[2,1],[2,0]]) {
+  const event={tick:'5',op:'transfer_biomass',stage:'in_transit',ok:true,
+    in_transit_count:sent,transfer_review_count:review,private_result:{secret:'redact'}}
+  for (const frame of [event,{panels:{tools:[event]}},JSON.stringify(event)]) {
+    const panel=readDeskPanels(frame)
+    const line=describe(panel).at(-1)[1]
+    assert.equal(panel.tools[0].ok,!review)
+    assert.equal(panel.tools[0].stage,review?'pending_review':'in_transit')
+    assert(line.includes('已发出 '+sent+' 笔  待核 '+review+' 笔'))
+    if (review) assert.doesNotMatch(line,/在途|成功/)
+    assert(!JSON.stringify(panel).includes('redact'))
+  }
+}
 const thermal=describe({panels:{vent_heat:{heat_readable:true,heat:42,active_vent_state:'closing',cooling_per_sec:17.5}}})[1].join(' ')
 assert.match(thermal,/热量 42.*胸腔 closing.*= 17\.5/)
 const unreadable=describe({panels:{balance:{heat:0,vent_state:'closed'},vent_heat:{heat_readable:false}}})[1].join(' ')

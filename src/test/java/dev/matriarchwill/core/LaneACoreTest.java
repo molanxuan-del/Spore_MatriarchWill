@@ -97,7 +97,8 @@ public final class LaneACoreTest {
         assert p.submit(paid(auth, "early", 0, 4), 1).error() == NOT_AVAILABLE;
         assert p.submit(paid(auth, "late", 0, 4), 30).error() == NOT_AVAILABLE;
         assert fake.log.isEmpty();
-        assert p.submit(free(auth, "render", "capture_image", "{\"unit_ref\":\"u\"}"), 2).error() == RENDERER_UNAVAILABLE;
+        // No camera handler was installed. Authorization precedes renderer status on the real assembly.
+        assert p.submit(free(auth, "render", "capture_image", "{\"unit_ref\":\"u\"}"), 2).error() == CAPABILITY_UNAVAILABLE;
         fake.deny = true;
         assert p.submit(paid(auth, "denied", 0, 4), 2).error() == CAPABILITY_UNAVAILABLE;
         fake.deny = false;

@@ -55,6 +55,8 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
     abstract List<Boolean> tendrils();
     abstract boolean newborn(String unit);
     abstract void install();
+    void observeHatches() { }
+    void settledOrgans(String order,JsonArray refs) { }
     abstract void uninstall();
     abstract void refresh(boolean end);
     abstract void evaluate();
@@ -154,13 +156,18 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
         return ally != null && stack.minds.activeSample(node).filter(s -> stack.perception.inRegion(ref,s.region())).isPresent();
     }
     boolean trialFree() {
-        return stack.behavior.trialUnits().stream().noneMatch(ref -> !stack.legion.isDirect(ref) && connected(ref));
+        return stack.behavior.trialUnits().stream().noneMatch(stack.behavior::trialOnly);
+    }
+    @Override public String trialSeat(String ref) {
+        if (!connected(ref)) return null;
+        return stack.minds.researchNode().filter(node -> inRegion(node,ref))
+                .map(node -> stack.scope.worldKey()+"/"+stack.scope.queenEpoch()+"/"+node+"/"+stack.minds.researchRevision())
+                .orElse(null);
     }
     @Override public boolean directOrTrial(String ref) {
         if (!connected(ref)) return false;
         if (stack.legion.isDirect(ref)) return !stack.ledger.upkeep().frozen(stack.ledger.slots(config.current())).contains(ref);
-        return stack.minds.researchNode().filter(node -> inRegion(node,ref))
-                .filter(node -> trialFree() || stack.behavior.trialUnits().contains(ref)).isPresent();
+        return trialSeat(ref)!=null && (trialFree() || stack.behavior.trialOnly(ref));
     }
     @Override public JsonObject comparison(JsonObject filter) {
         return stack.comparison(filter);
@@ -259,20 +266,28 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
     @Override public boolean bind(String order,String unit,String species) {
         return stack.behavior.consumeProductionLock(order,unit,species);
     }
+    @Override public Boolean bindingApplied(String order,String product,String template,int version) {
+        return stack.behavior.bindingApplied(order,product,template,version);
+    }
     @Override public void releaseTemplate(String order,int count) {
         stack.behavior.releaseProductionLock(order,count);
     }
     @Override public boolean captureAvailable(String node) {
-        return online(node) && stack.vision.rendererAvailable() && stack.perception.eyes().stream()
-                .anyMatch(ref -> inRegion(node,ref) && eye(ref).isPresent());
+        return captureAvailable(node,null);
+    }
+    @Override public boolean captureAvailable(String node,String requested) {
+        return camera(node,requested).isPresent();
+    }
+    private Optional<String> camera(String node,String requested) {
+        if (!online(node) || !stack.vision.rendererAvailable()) return Optional.empty();
+        return stack.perception.eyes().stream().filter(ref -> requested==null || requested.equals(ref))
+                .filter(ref -> inRegion(node,ref) && eye(ref).isPresent()).findFirst();
     }
 
     @Override public void alert(String region, String kind, long tick) { stack.alert(region,kind,tick); }
     @Override public boolean capture(String node, JsonObject condition, long tick) {
-        if (!online(node)) return false;
-        String eye = condition.has("unit_ref") ? id(condition,"unit_ref") : stack.perception.eyes().stream()
-                .filter(ref -> inRegion(node,ref)).findFirst().orElse(null);
-        return eye != null && inRegion(node,eye) && stack.vision.requestCapture(eye,tick).isPresent();
+        String requested = condition.has("unit_ref") ? id(condition,"unit_ref") : null;
+        return tick==now && camera(node,requested).flatMap(ref -> stack.vision.requestCapture(ref,tick)).isPresent();
     }
     @Override public long unitCost(String species, GovernanceSnapshot g) {
         if (!discovered(species) || !stack.adapters.describe(species).directEligible() || tier(species)==UnitTier.CALAMITY

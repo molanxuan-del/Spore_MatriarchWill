@@ -213,7 +213,7 @@ public final class BidirectionalTransferService {
                     route.mode(),route.distanceBlocks(),route.pathBlocks(),route.relayNodeRefs(),now,now+route.delayTicks(),
                     route.lossRatio(),BigDecimal.valueOf(ctx.governance().transferAbortLossRatio())));
         }
-        if (ctx.request().capB()>0 || outgoing.containsKey("vault")) budget(total<=ctx.request().capB());
+        budget(total<=ctx.request().capB());
         outgoing.forEach((ref,b)->budget(b<=(ref.equals("vault")?ledger.availableB():network.active(ref).free())));
         incoming.forEach((ref,b)->budget(b<=space(ref)));
         return legs;

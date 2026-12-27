@@ -43,7 +43,7 @@ public final class FileBridge implements AutoCloseable {
 
     /** Reserve outbox room before admitting work. A saturated disk cannot silently lose a paid receipt. */
     public void drainStart(QueenCore core) {
-        while (core.hasCapacity() && staged.size() < outbound.remainingCapacity()) {
+        while (core.hasCapacity() && staged.size()+core.pendingReads() < outbound.remainingCapacity()) {
             var input=inbound.peek();
             if (input==null) break;
             var request=input.request();
@@ -51,7 +51,11 @@ public final class FileBridge implements AutoCloseable {
             if (current && core.auth().active() && request!=null
                     && input.fileId().equals(request.requestId()) && !core.prepareRead(request)) break;
             inbound.remove();
-            if (current) staged.add(core.acceptDecoded(input.fileId(),request));
+            if (current) {
+                core.acceptBridge(input.fileId(),request,staged::add);
+                // The prepared image is bound to this request until END, including on a paid replay.
+                if (request!=null && "read_image".equals(request.op())) break;
+            }
         }
     }
 

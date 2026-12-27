@@ -9,7 +9,7 @@
 
 | structure_grief_mode | 箱子、床与爆炸 |
 |---|---|
-| `standard` | 通道受阻或炮火波及时可能受损，禁止指名非堵路的核心方块 |
+| `standard` | 通道受阻或普通非指定炮击波及时可能受损。指定爆破不得波及邻近核心 |
 | `hardcore` | 可优先拆可见容器和床，仍禁后台检索 |
 | `safe_base` | 拒绝主动破坏或预计波及容器、床、重生锚和领地核心，禁武装核弹 |
 
@@ -19,7 +19,7 @@
 
 ### 可见方块、领地与诊断
 
-`breach_path` 和 `bombard_wall` 的 `specific_blocks` 只匹配单位眼位射线首先碰到的可见方块。破障视距至多 12 格，轰墙至多 24 格，都受单位原生跟随距离限制。`standard` 限制定向攻击未堵路的容器、床、重生锚和 `#matriarchwill:protected_core`。`safe_base` 还会阻止波及这些方块的主动爆炸。`hardcore` 放开可见核心目标，仍受 `mobGriefing`、领地、原生能力和方块可破坏性限制。未安装的 Mod 名称只会匹配零个目标。见[参数与示例](B3.1-architecture.md#定向破障与轰墙)。
+`breach_path` 和 `bombard_wall` 的 `specific_blocks` 只匹配单位眼位射线首先碰到的可见方块。破障视距至多 12 格，轰墙至多 24 格，都受单位原生跟随距离限制。`standard` 限制定向攻击未堵路的容器、床、重生锚和 `#matriarchwill:protected_core`。`standard` 下 `specific_blocks` 波及邻近受保护核心时也会被否决，普通非指定炮击仍可能波及。`safe_base` 对所有主动爆炸都检查波及。行为条件 `mind_contact_burst_ge` 的 `window_ticks` 限 1–200 刻。`hardcore` 放开可见核心目标，仍受 `mobGriefing`、领地、原生能力和方块可破坏性限制。未安装的 Mod 名称只会匹配零个目标。见[参数与示例](B3.1-architecture.md#定向破障与轰墙)。
 
 服务端按实际生物核验出生点保护、Forge 生物破坏规则及 `LivingDestroyBlockEvent`，并向领地扩展发送可取消的 `TerritoryCheck`。若领地插件只监听玩家 `BreakEvent`，请使用能核实此生物与地块权限的适配器，核准后明确返回 `ALLOW`。权限未知或查询失败时拦截，不冒用玩家身份。把服主信任的核心方块加入 `matriarchwill:protected_core` 方块标签可纳入护家范围。
 
@@ -35,9 +35,9 @@
 
 ## 交付、限额与异常退出
 
-- 外部渲染端先在 `renderer_bridge/` 原子发布 `<image_id>.capture.json`，内容为实拍刻字符串，例如 `{"captured_tick":"1200"}`，随后发布同号 PNG。Java 预检失败免扣。Node 校验 SHA-256 和 CRC，辅模或本地读取失败会明确报告未交付。若原票已结算，保留实付记录，仍有权限时复读同图免费。
+- 外部渲染端先在 `renderer_bridge/` 原子发布 `<image_id>.capture.json`，内容为实拍刻字符串，例如 `{"captured_tick":"1200"}`，随后发布同号 PNG。Java 预检失败或付款前丢图均拒收，精力和热量为零。Node 校验 SHA-256 和 CRC，辅模或本地读取失败会明确报告未交付。若已付交付后外部丢图，报告未交付并保留实付记录，仍有权限时复读同图免费。
 - 模型预留与结算分别独占 `usage-<world_key>.json.lock`。版本冲突 `stale_order` 先重读最新修订。遇到 `pending_review` 或残锁，先停止所有相关 Agent，备份文件，核对锁中 PID、毫秒时间戳、进程启动时间及最后一次写入。仅在确认原进程已结束、余额和版本一致后人工移走残锁。不要覆盖原账或直接重发。
-- `agent-cursor.json` 中领取号与完成号不同表示推理未完成。重启时无下单证据的请求可续跑。有已投递请求或私有写入风险时先核对 `inbox/`、`received/`、`outbox/`、文档版本和订单。旧版单字段游标也需人工核实。确认已处理后再将完成号记为该领取号并重启。
+- `agent-cursor.json` 中领取号与完成号不同表示推理未完成。只有确未登记副作用请求时才自动续跑。登记后即使目录为空也会暂停待核，已结文件可能已按 1200 刻或 128 对上限裁剪。有已投递请求或私有写入风险时先核对 `inbox/`、`received/`、`outbox/`、文档版本和订单。旧版单字段游标也需人工核实。确认已处理后再将完成号记为该领取号并重启。
 - `math_sandbox` 使用 `private_docs/<queen_epoch>/algorithms.json`，随文档默认隔离，换任继承按 `inherit_memory_on_rebirth`。不得分享算法、提示词、原图或私密存档。每个世界仍建议只运行一个 Agent。
 - `get_units` 默认免费。`state.json` 的 `query_caps_e` 发布 `get_units`、`query_units`、`read_intel` 和 `read_image` 的当前费率上限。调价后 Agent 按该上限、未预留精力与本地 `cap_e` 的最小值限制支出，最终以 Java 票据为准。热量不可读时保持未知。
 
@@ -54,7 +54,9 @@
 
 上表不含其他动作开销。摇篮可先使用未预留的存量精力，存量和即时回复不足时按稳定顺序软休眠，停供槽位和上交，保留实体。精力恢复后自动复工。上交按原生整点收入与余数累计，第三档 2 分钟上交 3 点。三级上交率须按序不增，每级最高 12 质/分。
 
-`recycle_organ` 无精力门槛，默认已付 80 质的摇篮最多退 48 质。卸载、已死亡、非己方及其他任期的器官不可回收。未付费器官没有退款。`balance` 和观察台可核对单次退款与释放的维护费。`queue_cancel` 只释放等待行，已锁定的在孵行保留。降容时观察台可能暂时显示占用大于上限。
+`recycle_organ` 无精力门槛，主动回收按实付基础价乘以 0.60、`recycle_refund_cap`、`cradle_recycle_refund_ratio` 三者中的最小值，再受总仓空位限制。默认已付 80 质的摇篮最多退 48 质。卸载、已死亡、非己方及其他任期的器官不可回收。未付费器官没有退款。`balance` 和观察台可核对单次退款与释放的维护费。`queue_cancel` 只释放等待行，已锁定的在孵行保留。降容时观察台可能暂时显示占用大于上限。
+
+升级前停服备份。旧档生产单保留进度和原预留，只有已核实的母皇核心零损 `program` 报价自动补全路线。用 `queue_list` 检查 `pending_review`，缺少区域半径、路线或模板锁时对应 `missing_radius`、`unproven_route`、`missing_template_lock`。核对后可用 `queue_cancel` 撤销迁移受阻单的未投放行，已入世载体保留。其他未决原生写入仍需核账，切勿按旧单直接重发。
 
 升级前停服备份。旧版 109、112、119 或 129 键的 v2 授权快照会补全新配置，旧单槽按已完成比例恢复。旧的每分钟进度、单兵进度点及单一摇篮上交键不再生效。
 

@@ -89,12 +89,14 @@ test('real Java CoreDriver + Pi mock: birth, A/B, schedule, replay, death, inher
   assert.equal(catalog.public_result.total, 0)
   assert.equal(plan.private_result.hypotheses[0].text, 'PRIVATE_HYPOTHESIS')
   assert.equal(skill.rev, 1)
-  assert.equal(noImage.error, 'renderer_unavailable')
+  // Unknown image IDs stay unavailable even when the renderer is offline. Java owns both decisions.
+  assert.equal(noImage.error, 'not_available')
   assert.equal(noImage.charged_e, '0')
+  assert.equal(noImage.heat_delta, 0)
   const tool = name => runner.agent.state.tools.find(t => t.name === name)
   const repeated = await tool('balance').execute('mock_0', {})
   assert.equal(repeated.details.replay, true)
-  assert.equal((await readdir(join(bridge.dir, 'received'))).length, 3)
+  assert.equal((await readdir(join(bridge.dir, 'received'))).length, 4)
   const scheduled = await until(async () => {
     const w = await bridge.snapshot('wake')
     return w.wake_id !== wake.wake_id && w

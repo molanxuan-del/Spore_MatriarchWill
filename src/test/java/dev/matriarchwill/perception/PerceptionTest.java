@@ -191,7 +191,8 @@ public final class PerceptionTest {
         assert page.privateResult().getAsJsonArray("units").get(0).getAsJsonObject().getAsJsonArray("region_refs").size()==2;
         assert call("get_units","{cursor:'" + cursor + "',limit:1}").accepted();
         engine.refresh(all, NOW, true);
-        assert call("get_units","{cursor:'" + cursor + "',limit:1}").error()==INVALID_REQUEST;
+        assert call("get_units","{cursor:'" + cursor + "',limit:1}").accepted();
+        assert call("get_units","{cursor:'" + cursor + "',tier:'normal'}").error()==INVALID_REQUEST;
         assert integer(call("get_units", "{region_ref:'other',tier:'normal'}").privateResult()
                 .getAsJsonObject("summary"), "matched") == 1;
         q = call("query_units", "{unit_refs:['n','w','v','g']}");
@@ -274,7 +275,7 @@ public final class PerceptionTest {
         JsonObject request = JsonParser.parseString(domain).getAsJsonObject();
         ToolContext context = ctx(SCOPE, "read_intel", request, NOW, config);
         var reader = tools.find("read_intel").orElseThrow();
-        assert reader.quote(context, request).costE() == toFixed(1) && bags == 0;
+        assert reader.quote(context, request).costE() == toFixed(1) && bags == 0; // identity only until END
         helmet = true;
         assert reader.execute(context, request, new BudgetReservation("r", "req", 0, toFixed(1), NOW+1))
                 .error() == NOT_AVAILABLE && bags == 0;
@@ -321,19 +322,43 @@ public final class PerceptionTest {
         var tracker = new ContactFeedbackTracker(engine);
         var pos = new WorldBridgePort.BlockPos(1,2,3);
         Object shot = new Object();
+        var outcomes = new ArrayList<ContactOutcome>();
+        tracker.onImpact((proof,block,result,tick) -> outcomes.add(result));
+        assert tracker.beginBreak(new Object(),false,"g",pos,"up",null,false,NOW,()->true)
+                == ContactFeedbackTracker.State.NOT_ATTEMPTED;
+        tracker.attemptedBreak("g",pos,"up",Float.NaN,false,ContactOutcome.RESISTED,NOW);
         for (int i = 0; i < 2; i++) {
             tracker.projectile(shot, "g", "spore:bomb", pos, "up", 1.5f, NOW, () -> true, () -> ContactOutcome.BROKEN);
-            tracker.attemptedBreak("g", pos, "up", 1.5f, false, ContactOutcome.RESISTED, NOW);
+            Object event = new Object();
+            assert tracker.beginBreak(event,true,"g",pos,"up",HardnessTier.MEDIUM,false,NOW,()->true)
+                    == ContactFeedbackTracker.State.CONTACTED;
+            assert tracker.confirmWrite(event,pos,NOW,ContactOutcome.RESISTED);
         }
+        assert !tracker.confirmWrite(new Object(),pos,NOW,ContactOutcome.BROKEN);
+        assert !tracker.confirmWrite(shot,pos,NOW+1,ContactOutcome.BROKEN);
+        assert !tracker.confirmWrite(shot,new WorldBridgePort.BlockPos(0,0,0),NOW,ContactOutcome.BROKEN);
+        assert tracker.confirmWrite(shot,pos,NOW,ContactOutcome.BROKEN);
+        assert !tracker.confirmWrite(shot,pos,NOW,ContactOutcome.RESISTED);
         tracker.projectile(new Object(), "g", "spore:bomb", pos, "up", 1.5f, NOW, () -> false, () -> ContactOutcome.BROKEN);
         tracker.attemptedBreak("g", pos, "up", 9, false, ContactOutcome.PROTECTED, NOW);
-        tracker.confirmedBreak("g", pos, "up", HardnessTier.UNBREAKABLE, false, ContactOutcome.PROTECTED, NOW);
+        Object protection = new Object();
+        tracker.beginBreak(protection,true,"g",pos,"up",HardnessTier.UNBREAKABLE,false,NOW,()->true);
+        tracker.confirmedBreak("g",pos,"up",HardnessTier.UNBREAKABLE,false,ContactOutcome.BROKEN,NOW);
+        tracker.withWriteEvidence(protection, () ->
+                tracker.confirmedBreak("g",pos,"up",HardnessTier.UNBREAKABLE,false,ContactOutcome.PROTECTED,NOW));
+        assert !tracker.confirmWrite(protection,pos,NOW,ContactOutcome.BROKEN);
+        Object cancelled = new Object();
+        var valid = new AtomicBoolean(true);
+        tracker.projectile(cancelled,"g","spore:bomb",pos,"up",1.5f,NOW,valid::get);
+        assert tracker.confirmWrite(cancelled,pos,NOW,ContactOutcome.RESISTED);
+        valid.set(false);
         tracker.tickEnd();
         engine.tickEnd(NOW);
         var result = call("read_intel", "{mode:'block_contacts'}");
         assert result.chargedE() == toFixed(1);
         var rows = result.privateResult().getAsJsonArray("block_contacts");
-        assert rows.size() == 4;
+        assert rows.size() == 4 && outcomes.equals(List.of(ContactOutcome.BROKEN));
+        assert !tracker.confirmWrite(shot,pos,NOW,ContactOutcome.BROKEN);
         assert sent.get(3).payload().equals(sent.get(4).payload());
         var contact = sent.get(2).payload();
         assert string(contact,"attacker_species").equals("spore:howitzer")
@@ -354,7 +379,17 @@ public final class PerceptionTest {
         int count = sent.size();
         engine.tickEnd(NOW);
         assert !engine.confirmedContact(sent.get(count));
-        assert sent.size() == count+1 && string(sent.get(count).payload(),"outcome").equals("resisted");
+        assert sent.size() == count+1 && string(sent.get(count).payload(),"outcome").equals("unknown");
+        var bomb = unit("bomb",CALAMITY,"griefer","r",true,false,false,CAN_EXPLODE);
+        engine.refresh(List.of(bomb),NOW,false);
+        Object blast = new Object();
+        tracker.beginBreak(blast,true,"bomb",pos,"up",HardnessTier.HARD,true,NOW,()->true);
+        engine.refresh(List.of(),NOW,false);
+        assert tracker.confirmWrite(blast,pos,NOW,ContactOutcome.BROKEN);
+        tracker.tickEnd();
+        engine.tickEnd(NOW);
+        assert string(sent.get(count+1).payload(),"outcome").equals("broken");
+        System.out.println("PASS B04 no attempt, real write, cancellation, unrelated change, unknown, source lost");
         assert call("read_intel", "{mode:'events',event_ids:['late']}").error() == NOT_AVAILABLE;
     }
 
@@ -373,6 +408,13 @@ public final class PerceptionTest {
         assert integer(call("get_units","{species:'spore:howitzer'}").privateResult().getAsJsonObject("summary"),"matched")==0;
         assert integer(call("get_units","{species:'matriarchwill:unknown_sample_01'}").privateResult()
                 .getAsJsonObject("summary"),"matched")==1;
+        assert integer(call("get_units","{species:'unknown_sample_01'}").privateResult()
+                .getAsJsonObject("summary"),"matched")==1;
+        assert call("query_units","{species:'unknown_sample_01',unit_refs:['gun']}").privateResult()
+                .getAsJsonArray("units").size()==1;
+        var guessed = call("query_units","{species:'spore:howitzer',unit_refs:['gun']}");
+        assert guessed.privateResult().getAsJsonArray("units").isEmpty() && guessed.chargedE()==0;
+        assert !engine.discovered("unknown_sample_01");
         var saved = engine.snapshot();
         assert engine.recordObservedSpecies("spore:howitzer") && !engine.recordObservedSpecies("spore:howitzer");
         assert call("query_units","{unit_refs:['gun']}").privateResult().toString().contains("newly_discovered");
@@ -399,8 +441,11 @@ public final class PerceptionTest {
         engine.restore(saved);
         engine.refresh(List.of(unit("gun",CALAMITY,"howitzer","r",true,false,false,CAN_BREAK_BLOCK)),NOW,false);
         var tracker = new ContactFeedbackTracker(engine);
-        tracker.confirmedBreak("gun",new WorldBridgePort.BlockPos(1,2,3),"up",HardnessTier.HARD,
-                false,ContactOutcome.PROTECTED,NOW);
+        Object contact = new Object();
+        var at = new WorldBridgePort.BlockPos(1,2,3);
+        tracker.beginBreak(contact,true,"gun",at,"up",HardnessTier.HARD,false,NOW,()->true);
+        assert tracker.confirmWrite(contact,at,NOW,ContactOutcome.PROTECTED);
+        tracker.tickEnd();
         engine.tickEnd(NOW);
         assert engine.snapshot().discovered().contains("spore:howitzer");
         var next = new PerceptionEngine.DiscoverySnapshot("old",Map.of(),Set.of("spore:howitzer"),Set.of());
@@ -411,6 +456,146 @@ public final class PerceptionTest {
         engine.blindSpeciesDiscovery(false);
         assert !call("observe_unit","{unit_ref:'gun'}").privateResult().has("species");
         System.out.println("PASS R28 frozen impact, self-destruction, preflight suppression and blind discovery/restore");
+    }
+
+    private static void pagesAndProofs() {
+        var roster = new ArrayList<PerceptionEngine.Unit>();
+        for (int i=0; i<51; i++) roster.add(unit("u"+i,SPECIAL,i==50 ? "worker" : "knight","r",true,false,false));
+        engine.refresh(roster,100,false);
+        var initial = call("get_units","{}").privateResult();
+        String cursor = string(initial,"next_cursor");
+        var ids = new HashSet<String>();
+        for (var row : initial.getAsJsonArray("units")) assert ids.add(id(row.getAsJsonObject(),"unit_ref"));
+        assert ids.size()==50 && !ids.contains("u50");
+        Collections.reverse(roster);
+        for (int i=0; i<8; i++) engine.refresh(roster,100+i/2,false);
+        var nextArgs = JsonParser.parseString("{cursor:'"+cursor+"'}").getAsJsonObject();
+        var next = run(tools, ctx(SCOPE,"get_units",nextArgs,104,config)).privateResult();
+        assert next.getAsJsonArray("units").size()==1 && !next.has("next_cursor");
+        for (var row : next.getAsJsonArray("units")) assert ids.add(id(row.getAsJsonObject(),"unit_ref"));
+        assert ids.size()==51 && ids.contains("u50");
+        roster.set(0,unit("u50",SPECIAL,"worker","r",false,false,false));
+        engine.refresh(roster,105,false);
+        assert !run(tools,ctx(SCOPE,"get_units",nextArgs,105,config)).accepted();
+        roster.set(0,unit("u50",SPECIAL,"worker","r",true,false,false));
+        engine.refresh(roster,106,false);
+        engine.blindSpeciesDiscovery(true);
+        var knight = new PerceptionEngine.DiscoveryProof(SCOPE,UUID.randomUUID(),"spore:knight",true,true);
+        assert engine.recordDiscoveredFromHatch("spore:knight",knight);
+        assert initial.getAsJsonObject("summary").getAsJsonObject("by_species").has("spore:worker");
+        assert !engine.mayReplay(ctx(SCOPE,"get_units",new JsonObject(),106,config),initial);
+        assert !engine.permitsSpeciesReplay(JsonParser.parseString("{queue:[{species:'spore:worker'}]}"));
+        assert !run(tools,ctx(SCOPE,"get_units",nextArgs,106,config)).accepted();
+        assert !call("get_units","{}").privateResult().toString().contains("worker");
+        UUID child = UUID.randomUUID();
+        for (var invalid : List.of(new PerceptionEngine.DiscoveryProof(SCOPE,child,"spore:worker",false,true),
+                new PerceptionEngine.DiscoveryProof(SCOPE,child,"spore:worker",true,false),
+                new PerceptionEngine.DiscoveryProof(new ReignScopes("world","session","next"),child,"spore:worker",true,true),
+                new PerceptionEngine.DiscoveryProof(SCOPE,child,"spore:knight",true,true)))
+            assert !engine.recordDiscoveredFromHatch("spore:worker",invalid);
+        assert !engine.discovered("spore:worker");
+        var worker = new PerceptionEngine.DiscoveryProof(SCOPE,child,"spore:worker",true,true);
+        assert engine.recordDiscoveredFromHatch("spore:worker",worker);
+        assert !engine.recordDiscoveredFromHatch("spore:worker",worker);
+        assert !engine.recordDiscoveredFromSuccession("spore:charger",
+                new PerceptionEngine.DiscoveryProof(SCOPE,child,"spore:charger",true,true));
+        assert engine.recordDiscoveredFromSuccession("spore:charger",
+                new PerceptionEngine.DiscoveryProof(SCOPE,UUID.randomUUID(),"spore:charger",true,true));
+        assert engine.discovered("spore:charger");
+        System.out.println("PASS A05 51=50+1 across 8 refreshes, revoke invalidates. D01 D02 D03 blind replay and proofs");
+    }
+
+    private static void domainPages() throws Exception {
+        List<String> directory = new ArrayList<>();
+        Set<String> helmets = new HashSet<>(), excluded = new HashSet<>(), away = new HashSet<>();
+        var adapter = (ModAdapter) Proxy.newProxyInstance(ModAdapter.class.getClassLoader(),
+                new Class<?>[]{ModAdapter.class}, (proxy, method, values) -> switch (method.getName()) {
+                    case "isAvailable" -> true;
+                    case "wearsMentalProtectionHelmet" -> helmets.contains(values[0]);
+                    case "isInMatriarchMentalDomain" -> !away.contains(values[1]);
+                    default -> throw new AssertionError(method);
+                });
+        int[] quantity = {1}, x = {1};
+        var scanner = new MentalDomainScanner(adapter,"queen",p -> new MentalDomainScanner.Sample(x[0],0,0,
+                Collections.nCopies(quantity[0],new MentalDomainScanner.Item("minecraft:apple",x[0]))));
+        scanner.players(() -> directory,p -> directory.contains(p) && !excluded.contains(p));
+        var registry = ToolRegistry.loadManifest();
+        var service = new PerceptionEngine(SCOPE,registry,()->config,e->true,scanner,null,()->false);
+        service.handlers().forEach(registry::register);
+        var handler = registry.find("read_intel").orElseThrow();
+        long tick = 200;
+        for (int count : new int[]{0,1,20,21,23}) {
+            while (directory.size()<count) directory.add("p"+(10+directory.size()));
+            if (count==23) helmets.add("p32");
+            int allowed = count - helmets.size();
+            for (int cap : new int[]{20,3}) for (int limit : new int[]{1,20}) {
+                var json = config.toJson();
+                json.addProperty("batch_max_items",cap);
+                var g = GovernanceSnapshot.fromJson(json);
+                assert g.batchMaxItems()==cap;
+                var args = JsonParser.parseString("{mode:'mental_domain',limit:"+limit+"}").getAsJsonObject();
+                var context = ctx(SCOPE,"read_intel",args,++tick,g);
+                var page = run(registry,context);
+                var data = page.privateResult();
+                int n = Math.min(allowed,Math.min(cap,limit));
+                assert page.accepted() && data.getAsJsonArray("targets").size()==n;
+                assert page.chargedE()==(n>0 ? toFixed(1) : 0) && run(registry,context).chargedE()==0;
+                for (int i=0; i<count; i++) assert service.seen(tick,"mental_domain/p"+(10+i))==(i<n);
+                if (allowed>n) {
+                    assert flag(data,"truncated") && integer(data,"remaining")==allowed-n;
+                    args.addProperty("cursor",string(data,"next_cursor"));
+                    var next = run(registry,ctx(SCOPE,"read_intel",args,tick,g));
+                    assert next.chargedE()==toFixed(1);
+                    assert id(next.privateResult().getAsJsonArray("targets").get(0).getAsJsonObject(),"target_ref")
+                            .equals("p"+(10+n));
+                }
+            }
+        }
+        var batch = JsonParser.parseString("{mode:'mental_domain',limit:2}").getAsJsonObject();
+        quantity[0]=1000;
+        var large = ctx(SCOPE,"read_intel",batch,++tick,config);
+        var limited = run(registry,large);
+        assert flag(limited.privateResult(),"truncated") && limited.privateResult().getAsJsonArray("targets").size()==1;
+        ToolResult.parse(ToolResult.of(large.request(),limited,false,tick,null).toJson().toString());
+        assert !service.seen(tick,"mental_domain/p11");
+        var single = JsonParser.parseString("{mode:'mental_domain',target_ref:'p10',limit:1}").getAsJsonObject();
+        quantity[0]=2000;
+        var tooBig = run(registry,ctx(SCOPE,"read_intel",single,++tick,config));
+        assert tooBig.chargedE()==0 && flag(tooBig.privateResult(),"truncated") && !service.seen(tick,"mental_domain/p10");
+        quantity[0]=1;
+        var read = ctx(SCOPE,"read_intel",batch,++tick,config);
+        assert PerceptionEngine.requiresDomainRecheck(read.request());
+        assert handler.quote(read,batch).costE()==toFixed(1);
+        helmets.add("p10");
+        x[0]=9;
+        var ticket = new BudgetReservation("hold","req",0,toFixed(1),tick+1);
+        var marks = new ArrayList<Runnable>();
+        var end = new ToolContext(SCOPE,read.request(),tick,config,WORLD,e->true,marks::add);
+        var committed = service.reverifyAndCommitDomainRead(end,ticket);
+        var rows = committed.privateResult().getAsJsonArray("targets");
+        assert rows.size()==1 && id(rows.get(0).getAsJsonObject(),"target_ref").equals("p11");
+        assert integer(rows.get(0).getAsJsonObject().getAsJsonArray("inventory").get(0).getAsJsonObject(),"count")==9;
+        assert !service.seen(tick,"mental_domain/p11");
+        marks.forEach(Runnable::run);
+        assert service.seen(tick,"mental_domain/p11") && !service.seen(tick,"mental_domain/p12");
+        assert !service.reverifyAndCommitDomainRead(end,ticket).accepted();
+        helmets.remove("p10");
+        for (var revoked : List.of(helmets,excluded,away)) {
+            var start = ctx(SCOPE,"read_intel",single,tick,config);
+            assert handler.quote(start,single).costE()==toFixed(1);
+            revoked.add("p10");
+            var denied = service.reverifyAndCommitDomainRead(start,ticket);
+            assert denied.error()==NOT_AVAILABLE && denied.chargedE()==0 && denied.privateResult().size()==0;
+            revoked.remove("p10");
+        }
+        assert handler.quote(read,batch).permitted();
+        directory.set(0,"newEncounter");
+        var changed = service.reverifyAndCommitDomainRead(read,ticket);
+        assert !changed.privateResult().toString().contains("p10") && !changed.privateResult().toString().contains("newEncounter");
+        assert changed.chargedE()==0;
+        excluded.add("p11");
+        assert !service.mayReplay(read,committed.privateResult());
+        System.out.println("PASS A02 0/1/20/21/23 helmet, caps 1/3/20, bytes and receipts. A03 END recheck, replay");
     }
 
     public static void main(String[] args) throws Exception {
@@ -445,6 +630,8 @@ public final class PerceptionTest {
         intel();
         contacts();
         discovery();
+        pagesAndProofs();
+        domainPages();
         System.out.println("PASS wounds, matrix, pricing, delivery, domain, sight, contact, vibration, overflow");
     }
 }

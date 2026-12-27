@@ -59,6 +59,7 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
     private final Set<UUID> produced = new HashSet<>();
     private final Map<UUID,SpawnParams> attempts = new HashMap<>();
     private SpawnParams dispatch;
+    private LivingEntity reviewedProduct;
     private NativeAccounts accounts;
     private OwnDamageCapture capture;
     private boolean registered;
@@ -86,11 +87,13 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         MinecraftForge.EVENT_BUS.register(dispatcher);
         MinecraftForge.EVENT_BUS.register(tactics);
         OrdnanceHooks.install(tactics);
+        NativeImpact.install(tactics);
         registered=true;
     }
     void shutdown() {
         requireMainThread();
         if (registered) {
+            NativeImpact.uninstall(tactics);
             OrdnanceHooks.uninstall(tactics);
             MinecraftForge.EVENT_BUS.unregister(tactics);
             MinecraftForge.EVENT_BUS.unregister(dispatcher);
@@ -116,12 +119,16 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         ProtoIncome.install(HookCheck.ready("income","cradle") ? new ProtoIncome(stack.ledger,accounts) : null);
         if (migrationReady()) spore.installMigration(stack.evolution,this::tick,stack.legion::retireOrders);
     }
+    @Override void observeHatches() {
+        requireMainThread();
+        HatchHooks.observe(new HatchHooks(this,stack.ledger,config,this,accounts,stack.production));
+    }
     @Override void uninstall() {
         requireMainThread();
+        HatchHooks.install(null);
         if (capture!=null) {
             capture.close();
             capture=null;
-            HatchHooks.install(null);
             ProtoIncome.install(null);
             NaturalLink.install(null);
             spore.installMigration(null,this::tick,stack.legion::retireOrders);
@@ -146,6 +153,7 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
     }
 
     @Override public void nativeHeatUnresolved() { review("heat"+now); }
+    ContactFeedbackTracker contacts() { return capture==null ? null : capture.contacts; }
     @Override public long tick() { return now; }
     @Override public void requireMainThread() {
         if (!server.isSameThread()) throw new IllegalStateException("World access outside server thread");
@@ -272,8 +280,9 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
             scans.remove(ref);
             tactics.remove(ref);
             stack.behavior.invalidate(ref);
-            boolean killed=e.getRemovalReason()==Entity.RemovalReason.KILLED || e.isDeadOrDying();
+            boolean killed=e.getRemovalReason()==Entity.RemovalReason.KILLED;
             boolean discarded=e.getRemovalReason()==Entity.RemovalReason.DISCARDED;
+            if (!killed) stack.legion.disconnected(ref);
             if (killed) stack.production.recordCarrierLost(ref,true);
             else if (discarded) stack.production.recordCarrierFailed(ref,"discarded");
             else stack.production.recordCarrierOffline(ref);
@@ -341,9 +350,12 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         return level instanceof ServerLevel l && l.getServer()==server && l.getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING);
     }
     @Override public boolean managedQueen(Entity e) { return e!=null && stack.active() && get("queen")==e; }
+    @Override public boolean ownedCradle(Entity e) {
+        return e!=null && species(e).equals(OrganKind.CRADLE.id()) && authorizedNode(e)!=null;
+    }
     @Override boolean newborn(String ref) {
         var e=get(ref);
-        return e!=null && Objects.equals(births.get(e.getUUID()),now);
+        return e!=null && (e==reviewedProduct || Objects.equals(births.get(e.getUUID()),now));
     }
     @Override public boolean producer(Entity actor,OrganKind kind,SpawnParams params) {
         return super.producer(actor,kind,params) && live(actor);
@@ -506,7 +518,7 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
             if (!live(e)) continue;
             String type=species(e);
             if (type.equals("spore:vigil") && (domain(e) || minds.stream().anyMatch(n->inZone(n,e)))) towers++;
-            if (type.equals("spore:cradle") && HookCheck.ready("cradle","natural_child") && eligibleNode(e)
+            if (type.equals("spore:cradle") && HookCheck.ready("cradle","natural_child","salvage_cradle") && eligibleNode(e)
                     && (domain(e) || minds.stream().anyMatch(n->inZone(n,e)))) {
                 authorizedNodes.add(e.getUUID());
                 String ref=authorizedNode(e);
@@ -623,6 +635,7 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         var players=new ArrayList<ServerPlayer>();
         var subjects=new LinkedHashMap<LivingEntity,List<String>>();
         observers.clear();
+        var formerlyLinked=Set.copyOf(linked);
         linked.clear();
         visibleTargets.clear();
         sightBudget.reset();
@@ -652,6 +665,8 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
                 spore.bindMutation(e,node!=null && connected && mutationReady() ? stack.evolution : null,ref,node,this::tick);
             }
         }
+        for (String ref:formerlyLinked) if (!linked.contains(ref) && !tactics.continuing(ref))
+            stack.legion.disconnected(ref);
         // Give participating players a bounded share before dense friendly formations use the ray budget.
         var sightings=new IdentityHashMap<ServerPlayer,List<LivingEntity>>();
         if (!players.isEmpty()) Collections.rotate(players,-(int)(now%players.size()));
@@ -707,7 +722,7 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
                 && tactics.continuing(ref);
     }
     @Override boolean executing(String ref,String order) {
-        return controlled(ref) || Objects.equals(order,stack.legion.orderOf(ref)) && tactics.continuing(ref);
+        return connected(ref) && Objects.equals(order,stack.legion.orderOf(ref));
     }
     /** An in-progress flight can climb above the ground coverage box, never beyond the current relay footprint. */
     boolean flightSignal(Mob mob) {
@@ -748,8 +763,44 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         return Execution.APPLIED;
     }
     @Override void evaluate() { tactics.evaluate(); }
+    @Override public void recordDiscoveredFromSuccession(String expected,String source,String successor,long tick) {
+        requireMainThread();
+        var old=get(source);
+        var child=get(successor);
+        if (tick!=now || !stack.active() || old==null || child==null || old==child || old.level()!=child.level()
+                || !linked.contains(source) || !friendly(old) || !friendly(child)
+                || !source.equals(aliases.get(old.getUUID())) || !successor.equals(aliases.get(child.getUUID()))
+                || !stack.adapters.classify(child).directEligible()) return;
+        stack.perception.recordDiscoveredFromSuccession(expected,new PerceptionEngine.DiscoveryProof(
+                stack.scope,child.getUUID(),species(child),live(child),true));
+    }
+    private void discoverProduct(String carrier,Entity child) {
+        var delivery=stack.production.deliveries().delivery(carrier).orElse(null);
+        if (delivery==null || !delivery.product().equals(aliases.get(child.getUUID()))
+                || !child.getUUID().equals(identities.get(delivery.product())) || !live(child)
+                || !(child instanceof LivingEntity unit) || !stack.adapters.classify(unit).directEligible()) return;
+        produced.add(child.getUUID());
+        stack.perception.recordDiscoveredFromHatch(delivery.species(),new PerceptionEngine.DiscoveryProof(
+                stack.scope,child.getUUID(),species(child),true,stack.sameReign()));
+    }
     @Override public void audit(Entity parent,Entity child,HatchHooks.Route route,boolean added,int localCost) {
-        if (!added || !stack.active() || !live(child)) return;
+        if (!added || !stack.sameReign() || parent.level()!=child.level() || !live(child)) return;
+        if (route==HatchHooks.Route.PRODUCT || route==HatchHooks.Route.WORKER) {
+            String source=aliases.get(parent.getUUID());
+            if (source==null || !parent.getUUID().equals(identities.get(source))) return;
+            if (route==HatchHooks.Route.PRODUCT) {
+                if (OrganKind.VERVA.id().equals(species(parent)) || OrganKind.RECONSTRUCTOR.id().equals(species(parent)))
+                    discoverProduct(source,child);
+            } else if ("spore:fungoid_blob".equals(species(parent))) {
+                var row=stack.production.deliveries().natural(source).orElse(null);
+                if (row!=null && "delivered".equals(row.status()) && row.tick()==now
+                        && child.getUUID().equals(identities.get(row.worker())))
+                    stack.perception.recordDiscoveredFromHatch("spore:worker",new PerceptionEngine.DiscoveryProof(
+                            stack.scope,child.getUUID(),species(child),true,true));
+            }
+            return;
+        }
+        if (!stack.active()) return;
         boolean known=managedQueen(parent) || authorizedNode(parent)!=null
                 || parent instanceof LivingEntity carrier && (domain(carrier) || produced.contains(parent.getUUID()));
         if (!known) return;
@@ -760,7 +811,6 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         produced.add(child.getUUID());
         if (OrganKind.recyclable(species(child)) && managedQueen(parent)) {
             child.getPersistentData().putString(FACILITY_OWNER,facilityOwner());
-            if (OrganKind.SINKER.id().equals(species(child))) child.getPersistentData().putString(HatchHooks.MINE_OWNER,facilityOwner());
         }
         if (route==HatchHooks.Route.CONSTRUCTOR && localCost>0) stack.alert(ref(parent),"constructor_paid",now);
     }
@@ -773,7 +823,7 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         if (!HookCheck.verified("carrier")) return false;
         return switch (kind) {
             case PROTO -> HookCheck.ready("proto","income","scan","salvage_proto");
-            case CRADLE -> HookCheck.ready("cradle","natural_child");
+            case CRADLE -> HookCheck.ready("cradle","natural_child","salvage_cradle");
             case SINKER -> HookCheck.verified("sinker");
             case RECONSTRUCTOR -> HookCheck.ready("womb","salvage_womb");
             case VERVA -> HookCheck.verified("product");
@@ -782,17 +832,13 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
     }
     @Override public List<String> nativeCandidates(String pool) {
         if (!"spore:random".equals(pool) || !HookCheck.verified("product")) return List.of();
-        return spore.verwaCandidates().stream().filter(this::discovered).toList();
+        return spore.verwaCandidates();
     }
     @Override public Set<UnitCapability> capabilities(String species) {
         var result=EnumSet.noneOf(UnitCapability.class);
         result.addAll(super.capabilities(species));
         if (stack.adapters.owner(species).orElse(null)!=spore) return result;
-        if (!HookCheck.verified("vibration")) result.remove(UnitCapability.HAS_VIBRATION);
-        if (!HookCheck.ready("native_melee","native_ranged")) result.remove(UnitCapability.CAN_ATTACK);
-        if (!HookCheck.verified("native_ranged") || ("spore:howitzer".equals(species)
-                ? !HookCheck.ready("fire","guidance","vector") : !HookCheck.verified("airship")))
-            result.remove(UnitCapability.HAS_EXPLOSIVE_RANGED);
+        HookCheck.filterCapabilities(species,result);
         return result;
     }
     @Override public Set<SensoryChannel> channels(String species) {
@@ -811,9 +857,31 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         if (managedQueen(actor) && receipt.written()>0 && receipt.wombs()==0) review("shell"+now);
     }
     @Override public void salvaged(String unit) {
-        if (stack.active()) {
+        if (stack.sameReign() && identities.containsKey(unit)) {
             if (stack.ledger.recycling().holds(unit)) stack.ledger.recycle(unit,true);
             stack.legion.retireMember(unit);
+        }
+    }
+    @Override public StructureGriefGuard impactGuard() { return stack.active() ? stack.guard : null; }
+    @Override public String sinkerOwner() { return stack.active() ? facilityOwner() : null; }
+    @Override public boolean prepareSinker(Entity queen,net.minecraft.world.level.Level level,Entity mine,String order) {
+        requireMainThread();
+        return managedQueen(queen) && level instanceof ServerLevel serverLevel && level==queen.level()
+                && mine.level()==level && HookCheck.verified("sinker") && isLoaded(level,block(mine.blockPosition()))
+                && !stack.adapters.isProtectedBlock(level,block(mine.blockPosition()),queen)
+                && spore.prepareSinker(serverLevel,queen,mine,order,config.current().structureGriefMode());
+    }
+    @Override public boolean confirmSinker(Entity mine,String order,boolean paid) {
+        requireMainThread();
+        return paid && stack.active() && HookCheck.verified("sinker") && live(mine)
+                && produced.contains(mine.getUUID()) && facilityOwner().equals(mine.getPersistentData().getString(FACILITY_OWNER))
+                && spore.confirmSinker(mine,order,true);
+    }
+    @Override void settledOrgans(String order,com.google.gson.JsonArray refs) {
+        for (var row:refs) {
+            var mine=get(id(row.getAsString()));
+            if (mine!=null && species(mine).equals(OrganKind.SINKER.id()) && !confirmSinker(mine,order,true))
+                review(order);
         }
     }
     @Override public Optional<GriefMode> sinker(Entity actor,SpawnParams params) {
@@ -823,7 +891,8 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
     @Override public boolean detonationAllowed(Entity mine) {
         return stack.active() && live(mine) && HookCheck.verified("sinker") && mine.level() instanceof ServerLevel l
                 && facilityOwner().equals(mine.getPersistentData().getString(HatchHooks.MINE_OWNER))
-                && spore.safeSinkerImpact(l,mine.blockPosition(),mine,config.current().structureGriefMode());
+                && SporeCoreAdapter.mineReady(mine)
+                && spore.safeSinkerImpact(l,mine.getOnPos(),mine,config.current().structureGriefMode());
     }
     @Override public ProductionManager.Landing resolveLanding(DeploymentQuoter.Plan plan,int line) {
         requireMainThread();
@@ -880,7 +949,6 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
                 var e=get(receipt.entityRef());
                 if (live(e) && species(e).equals(plan.kind().id()) && OrganKind.recyclable(species(e))) {
                     e.getPersistentData().putString(FACILITY_OWNER,facilityOwner());
-                    if (plan.kind()==OrganKind.SINKER) e.getPersistentData().putString(HatchHooks.MINE_OWNER,facilityOwner());
                     produced.add(e.getUUID());
                 }
             }
@@ -892,6 +960,23 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         } finally { dispatch=null; }
     }
     private void reconcileNative() {
+        for (var proof:stack.production.deliveries().reviews()) {
+            if (proof.uuid()==null) continue;
+            UUID uuid;
+            try { uuid=UUID.fromString(proof.uuid()); }
+            catch (IllegalArgumentException malformed) { continue; }
+            var child=loaded.get(uuid);
+            if (!live(child) || !friendly(child) || !stack.adapters.classify(child).directEligible()
+                    || !identities.containsKey(proof.carrier())) continue;
+            String product=ref(child);
+            if (product==null || !uuid.equals(identities.get(product))) continue;
+            // Eligibility is scoped to the exact delayed addition, never to other entities of the same species.
+            reviewedProduct=child;
+            try {
+                if (stack.production.reconcileProduct(proof.order(),proof.carrier(),proof.uuid(),product,species(child)))
+                    discoverProduct(proof.carrier(),child);
+            } finally { reviewedProduct=null; }
+        }
         for (var item : Map.copyOf(attempts).entrySet()) {
             var e=loaded.get(item.getKey());
             var p=item.getValue();

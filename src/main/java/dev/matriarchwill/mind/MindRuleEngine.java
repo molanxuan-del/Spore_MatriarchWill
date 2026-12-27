@@ -11,6 +11,9 @@ public final class MindRuleEngine {
     public interface Actions {
         void alert(String region, String kind, long now);
         default boolean captureAvailable(String node) { return false; }
+        default boolean captureAvailable(String node,String eye) {
+            return eye==null && captureAvailable(node);
+        }
         boolean capture(String node, JsonObject condition, long now);
         long unitCost(String species, GovernanceSnapshot config);
         /** Return the number of confirmed additions, never more than limit. */
@@ -178,17 +181,16 @@ public final class MindRuleEngine {
                     (!key.endsWith("ratio_ge") || reading(c,key)<=1));
             case "contact_burst_ge" -> require(integer(c,key)>0 && integer(c,key)<=MAX_EVENTS);
             case "below_b" -> amount(c,key);
-            case "hit" -> flag(c,key);
+            case "hit" -> require(flag(c,key));
             case "unit_ref","target_ref" -> id(c,key);
-            case "channel" -> require(Set.of("self_hp","net_hp_loss","self_damage_event","block_contact",
-                    "visible_target","vibration","mind_signal").contains(string(c,key)));
-            case "kind" -> require(Set.of("damage","block_contact","enemy","vibration","low_balance",
-                    "constructor_paid","hit","alert").contains(string(c,key)));
+            case "camera_ref" -> { require(rule.kind==RuleKind.AUTO_CAPTURE); id(c,key); }
+            case "channel","kind" -> string(c,key);
             default -> throw invalid();
         }
         if (rule.kind==RuleKind.LOW_BALANCE_ALERT) only(c,"below_b");
+        else require(signalsMatch(c));
         if (rule.kind==RuleKind.AUTO_CAPTURE && (g.rendererMode()==dev.matriarchwill.core.RendererMode.DISABLED
-                || !actions.captureAvailable(node))) throw new ProtocolException(PublicError.CAPABILITY_UNAVAILABLE);
+                || !actions.captureAvailable(node,camera(c)))) throw new ProtocolException(PublicError.CAPABILITY_UNAVAILABLE);
         if (rule.kind==RuleKind.LOCAL_CONTINGENCY) {
             if ("local_reinforce".equals(string(rule.action,"kind"))) {
                 String species=string(rule.action,"species");
@@ -202,6 +204,31 @@ public final class MindRuleEngine {
                     throw new ProtocolException(PublicError.CAPABILITY_UNAVAILABLE);
             }
         } else require(rule.action==null);
+    }
+    private static String camera(JsonObject c) {
+        return c.has("camera_ref") ? id(c,"camera_ref") : c.has("unit_ref") ? id(c,"unit_ref") : null;
+    }
+    // QueenAssembly.offer, behaviorAlert and the native constructor receipt.
+    private static boolean signalsMatch(JsonObject c) {
+        boolean loss=c.has("net_hp_loss_ge") || c.has("net_hp_loss_ratio_ge");
+        for (String channel:List.of("net_hp_loss","self_damage_event","block_contact","visible_target",
+                "vibration","mind_signal","constructor_paid")) {
+            String kind=switch(channel) {
+                case "net_hp_loss","self_damage_event" -> "damage";
+                case "visible_target" -> "enemy";
+                case "mind_signal" -> "alert";
+                default -> channel;
+            };
+            if (c.has("kind") && !kind.equals(string(c,"kind"))) continue;
+            if (c.has("channel") && (!channel.equals(string(c,"channel")) || kind.equals("constructor_paid"))) continue;
+            if (kind.equals("constructor_paid") && c.has("unit_ref")) continue;
+            if (loss && !channel.equals("net_hp_loss")) continue;
+            if ((c.has("hit") || c.has("hp_ratio_lt")) && !kind.equals("damage")) continue;
+            if (c.has("target_ref") && !kind.equals("enemy")) continue;
+            if (c.has("contact_burst_ge") && !kind.equals("block_contact")) continue;
+            return true;
+        }
+        return false;
     }
     private static boolean equalsKey(JsonObject a,JsonObject b,String k) { return Objects.equals(a.get(k),b.get(k)); }
     private static boolean filter(Rule r,JsonObject f) {
@@ -291,7 +318,17 @@ public final class MindRuleEngine {
         if (action.equals("list")) {
             JsonObject out = new JsonObject();
             JsonArray list = new JsonArray();
-            rules.values().stream().filter(r -> r.node.equals(node)).forEach(r -> list.add(r.info()));
+            int limit=a.has("limit") ? integer(a,"limit") : 50;
+            String after=a.has("cursor") ? id(a,"cursor") : "";
+            require(limit>=1 && limit<=50 && (after.isEmpty() || rules.containsKey(node+"/"+after)));
+            var remaining=rules.values().stream().filter(r -> r.node.equals(node) && r.ref.compareTo(after)>0)
+                    .sorted(Comparator.comparing(r -> r.ref)).toList();
+            remaining.stream().limit(limit).forEach(r -> list.add(r.info()));
+            if (remaining.size()>limit) {
+                out.addProperty("next_cursor",remaining.get(limit-1).ref);
+                out.addProperty("remaining",remaining.size()-limit);
+                out.addProperty("truncated",true);
+            }
             out.add("rules",list);
             var history=new JsonArray();
             receipts.stream().filter(row->row.node.equals(node)).forEach(row->history.add(row.json()));
@@ -389,7 +426,11 @@ public final class MindRuleEngine {
                     }
                     served.add(region);
                 } else if (r.kind == RuleKind.AUTO_CAPTURE) {
-                    if (g.rendererMode()==dev.matriarchwill.core.RendererMode.DISABLED || !actions.captureAvailable(r.node) || !actions.capture(r.node,r.condition.deepCopy(),now)) continue;
+                    String eye=camera(r.condition);
+                    var capture=r.condition.deepCopy();
+                    if (eye!=null) capture.addProperty("unit_ref",eye);
+                    if (g.rendererMode()==dev.matriarchwill.core.RendererMode.DISABLED
+                            || !actions.captureAvailable(r.node,eye) || !actions.capture(r.node,capture,now)) continue;
                 } else alert(region,"alert",now);
                 executed.add(key);
             }

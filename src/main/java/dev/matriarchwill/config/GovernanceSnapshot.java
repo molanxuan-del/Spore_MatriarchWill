@@ -255,6 +255,28 @@ public record GovernanceSnapshot(
         require(cradleRecycleRefundRatio <= 0.60);
         require(cradleTributeTier1BPerMin <= 12 && cradleTributeTier2BPerMin <= cradleTributeTier1BPerMin
                 && cradleTributeTier3BPerMin <= cradleTributeTier2BPerMin);
+        // A roster can contain Integer.MAX_VALUE distinct members and carry 1199 fractional units.
+        long memberLimit=(Long.MAX_VALUE-1199)/Integer.MAX_VALUE;
+        long addon=toFixed(upkeepDirectAddon);
+        for (double rate:new double[]{upkeepNormal,upkeepEvolved,upkeepHyper,upkeepCalamity})
+            require(toFixed(rate)<=memberLimit-addon);
+        toFixed(takeoverEPerSec);
+        toFixed(energyBaseRegenPerSec+Integer.MAX_VALUE*energyPerMindRegenPerSec);
+        require(Float.isFinite((float)(takeoverHeatPerSec/20))
+                && Float.isFinite((float)(Long.MAX_VALUE*heatPerEnergy/Protocol.FIXED_SCALE)));
+        for (int fee:new int[]{costBehaviorTweakB,costBehaviorTweakE,costBehaviorRuleB,costBehaviorRuleE,
+                costBehaviorAdvancedB,costBehaviorAdvancedE})
+            require((long)fee*templateFinalizeMult<=Long.MAX_VALUE/Protocol.FIXED_SCALE);
+        long maxContent=32L*Math.max(Math.max(costUnitNormal,costUnitCustomEvolvedB),
+                Math.max(Math.max(costUnitEvolved,costUnitHyper),Math.max(costUnitSpecial,costUnitCalamityMax)));
+        long maxOrgan=Math.max(costOrganSinker,Math.max(costOrganCradle,Math.max(costOrganProto,costOrganHivetumor)));
+        for (int organ:new int[]{costOrganMound,costOrganVigil,costOrganUsurper,costOrganUmarmed,
+                costOrganBraurei,costOrganDelusioner}) maxOrgan=Math.max(maxOrgan,organ);
+        maxContent=Math.max(maxContent,Math.max(32L*maxOrgan,shellBaseB+32L*wombUnitB));
+        long maxPlacement=Math.max(placementProgramB,Math.max(placementAreaB,placementExactB));
+        require(BigDecimal.valueOf(outOfRangeBMult).multiply(BigDecimal.valueOf(maxContent))
+                .setScale(0,RoundingMode.CEILING).compareTo(BigDecimal.valueOf(
+                        Long.MAX_VALUE/Protocol.FIXED_SCALE-maxContent-maxPlacement))<=0);
         require(toFixed(cradleEnergyUpkeepPerMin) <= (Long.MAX_VALUE-1200)/Integer.MAX_VALUE);
         for (int seconds : new int[]{hatchTimeNormalSec, hatchTimeEvolvedSec, hatchTimeSpecialSec,
                 hatchTimeHyperSec, hatchTimeCalamitySec}) require(seconds > 0 && seconds <= Integer.MAX_VALUE/20);

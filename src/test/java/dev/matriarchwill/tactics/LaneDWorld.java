@@ -31,8 +31,10 @@ public final class LaneDWorld implements WorldBridgePort, LegionManager.Field, B
             armed, ready = true, intact = true, allowRoster = true, blocked, newborn = true;
     public Boolean launched = true;
     public long now = 1, b, e;
-    public int paths, releases, calls, inspected,expansions;
-    public boolean priorityContainer = true,canPost = true;
+    public int paths, releases, calls, inspected,expansions,issues,rosterCalls;
+    public boolean priorityContainer = true,canPost = true,continuing;
+    public String researchSeat="world/queen/mind/1";
+    public boolean continuesLeg(String unit,String order,int revision) { return continuing; }
     public long takeoverEnergy, prep, funded;
     public double takeoverHeat;
     public boolean isPriorityContainerOrBed(Object level,BlockPos pos) { return priorityContainer; }
@@ -56,12 +58,14 @@ public final class LaneDWorld implements WorldBridgePort, LegionManager.Field, B
     }
     public float heat;
     public Set<UnitCapability> caps = EnumSet.allOf(UnitCapability.class);
-    public StructureGriefGuard.Evidence proof = StructureGriefGuard.Evidence.VISIBLE;
+    public StructureGriefGuard.Evidence proof = StructureGriefGuard.Evidence.VISIBLE_OBSTRUCTION;
     public String kind = "spore:howitzer";
     public String material="create:andesite_casing";
     public Set<String> tags=Set.of();
     public float strength=1;
-    public int materialReads;
+    public int materialReads,protectionChecks;
+    public String adapterKey="test";
+    public BlockPos veto,unloaded;
     @Override public StructureGriefGuard.ObservedBlock observedBlock(Object level,BlockPos pos) {
         materialReads++;
         return new StructureGriefGuard.ObservedBlock(material,strength,tags::contains);
@@ -74,6 +78,7 @@ public final class LaneDWorld implements WorldBridgePort, LegionManager.Field, B
         fire = new BombardmentManager(tools,this,guard,this,() -> config);
         legion = new LegionManager(tools,this,() -> config,fire);
         engine = new BehaviorEngine(tools,blocks,this,guard,this);
+        engine.bindLegion(legion);
         for (var set : List.of(fire.handlers(),legion.handlers(),engine.handlers())) set.forEach(tools::register);
         add("u",0);
         add("v",1);
@@ -91,9 +96,12 @@ public final class LaneDWorld implements WorldBridgePort, LegionManager.Field, B
         return call(op,body,order,expires,null,null,Long.MAX_VALUE);
     }
     public ToolOutcome call(String op,String body,String order,long expires,Long start,Long end,long capB) {
+        return call(op,body,order,expires,start,end,capB,Long.MAX_VALUE);
+    }
+    public ToolOutcome call(String op,String body,String order,long expires,Long start,Long end,long capB,long capE) {
         JsonObject args = parse(body.replace((char)39,(char)34));
         var req = new ToolRequest("session","req" + ++seq,op,order,order == null ? null : 0,start,end,
-                expires,capB,Long.MAX_VALUE,args);
+                expires,capB,capE,args);
         var c = new ToolContext(new ReignScopes("world","session","queen"),req,now,config,this,event -> true);
         var h = tools.find(op).orElseThrow();
         var q = h.quote(c,args);
@@ -114,9 +122,12 @@ public final class LaneDWorld implements WorldBridgePort, LegionManager.Field, B
     public Optional<Object> level(String dimension) { return Optional.of(this); }
     public Optional<Object> entity(String unit) { return Optional.ofNullable(units.get(unit)); }
     public Optional<String> knownRef(Object entity) { return Optional.of(((Soldier)entity).root()); }
-    public boolean isLoaded(Object level, BlockPos pos) { return loaded; }
+    public boolean isLoaded(Object level, BlockPos pos) { return loaded && !pos.equals(unloaded); }
     public boolean mobGriefing(Object level) { return grief; }
-    public boolean isProtectedBlock(Object level, BlockPos pos, Object actor) { return claim; }
+    public boolean isProtectedBlock(Object level, BlockPos pos, Object actor) {
+        protectionChecks++;
+        return claim || pos.equals(veto);
+    }
     public boolean sensitive(Object level, BlockPos pos) { inspected++; return inventory && pos.x() == 1; }
     public StructureGriefGuard.Evidence evidence(Object level, BlockPos pos, Object actor) { return proof; }
     public Optional<Soldier> unit(String ref) { return Optional.ofNullable(units.get(ref)); }
@@ -125,9 +136,10 @@ public final class LaneDWorld implements WorldBridgePort, LegionManager.Field, B
     }
     public int onlineMinds() { return 0; }
     public int towers() { return 0; }
-    public boolean roster(Set<String> army,Set<String> direct,Set<String> retired) { return allowRoster; }
+    public boolean roster(Set<String> army,Set<String> direct,Set<String> retired) { rosterCalls++; return allowRoster; }
     public long normalPreparationTicks(String ref) { return 40; }
     public Execution issue(String ref,Command order,boolean permit) {
+        issues++;
         commands.put(ref,order);
         if (permit) paths++;
         return blocked ? Execution.BLOCKED : permit || order.hold() ? Execution.APPLIED : Execution.UNKNOWN;
@@ -143,7 +155,7 @@ public final class LaneDWorld implements WorldBridgePort, LegionManager.Field, B
     public void debit(BudgetReservation t,long b,long e,float heat) { this.b += b; this.e += e; this.heat += heat; }
     public void unreserve(BudgetReservation t,long b,long e) { assert b >= 0 && e >= 0; }
     public void release(BudgetReservation t) { releases++; }
-    public String adapterId() { return "test"; }
+    public String adapterId() { return adapterKey; }
     public boolean isAvailable() { return true; }
     public SpeciesClassification classify(Object unit) {
         return new SpeciesClassification(kind,UnitTier.CALAMITY,caps,false,false,false,true);
@@ -162,7 +174,9 @@ public final class LaneDWorld implements WorldBridgePort, LegionManager.Field, B
                 launched == null ? PublicError.PENDING_REVIEW : null);
     }
     public boolean researchOnline() { return online; }
-    public boolean directOrTrial(String ref) { return ref.equals("u") || legion.isDirect(ref); }
+    public boolean allowSecondTrial;
+    public String trialSeat(String ref) { return online ? researchSeat : null; }
+    public boolean directOrTrial(String ref) { return ref.equals("u") || legion.isDirect(ref) || allowSecondTrial; }
     public boolean connected(String ref) { return connected && units.containsKey(ref); }
     public String species(String ref) { return kind; }
     public UnitTier tier(String species) { return dev.matriarchwill.spore.SporeCapabilityCatalog.classify(species).tier(); }

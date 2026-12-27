@@ -2,6 +2,8 @@ package dev.matriarchwill.spore;
 
 import dev.matriarchwill.api.EvolutionService;
 import dev.matriarchwill.behavior.MatriarchTacticalGoal;
+import dev.matriarchwill.behavior.StructureGriefGuard;
+import dev.matriarchwill.fire.NativeImpact;
 import dev.matriarchwill.core.GriefMode;
 import dev.matriarchwill.api.WorldBridgePort;
 import dev.matriarchwill.core.AimKind;
@@ -40,6 +42,9 @@ public final class SporeCoreAdapter implements BombardmentManager.WeaponAdapter 
         boolean protectedAt(ServerLevel level, BlockPos pos, Entity actor);
         boolean producer(Entity actor, OrganKind kind, SpawnParams params);
         boolean fire(Mob actor, FireSupport.Point point, BombardConfig config);
+        default StructureGriefGuard impactGuard() { return null; }
+        /** Current worldKey/queenEpoch, never a transient session id. */
+        default String sinkerOwner() { return null; }
         /** Empty denies an unpaid, unbound or unsupported mine. */
         default Optional<GriefMode> sinker(Entity actor, SpawnParams params) { return Optional.empty(); }
     }
@@ -231,15 +236,21 @@ public final class SporeCoreAdapter implements BombardmentManager.WeaponAdapter 
         if (state.isAir() || state.getDestroySpeed(level,at) < 0) return Optional.empty();
         try {
             var permit = actor.getClass().getMethod("blockBreakingParameter",state.getClass(),BlockPos.class);
-            if (!(boolean)permit.invoke(actor,state,at)) return Optional.of(false);
+            if (!(boolean)permit.invoke(actor,state,at)) return Optional.empty();
             return Optional.of((boolean)actor.getClass().getMethod("interactBlock",BlockPos.class,
                     net.minecraft.world.level.Level.class).invoke(actor,at,level));
         } catch (ReflectiveOperationException | LinkageError unavailable) { return Optional.empty(); }
     }
 
+    public boolean swelling(Mob actor) {
+        if (!live(actor) || !"spore:griefer".equals(id(actor))) return false;
+        try { return (int)call(actor,"getSwellDir")>0; }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) { return false; }
+    }
     public boolean swell(Mob actor,boolean start) {
         if (!live(actor) || !"spore:griefer".equals(id(actor))) return false;
         try {
+            if (start && (!NativeImpact.installed() || (int)call(actor,"getSwellDir")>0)) return false;
             call(actor,"setSwellDir",int.class,start ? 1 : -1);
             return (int)call(actor,"getSwellDir") == (start ? 1 : -1);
         } catch (ReflectiveOperationException | LinkageError missing) { return false; }
@@ -264,13 +275,14 @@ public final class SporeCoreAdapter implements BombardmentManager.WeaponAdapter 
         } catch (ReflectiveOperationException | RuntimeException | LinkageError missing) { return OptionalInt.empty(); }
     }
     public boolean weaponHooks(Mob actor, boolean armed) {
+        if (!NativeImpact.installed() && (armed || "spore:howitzer".equals(id(actor)))) return false;
         if ("spore:howitzer".equals(id(actor))) {
             try { Class.forName(ENTITIES+"Projectile.FleshBomb",false,actor.getClass().getClassLoader()); }
             catch (ClassNotFoundException | LinkageError unavailable) { return false; }
             return dev.matriarchwill.forge.HookCheck.verified("fire") && dev.matriarchwill.forge.HookCheck.verified("vector")
-                    && dev.matriarchwill.forge.HookCheck.verified("guidance");
+                    && dev.matriarchwill.forge.HookCheck.ready("guidance","circle_write");
         }
-        return "spore:hindenburg".equals(id(actor)) && dev.matriarchwill.forge.HookCheck.verified("airship")
+        return "spore:hindenburg".equals(id(actor)) && dev.matriarchwill.forge.HookCheck.ready("airship","explosion_write")
                 && (!armed || dev.matriarchwill.forge.HookCheck.ready("nuke","nuke_offset"));
     }
 
@@ -380,13 +392,70 @@ public final class SporeCoreAdapter implements BombardmentManager.WeaponAdapter 
         try {
             var config = Class.forName(ROOT+"Core.MatriarchConfig").getField("SERVER").get(null);
             int r = (int)call(field(config,"sinkerExplosion").get(config),"get");
-            if (r < 0 || r > 32) return false;
-            for (var at : BlockPos.betweenClosed(site.offset(-r,-r,-r),site.offset(r,r,r))) {
-                if (denied(level,at,actor) || mode == GriefMode.SAFE_BASE
-                        && MatriarchTacticalGoal.ForgeSurface.protectedAt(level,at)) return false;
+            var guard=permissions.impactGuard();
+            if (guard==null || r<0 || r>32) return false;
+            if (OrganKind.SINKER.id().equals(id(actor))) {
+                var at=actor.getOnPos();
+                return mineMark(actor).authorized(permissions.sinkerOwner())
+                        && guard.permitsImpact(level,new WorldBridgePort.BlockPos(at.getX(),at.getY(),at.getZ()),
+                        actor,r,mode,StructureGriefGuard.Impact.ORDINARY);
             }
-            return true;
+            return guard.permitsMineSite(level,new WorldBridgePort.BlockPos(site.getX(),site.getY(),site.getZ()),actor,r,mode);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) { return false; }
+    }
+
+    private static final String MINE_PENDING="matriarchwill:sinker_pending";
+    private static final String MINE_ACTIVE="matriarchwill:sinker_active";
+    private static final String MINE_ORDER="matriarchwill:sinker_order";
+
+    record MineMark(boolean marked,boolean pending,boolean active,String owner,String order) {
+        boolean ready() { return !marked || !pending && active && !owner.isBlank() && !order.isBlank(); }
+        boolean authorized(String current) { return marked && ready() && owner.equals(current); }
+        boolean canConfirm(String current,String receipt,boolean paid) {
+            return paid && marked && pending && !active && !owner.isBlank() && owner.equals(current)
+                    && !order.isBlank() && order.equals(receipt);
+        }
+    }
+    /** Missing or malformed state on a managed mine is never interpreted as a wild mine. */
+    private static MineMark mineMark(Entity mine) {
+        var data=mine.getPersistentData();
+        boolean marked=data.contains(HatchHooks.MINE_OWNER) || data.contains(MINE_PENDING)
+                || data.contains(MINE_ACTIVE) || data.contains(MINE_ORDER);
+        return new MineMark(marked,!data.contains(MINE_PENDING,net.minecraft.nbt.Tag.TAG_BYTE)
+                || data.getBoolean(MINE_PENDING),data.getBoolean(MINE_ACTIVE),
+                data.getString(HatchHooks.MINE_OWNER),data.getString(MINE_ORDER));
+    }
+    public static boolean mineReady(Entity mine) {
+        try { return mineMark(mine).ready(); }
+        catch (RuntimeException | LinkageError unavailable) { return false; }
+    }
+    /** Reuse for native managed summonOrganoid, before admission, with the real producer. */
+    public boolean prepareSinker(ServerLevel level,Entity actor,Entity child,String order,GriefMode mode) {
+        world.requireMainThread();
+        String owner=permissions.sinkerOwner();
+        if (owner==null || owner.isBlank() || order==null || order.isBlank() || child.level()!=level
+                || child.isAddedToWorld() || !OrganKind.SINKER.id().equals(id(child))
+                || !safeSinkerImpact(level,child.blockPosition(),actor,mode)) return false;
+        var feet=child.blockPosition();
+        var support=child.getOnPos();
+        if (!supported(level,feet,actor) || !support.equals(feet) && !support.equals(feet.below())) return false;
+        var data=child.getPersistentData();
+        data.putBoolean(MINE_PENDING,true);
+        data.putBoolean(MINE_ACTIVE,false);
+        data.putString(HatchHooks.MINE_OWNER,owner);
+        data.putString(MINE_ORDER,order);
+        return true;
+    }
+    /** Call only after the ledger has settled this admission. Never promote an ambiguous receipt. */
+    public boolean confirmSinker(Entity mine,String order,boolean paid) {
+        world.requireMainThread();
+        if (!paid || !live(mine) || !OrganKind.SINKER.id().equals(id(mine)) || world.knownRef(mine).isEmpty()) return false;
+        var data=mine.getPersistentData();
+        if (!data.contains(MINE_PENDING,net.minecraft.nbt.Tag.TAG_BYTE)
+                || !mineMark(mine).canConfirm(permissions.sinkerOwner(),order,paid)) return false;
+        data.putBoolean(MINE_ACTIVE,true);
+        data.putBoolean(MINE_PENDING,false);
+        return mineReady(mine);
     }
 
     public SpawnReceipt spawnSinker(ServerLevel level,BlockPos site,SpawnParams p) {
@@ -404,7 +473,7 @@ public final class SporeCoreAdapter implements BombardmentManager.WeaponAdapter 
             var child = type == null ? null : type.create(level);
             if (child == null || !child.getClass().getName().equals(ENTITIES+"Matriarch.Others.Sinker")
                     || !place(level,actor,child,site)) return denied;
-            if (!safeSinkerImpact(level,site,actor,mode)) return denied;
+            if (!prepareSinker(level,actor,child,p.orderId(),mode)) return denied;
             started = true;
             if (!level.addFreshEntity(child)) return denied;
             String ref = world.knownRef(child).orElse(null);
@@ -527,7 +596,7 @@ public final class SporeCoreAdapter implements BombardmentManager.WeaponAdapter 
         // Idle Howitzer starts at -1. A positive native cooldown is never borrowed or advanced.
         if (w.armed ? nativeTime != 0 : nativeTime > 0) return false;
         int warmup = w.armed ? 40 : w.howitzer && nativeTime < 0 ? w.interval : 0;
-        return roundClock.ready(actor,point,actor.level().getGameTime(),warmup,w.armed,cfg);
+        return roundClock.ready(actor.getUUID(),point,actor.level().getGameTime(),warmup,w.armed,cfg);
     }
     public Optional<WeaponState> inspect(Mob actor, FireSupport.Point point) {
         try {
@@ -556,7 +625,7 @@ public final class SporeCoreAdapter implements BombardmentManager.WeaponAdapter 
             var w = window(actor);
             if (w == null || !inRange(actor,point,w) || w.armed && !cfg.armedNukePermitted()
                     || !permissions.fire(actor,point,cfg)) return;
-            roundClock.advance(actor,cfg,point,actor.level().getGameTime());
+            roundClock.advance(actor.getUUID(),cfg,point,actor.level().getGameTime());
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) { /* no authorization */ }
     }
 
@@ -591,16 +660,21 @@ public final class SporeCoreAdapter implements BombardmentManager.WeaponAdapter 
                 long now = actor.level().getGameTime();
                 double distance = Math.sqrt(actor.distanceToSqr(point.x(),point.y(),point.z()));
                 int delay = w.howitzer ? RoundClock.interval(w.interval,distance,w.range) : w.interval;
-                if (armed && cfg.armedNukePermitted() && actor instanceof FireSupport.ArmedWeapon nuke) {
-                    roundClock.fired(actor,now,delay);
-                    invoked = true;
-                    fired = nuke.matriarchwill$release(point,cfg,true);
-                } else if (!armed) {
-                    var more = shots(actor,w);
-                    roundClock.fired(actor,now,delay);
-                    invoked = true;
-                    fired = FireSupport.volley(more,() -> permissions.fire(actor,point,cfg)
-                            && live(actor) ? weapon.matriarchwill$fire(point,w.howitzer ? 0f : 1f) : Boolean.FALSE);
+                try {
+                    if (armed && cfg.armedNukePermitted() && actor instanceof FireSupport.ArmedWeapon nuke) {
+                        invoked = true;
+                        fired = null;
+                        fired = nuke.matriarchwill$release(point,cfg,true);
+                    } else if (!armed) {
+                        var more = shots(actor,w);
+                        invoked = true;
+                        fired = null;
+                        fired = FireSupport.volley(more,() -> permissions.fire(actor,point,cfg)
+                                && live(actor) ? weapon.matriarchwill$fire(point,w.howitzer ? 0f : 1f) : Boolean.FALSE);
+                    }
+                } finally {
+                    // A thrown/ambiguous admission may already have released a projectile.
+                    if (!Boolean.FALSE.equals(fired)) roundClock.fired(actor.getUUID(),now,delay);
                 }
             }
             return new BombardReceipt(cfg.orderId(), ref, cfg.round(), fired, armed,

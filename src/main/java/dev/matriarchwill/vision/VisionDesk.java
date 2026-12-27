@@ -9,7 +9,11 @@ import dev.matriarchwill.core.Envelope.ToolRequest;
 import dev.matriarchwill.core.RendererMode;
 import dev.matriarchwill.registry.*;
 import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
@@ -39,7 +43,21 @@ public final class VisionDesk implements VisionService, AutoCloseable {
         public boolean markCaptured(long tick) { return tick >= submitted && capture.compareAndSet(-1, tick); }
     }
     private record Capture(long tick, String digest) {}
-    private record Check(String request, CompletableFuture<Boolean> valid) {}
+    private record Stamp(Object key, FileTime created, FileTime modified, long size) {
+        static Stamp of(Path path) throws IOException {
+            var a = Files.readAttributes(path, BasicFileAttributes.class, NOFOLLOW_LINKS);
+            if (!a.isRegularFile() || a.size() > MAX_BYTES) throw new IOException("invalid frame");
+            return new Stamp(a.fileKey(), a.creationTime(), a.lastModifiedTime(), a.size());
+        }
+    }
+    private record Binding(String session, String image, String request, String digest, long captured, boolean repeat) {}
+    private record Prepared(Path file, Stamp source, Stamp verified, FileChannel sealed) {
+        void release() {
+            if (sealed != null) try { sealed.close(); }
+            catch (IOException ignored) { /* no further use */ }
+        }
+    }
+    private record Check(Binding binding, CompletableFuture<Prepared> pending) {}
     public interface Renderer {
         boolean available();
         boolean submit(Job job);
@@ -136,12 +154,22 @@ public final class VisionDesk implements VisionService, AutoCloseable {
     }
     public boolean canReplay(String image, long now, boolean delivered) {
         var f = frames.get(image);
+        return canReplay(image,now,delivered,f == null || f.check == null ? null : f.check.binding.request);
+    }
+    public boolean canReplay(String image, long now, boolean delivered, String requestId) {
+        var f = frames.get(image);
         if (f == null || now >= f.expires || !authorized(f) || provider(governance.current()) != f.renderer) return false;
         if (!delivered) return true;
-        boolean valid = f.read && readable(image, now) == f && f.readyAt == now && f.check != null
-                && f.check.valid.getNow(false);
-        if (valid) f.check = null;
+        if (!f.read || readable(image, now) != f || f.check == null) return false;
+        if (!f.check.binding.request.equals(requestId)) return false;
+        boolean valid = ready(f, requestId, now) && publish(f);
+        clearCheck(f);
         return valid;
+    }
+    /** When there is no renderer the pipeline still distinguishes an authorized retry from a revoked one. */
+    public boolean replayAuthorized(String image, long now, boolean delivered) {
+        Frame f = frames.get(image);
+        return f != null && now < f.expires && authorized(f) && (!delivered || f.read && readable(image,now) == f);
     }
     public List<JsonObject> catalog(long now) {
         var gov = governance.current();
@@ -200,12 +228,12 @@ public final class VisionDesk implements VisionService, AutoCloseable {
         for (Frame frame : List.copyOf(frames.values())) {
             if (now >= frame.expires || !authorized(frame)) {
                 discard(frame);
-            } else if (frame.captured >= 0 && !frame.read && frame.readyAt >= 0 && frame.readyAt < now
-                    && frame.published && frame.check != null && frame.check.valid.isDone()) {
-                // Admission or payment failed. Withdraw the unused private copy before another preflight.
-                frame.check = null;
+            } else if (frame.published && !frame.read) {
+                // A later pipeline gate aborted the settlement and never ran the read marker.
                 frame.published = false;
                 io.execute(() -> cleanup(images.resolve(frame.job.imageId() + ".png")));
+            } else if (frame.readyAt >= 0 && frame.readyAt < now) {
+                clearCheck(frame);
             } else if (frame.captured < 0) {
                 if (current != frame.renderer) { discard(frame); continue; }
                 if (!frame.pending.isDone()) continue;
@@ -334,46 +362,110 @@ public final class VisionDesk implements VisionService, AutoCloseable {
     public boolean prepareRead(String image, String requestId, long now) {
         Frame f = readable(image, now);
         if (f == null || provider(governance.current()) != f.renderer) return true;
-        if (f.check != null && f.check.request.equals(requestId) && (f.readyAt < 0 || f.readyAt == now)) {
-            if (!f.check.valid.isDone()) return false;
+        Binding binding = new Binding(scopes.sessionEpoch(), image, requestId, f.digest, f.captured, f.read);
+        if (f.check != null && f.check.binding.equals(binding) && (f.readyAt < 0 || f.readyAt == now)) {
+            if (!f.check.pending.isDone()) return false;
             f.readyAt = now;
             return true;
         }
-        if (f.check != null && !f.check.valid.isDone()) return false;
-        f.readyAt = -1;
-        f.check = new Check(requestId, async(() -> preflight(f), false));
+        if (f.check != null && !f.check.pending.isDone()) return false;
+        clearCheck(f);
+        f.check = new Check(binding, async(() -> preflight(f, binding), null));
         return false;
     }
 
-    private boolean preflight(Frame f) {
-        if (f.revoked) return false;
-        byte[] bytes = png(f.job.output());
-        if (bytes == null || !f.digest.equals(digest(bytes))) return false;
-        String image = f.job.imageId();
-        Path dest = images.resolve(image + ".png");
-        try {
-            if (!f.published) {
-                Files.createDirectories(images);
-                if (!Files.isDirectory(images, NOFOLLOW_LINKS)) return false;
-                Path tmp = images.resolve(image + ".part");
-                Files.createFile(tmp);
-                try {
-                    Files.write(tmp, bytes, StandardOpenOption.WRITE, NOFOLLOW_LINKS);
-                    if (f.revoked) return false;
-                    Files.move(tmp, dest);
-                    f.published = true;
-                } finally { cleanup(tmp); }
+    private void clearCheck(Frame f) {
+        Check check = f.check;
+        f.check = null;
+        f.readyAt = -1;
+        if (check != null && !check.binding.repeat) io.execute(() -> {
+            Prepared p = check.pending.getNow(null);
+            if (p != null) {
+                p.release();
+                cleanup(p.file);
             }
-            return !f.revoked && Files.isDirectory(images, NOFOLLOW_LINKS) && Arrays.equals(bytes, png(dest));
-        } catch (IOException | RuntimeException failure) { return false; }
+        });
+    }
+
+    /** Decode and seal a private copy on the I/O worker. Admission never exposes bytes under images. */
+    private Prepared preflight(Frame f, Binding binding) {
+        Path tmp = null;
+        FileChannel sealed = null;
+        try {
+            if (f.revoked || !Files.isDirectory(spool, NOFOLLOW_LINKS)) return null;
+            Path source = f.job.output();
+            Stamp original = Stamp.of(source);
+            byte[] bytes = png(source);
+            if (bytes == null || !binding.digest.equals(digest(bytes)) || !original.equals(Stamp.of(source)))
+                return null;
+            Files.createDirectories(images);
+            if (!Files.isDirectory(images, NOFOLLOW_LINKS)) return null;
+            Path file = images.resolve(binding.image + ".png");
+            if (!binding.repeat) {
+                if (Files.exists(file, NOFOLLOW_LINKS)) return null;
+                tmp = Files.createTempFile(spool, "read-", ".part");
+                sealed = FileChannel.open(tmp,StandardOpenOption.WRITE,StandardOpenOption.READ,NOFOLLOW_LINKS);
+                if (sealed.tryLock() == null) return null;
+                var input = ByteBuffer.wrap(bytes).asReadOnlyBuffer();
+                while (input.hasRemaining()) sealed.write(input);
+                sealed.force(true);
+                sealed.position(0);
+                var copy = ByteBuffer.allocate(bytes.length);
+                while (copy.hasRemaining()) if (sealed.read(copy) <= 0) return null;
+                if (sealed.size() != bytes.length || !input.rewind().equals(copy.flip())) return null;
+                file = tmp;
+            }
+            Stamp verified = Stamp.of(file);
+            if (binding.repeat && !Arrays.equals(bytes, png(file))) return null;
+            if (!verified.equals(Stamp.of(file)) || f.revoked) return null;
+            Prepared prepared = new Prepared(file,original,verified,sealed);
+            sealed = null;
+            tmp = null;
+            return prepared;
+        } catch (IOException | RuntimeException failure) { return null; }
+        finally {
+            if (sealed != null) try { sealed.close(); } catch (IOException ignored) { /* cleanup below */ }
+            if (tmp != null) cleanup(tmp);
+        }
     }
 
     boolean ready(Frame f, String requestId, long now) {
-        return f != null && f.renderer == provider(governance.current()) && f.check != null
-                && f.check.request.equals(requestId) && f.readyAt == now && f.check.valid.getNow(false);
+        return f != null && !f.revoked && f.renderer == provider(governance.current()) && f.check != null
+                && f.check.binding.equals(new Binding(scopes.sessionEpoch(), f.job.imageId(), requestId,
+                        f.digest, f.captured, f.read)) && f.readyAt == now && f.check.pending.getNow(null) != null;
     }
-    JsonObject deliver(Frame f, String requestId, long now) {
-        if (!ready(f, requestId, now) || !authorized(f)) return null;
+
+    /** Only bounded metadata checks and a same-volume rename on the server, never a PNG scan. */
+    private boolean publish(Frame f) {
+        Prepared p = f.check.pending.getNow(null);
+        Path dest = images.resolve(f.job.imageId() + ".png");
+        boolean moved = false;
+        try {
+            if (p == null || !Files.isDirectory(spool, NOFOLLOW_LINKS) || !Files.isDirectory(images, NOFOLLOW_LINKS)
+                    || !p.source.equals(Stamp.of(f.job.output())) || !p.verified.equals(Stamp.of(p.file))) return false;
+            if (!f.read) {
+                Files.move(p.file, dest);
+                moved = true;
+            }
+            if (p.verified.equals(Stamp.of(dest)) && p.source.equals(Stamp.of(f.job.output())) && authorized(f)) {
+                f.published = true;
+                return true;
+            }
+        } catch (IOException | RuntimeException unavailable) { /* rejected before any charge */ }
+        finally { if (p != null) p.release(); }
+        if (moved) cleanup(dest);
+        return false;
+    }
+
+    JsonObject deliver(Frame f, ToolContext ctx) {
+        String requestId = ctx.request().requestId();
+        long now = ctx.nowTick();
+        if (!ready(f, requestId, now) || readable(f.job.imageId(), now) != f) return null;
+        if (!ctx.stageDelivery(() -> {
+            boolean delivered = ready(f, requestId, now) && readable(f.job.imageId(), now) == f && publish(f);
+            clearCheck(f);
+            return delivered;
+        })) return null;
         String image = f.job.imageId();
         JsonObject out = new JsonObject();
         out.addProperty("image_id", image);
@@ -384,14 +476,13 @@ public final class VisionDesk implements VisionService, AutoCloseable {
         out.addProperty("height", HEIGHT);
         out.addProperty("sha256", f.digest);
         out.addProperty("expires_tick", encodeTick(f.expires));
-        f.check = null;
-        f.read = true;
         return out;
     }
 
     private void discard(Frame f) {
         frames.remove(f.job.imageId());
         f.revoked = true;
+        clearCheck(f);
         io.execute(() -> {
             try { f.renderer.cancel(f.job); }
             finally {

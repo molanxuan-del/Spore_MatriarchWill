@@ -16,7 +16,14 @@ public final class EvolutionTest {
         LaneDWorld w = new LaneDWorld();
         boolean[] hook={false}, pool={false}, applicable={true};
         int[] version={1}, refunded={0}, inherited={0};
+        Set<String> known = new HashSet<>();
+        List<String> discoveries = new ArrayList<>();
         var lab = new EvolutionLab(w.tools,new EvolutionLab.Authority() {
+            public boolean discovered(String species) { return known.contains(species); }
+            public String species(String ref) { return "spore:knight"; }
+            public void recordDiscoveredFromSuccession(String species,String source,String successor,long tick) {
+                discoveries.add(species+"/"+source+"/"+successor);
+            }
             public boolean mutationReady() { return hook[0] && pool[0]; }
             public int templateVersion(String species,String name) { return version[0]; }
             public boolean templateAvailable(String species,String name,int rev) { return applicable[0] && rev>0; }
@@ -37,6 +44,22 @@ public final class EvolutionTest {
         hook[0]=true;
         assert !w.call("tune_mutation",request(1)).accepted();
         pool[0]=true;
+        for (String action : List.of("quote","bias")) {
+            known.clear();
+            known.add("spore:inf_human");
+            for (String target : TABLE) {
+                var denied = w.call("tune_mutation",request(1).replace("bias",action).replace("spore:knight",target));
+                assert denied.error()==PublicError.NOT_AVAILABLE && denied.chargedB()==0 && denied.chargedE()==0;
+                assert !denied.privateResult().toString().contains(target);
+            }
+            known.clear();
+            known.addAll(TABLE);
+            assert w.call("tune_mutation",request(1).replace("bias",action)).error()==PublicError.NOT_AVAILABLE;
+            assert w.call("tune_mutation",request(1).replace("bias",action).replace("inf_human","fake"))
+                    .error()==PublicError.NOT_AVAILABLE;
+        }
+        known.add("spore:inf_human");
+        System.out.println("PASS D01 quote/bias source gate and four undiscovered targets");
         long b = 0, e = 0;
         for (int level = 1; level <= 5; level++) {
             var weighted = MutationDraw.slots(TABLE,"spore:knight",level);
@@ -77,6 +100,8 @@ public final class EvolutionTest {
         w.add("other",2);
         lab.recordSuccessor("u","v",25);
         lab.recordSuccessor("u","other",25);
+        assert discoveries.equals(List.of("spore:knight/u/v"));
+        System.out.println("PASS D02 one succession callback per migrated source");
         assert w.legion.isDirect("v") && !w.legion.isDirect("other") && !w.legion.isDirect("u");
         String templated=request(1).replace("'level':","'template_id':'tpl','level':");
         applicable[0]=false;

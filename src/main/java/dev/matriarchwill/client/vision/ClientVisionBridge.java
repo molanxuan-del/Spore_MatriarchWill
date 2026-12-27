@@ -22,7 +22,7 @@ public final class ClientVisionBridge implements VisionDesk.Renderer {
 
     private ClientVisionBridge() {}
 
-    public static synchronized ClientVisionBridge installClient() {
+    public static synchronized VisionDesk.Renderer installClient() {
         if (!installed) {
             MinecraftForge.EVENT_BUS.addListener(INSTANCE::frame);
             installed = true;
@@ -32,7 +32,8 @@ public final class ClientVisionBridge implements VisionDesk.Renderer {
 
     @Override public boolean available() {
         long beat = heartbeat;
-        return beat != 0 && System.nanoTime() - beat < 3_000_000_000L;
+        long age = System.nanoTime() - beat;
+        return beat != 0 && age >= 0 && age < 3_000_000_000L;
     }
 
     @Override public boolean submit(VisionDesk.Job job) {
@@ -59,7 +60,8 @@ public final class ClientVisionBridge implements VisionDesk.Renderer {
         if (event.phase != TickEvent.Phase.END) return;
         Minecraft mc = Minecraft.getInstance();
         long now = System.nanoTime();
-        if (!mc.hasSingleplayerServer() || mc.level == null || Minecraft.useShaderTransparency()) {
+        var level = mc.level;
+        if (!mc.hasSingleplayerServer() || level == null || mc.player == null || Minecraft.useShaderTransparency()) {
             heartbeat = 0;
             return;
         }
@@ -70,7 +72,11 @@ public final class ClientVisionBridge implements VisionDesk.Renderer {
         previousFrame = now;
         boolean ok;
         try {
-            ok = renderer.render(job,event.renderTickTime) && mc.level!=null && job.markCaptured(mc.level.getGameTime());
+            var eye = level.getEntity(job.eye().entityId());
+            ok = eye != null && renderer.render(job,event.renderTickTime) && mc.level == level
+                    && level.getEntity(job.eye().entityId()) == eye && eye.isAlive()
+                    && eye.getUUID().equals(job.eye().incarnation()) && results.containsKey(job.imageId())
+                    && job.markCaptured(level.getGameTime());
         }
         catch (IOException | RuntimeException | LinkageError failure) { ok = false; }
         if (results.replace(job.imageId(), Optional.of(ok)) == null) {

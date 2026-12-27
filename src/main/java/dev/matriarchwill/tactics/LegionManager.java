@@ -64,7 +64,12 @@ public final class LegionManager implements LegionService {
     }
     private record Order(String id, String team, OrderType type, ExpeditionMode mode, Point center, double radius,
                          List<String> focus, List<String> members, Formation shape, boolean indiscriminate,
-                         boolean deliveryOnly, boolean takeover, long start, long end) {}
+                         boolean deliveryOnly, boolean takeover, long start, long end, long capE) {
+        boolean movement() {
+            return !takeover && !deliveryOnly && (type==OrderType.MARCH || type==OrderType.RETREAT
+                    || type==OrderType.ATTACK_MOVE);
+        }
+    }
     private static final class Run {
         final Order order;
         final FocusTracker focus = new FocusTracker();
@@ -76,8 +81,10 @@ public final class LegionManager implements LegionService {
         final Set<String> confirmedDeaths = new HashSet<>(), expanded = new HashSet<>();
         final Map<String,Long> appliedAt = new HashMap<>();
         final Map<String,String> targets = new HashMap<>();
+        final Map<String,Point> flightDestinations = new HashMap<>();
         final QueenHeat control = new QueenHeat();
         long controlledTicks, controlEnergy;
+        long remainingCapE() { return order.capE-controlEnergy; }
         double controlHeat;
         long lastObserved = -1;
         void evidence(String unit,String kind,long tick,String target) {
@@ -124,6 +131,35 @@ public final class LegionManager implements LegionService {
     private final PathWorkBudget budget = new PathWorkBudget();
     private long lastTick = -1;
     private int rotation;
+    private java.util.function.Predicate<String> trialOnly=ref -> false;
+    private java.util.function.Consumer<String> revokeTrial=ref -> {};
+    public void bindTrials(java.util.function.Predicate<String> trial,java.util.function.Consumer<String> revoke) {
+        trialOnly=Objects.requireNonNull(trial);
+        revokeTrial=Objects.requireNonNull(revoke);
+    }
+    /** A new local sample cannot retain a pre-existing command as leader or expedition carrier. */
+    public void restrictTrial(String ref) {
+        if (!trialOnly.test(ref)) return;
+        for (var entry:List.copyOf(teams.entrySet())) {
+            var team=entry.getValue();
+            if (ref.equals(team.leader)) replaceLeader(entry.getKey(),team.members,team.formation);
+        }
+        for (var run:orders.values()) {
+            var o=run.order;
+            if (run.stopped || !o.members.contains(ref) || o.type!=OrderType.EXPEDITION
+                    && (o.members.size()==1 || !o.members.get(0).equals(ref))) continue;
+            run.removed.add(ref);
+            if (owner.remove(ref,o.id)) field.clear(ref,o.id,run.issuedRev);
+        }
+    }
+    private void replaceLeader(String name,List<String> members,Formation formation) {
+        var next=members.stream().filter(trialOnly.negate()).findFirst();
+        if (next.isPresent()) teams.put(name,new Team(members,next.get(),formation));
+        else {
+            members.forEach(member -> leaveTeam(name,member));
+            teams.remove(name);
+        }
+    }
 
     public LegionManager(ToolRegistry tools, Field field, GovernanceProvider governance, BombardmentManager fire) {
         this.field = field;
@@ -270,6 +306,8 @@ public final class LegionManager implements LegionService {
         check(field.rosterFunded(Set.copyOf(next),Set.copyOf(assigned),leaving,fee),PublicError.BUDGET_LIMIT);
         standby.clear();
         standby.addAll(next);
+        for (var ref:direct) if (!assigned.contains(ref)) revokeTrial.accept(ref);
+        for (var ref:assigned) if (!direct.contains(ref)) revokeTrial.accept(ref);
         direct.clear();
         direct.addAll(assigned);
         retired.removeAll(all);
@@ -297,7 +335,7 @@ public final class LegionManager implements LegionService {
             if (s != null && s.connected && !s.vigil && s.tier != UnitTier.ORGANOID && s.tier != UnitTier.UNKNOWN) accepted.add(s.root);
             else {
                 var r = new JsonObject();
-                r.addProperty("ref",ref);
+                r.addProperty("unit_ref",ref);
                 r.addProperty("reason","not_available");
                 rejected.add(r);
             }
@@ -382,7 +420,8 @@ public final class LegionManager implements LegionService {
         }
         check(op.equals("create_team") == (old == null),PublicError.STALE_ORDER);
         String leader = a.has("leader_ref") ? id(a,"leader_ref") : old != null && members.contains(old.leader)
-                ? old.leader : members.get(0);
+                && !trialOnly.test(old.leader) ? old.leader : members.stream().filter(trialOnly.negate()).findFirst().orElse(null);
+        check(leader!=null && !trialOnly.test(leader),PublicError.NOT_AVAILABLE);
         Formation shape = a.has("formation") ? Formation.valueOf(string(a,"formation").toUpperCase(Locale.ROOT))
                 : old == null ? Formation.LINE : old.formation;
         Team team = new Team(members,leader,shape);
@@ -416,8 +455,10 @@ public final class LegionManager implements LegionService {
             old.members.stream().filter(members::contains).forEach(unit -> leaveTeam(name,unit));
             var left = old.members.stream().filter(s -> !members.contains(s)).toList();
             if (left.isEmpty()) teams.remove(name);
-            else if (left.size() != old.members.size()) teams.put(name,new Team(left,
-                    left.contains(old.leader) ? old.leader : left.get(0),old.formation));
+            else if (left.size()!=old.members.size()) {
+                if (left.contains(old.leader) && !trialOnly.test(old.leader)) teams.put(name,new Team(left,old.leader,old.formation));
+                else replaceLeader(name,left,old.formation);
+            }
         }
     }
 
@@ -440,16 +481,17 @@ public final class LegionManager implements LegionService {
             requested = snapshots.get(id(scope,"snapshot_id"));
             check(requested != null,PublicError.NOT_AVAILABLE);
         } else requested = refs(scope,"unit_refs");
+        var type = OrderType.valueOf(string(a,"order_type").toUpperCase(Locale.ROOT));
         var members = select(requested,rejected).stream().filter(unit -> {
-            if (field.canDeliver(unit)) return true;
+            if (field.canDeliver(unit) && (type!=OrderType.EXPEDITION || !trialOnly.test(unit))) return true;
             var row = new JsonObject();
-            row.addProperty("ref",unit);
+            row.addProperty("unit_ref",unit);
             row.addProperty("reason","not_available");
             rejected.add(row);
             return false;
         }).toList();
         check(!members.isEmpty(),PublicError.NOT_AVAILABLE);
-        var type = OrderType.valueOf(string(a,"order_type").toUpperCase(Locale.ROOT));
+        if (members.size()>1) check(members.stream().anyMatch(trialOnly.negate()),PublicError.NOT_AVAILABLE);
         require((type == OrderType.EXPEDITION) == a.has("expedition_mode"));
         var mode = type == OrderType.EXPEDITION ? ExpeditionMode.valueOf(string(a,"expedition_mode").toUpperCase(Locale.ROOT)) : null;
         List<String> focus = type == OrderType.FOCUS_TARGETS ? refs(a,"focus_target_refs") : List.of();
@@ -480,11 +522,12 @@ public final class LegionManager implements LegionService {
             }
             require(deadline-first <= 1200);
             check(field.canTakeover(members.get(0)),PublicError.CAPABILITY_UNAVAILABLE);
+            check(new QueenHeat().fitsCap(c.request().capE(),c.governance()),PublicError.BUDGET_LIMIT);
         }
         if (!only && mode == ExpeditionMode.EXPAND)
             check(members.stream().anyMatch(field::canExpand),PublicError.CAPABILITY_UNAVAILABLE);
         var o = new Order(key,team,type,mode,center,radius,focus,members,group == null ? Formation.LINE : group.formation,
-                indiscriminate,only,takeover,first,deadline);
+                indiscriminate,only,takeover,first,deadline,takeover ? c.request().capE() : 0);
         long e = only || takeover ? 0 : members.size() == 1 ? c.governance().costOrderUnitE() : c.governance().costOrderLegionE();
         var next = new LinkedHashSet<>(standby);
         next.addAll(members);
@@ -513,6 +556,11 @@ public final class LegionManager implements LegionService {
         while (successor.containsKey(ref)) ref = successor.get(ref);
         return ref;
     }
+    /** Use for a proven disconnect between END phases. A continuing flight is not a disconnect. */
+    public void disconnected(String unit) {
+        revokeTrial.accept(id(unit));
+        clear(unit);
+    }
     /** No outstanding order follows the successor. Other members retain their original orders. */
     public void retireOrders(String unit) {
         clear(id(unit));
@@ -521,18 +569,18 @@ public final class LegionManager implements LegionService {
 
     public void lost(String ref) { lost(ref,true); }
     public void lost(String ref,boolean witnessed) {
-        // Without a current witness the roster remains indistinguishable from a temporary unload.
-        if (!witnessed) return;
+        // This entry is for server-confirmed death only. Unload/disconnect never calls it.
         Run active = orders.get(owner.get(ref));
-        if (active != null && active.applied.contains(ref)) active.confirmedDeaths.add(ref);
+        if (witnessed && active != null && active.applied.contains(ref)) active.confirmedDeaths.add(ref);
         retireMember(ref);
     }
     public boolean holdsIdentity(String ref) {
         return direct.contains(ref) || elite.contains(ref) || standby.contains(ref) || retired.contains(ref)
                 || owner.containsKey(ref) || ready.containsKey(ref) || successor.containsKey(ref);
     }
-    /** Native salvage is a proven non-combat terminal action. */
+    /** Internal terminal accounting for confirmed death and native salvage, independent of reporting. */
     public void retireMember(String ref) {
+        revokeTrial.accept(ref);
         retireOrders(ref);
         if (!(standby.contains(ref) || direct.contains(ref) || elite.contains(ref))) return;
         var army = new LinkedHashSet<>(standby);
@@ -560,6 +608,10 @@ public final class LegionManager implements LegionService {
         var order=orders.get(owner.get(ref));
         return order==null ? 0 : order.rev;
     }
+    public long orderDeadline(String ref) {
+        var run=orders.get(owner.get(ref));
+        return run==null ? Long.MAX_VALUE : run.stopped ? 0 : run.order.end;
+    }
     public Map<String,Point> rallies() { return Map.copyOf(rallies); }
     public OptionalDouble confirmedLossRatio(String unit) {
         Run r = orders.get(owner.get(unit));
@@ -577,6 +629,13 @@ public final class LegionManager implements LegionService {
     public boolean takeover(String unit) {
         var run = orders.get(owner.get(unit));
         return run != null && !run.stopped && run.order.takeover;
+    }
+    /** Never grant a new target, follow a moving leader, or continue a takeover above coverage. */
+    public boolean mayContinueFlight(String unit,String order,int revision) {
+        var run=orders.get(order);
+        return run!=null && !run.stopped && run.rev==revision && run.order.movement()
+                && order.equals(owner.get(unit)) && !run.removed.contains(unit)
+                && run.flightDestinations.containsKey(unit);
     }
     public boolean observing(String unit) {
         Run run = orders.get(owner.get(unit));
@@ -628,14 +687,31 @@ public final class LegionManager implements LegionService {
         List<Runnable> work = new ArrayList<>();
         for (Run r : orders.values()) {
             var o = r.order;
-            if (r.stopped || now < o.start) continue;
+            if (r.stopped) continue;
+            if (now < o.start) {
+                for (String member:o.members) if (!field.canDeliver(member)) r.removed.add(member);
+                continue;
+            }
             if (now >= o.end) { stop(r,"expired",now); continue; }
+            if (o.takeover && !r.control.fitsCap(r.remainingCapE(),g)) {
+                stop(r,"stopped",now);
+                continue;
+            }
             var live = new LinkedHashMap<String,Soldier>();
             r.unknown.clear();
             r.blocked.clear();
             for (String member : o.members) {
                 String ref = resolve(member);
                 if (r.removed.contains(ref) || r.removed.contains(member)) continue;
+                Soldier s = field.unit(ref).orElse(null);
+                boolean continuing=s!=null && !s.connected && mayContinueFlight(ref,o.id,r.issuedRev)
+                        && field.continuesLeg(ref,o.id,r.issuedRev);
+                if (s==null || !s.connected && !continuing || o.type==OrderType.EXPEDITION && trialOnly.test(ref)) {
+                    r.unknown.add(ref);
+                    r.removed.add(member);
+                    if (owner.remove(ref,o.id)) field.clear(ref,o.id,r.issuedRev);
+                    continue;
+                }
                 if (!o.deliveryOnly) {
                     String previous = owner.put(ref,o.id);
                     if (previous != null && !previous.equals(o.id)) {
@@ -643,27 +719,42 @@ public final class LegionManager implements LegionService {
                         field.clear(ref,previous,orders.get(previous).rev);
                     }
                 }
-                Soldier s = field.unit(ref).orElse(null);
-                if (s == null || !s.connected && (o.deliveryOnly || !field.continuesLeg(ref,o.id,r.issuedRev))
-                        || now < ready.getOrDefault(ref,0L)) {
+                if (now < ready.getOrDefault(ref,0L)) {
                     r.unknown.add(ref);
-                    if (!o.deliveryOnly && s != null) field.clear(ref,o.id,r.rev);
+                    if (!o.deliveryOnly) field.clear(ref,o.id,r.rev);
                     continue;
                 }
                 live.put(ref,s);
                 r.delivered.add(ref);
             }
             if (o.deliveryOnly || live.isEmpty()) continue;
-            var leader = live.values().iterator().next();
+            var leader = live.values().stream().filter(s -> !trialOnly.test(s.root)).findFirst()
+                    .orElse(o.members.size()==1 && o.type!=OrderType.EXPEDITION ? live.values().iterator().next() : null);
+            if (leader==null) {
+                for (var ref:live.keySet()) {
+                    r.unknown.add(ref);
+                    if (owner.remove(ref,o.id)) field.clear(ref,o.id,r.issuedRev);
+                }
+                continue;
+            }
             var formation = r.bridge.update(o.shape,live.values(),o.center,r.unknown.isEmpty());
             var sightings = live.values().stream().flatMap(u -> u.witnesses.stream()).toList();
             var aim = r.focus.update(o.focus,sightings,o.center,o.radius,o.indiscriminate);
             int index = 0;
-            for (var s : live.values()) {
+            var formationOrder=new ArrayList<>(live.values());
+            formationOrder.remove(leader);
+            formationOrder.add(0,leader);
+            for (var s : formationOrder) {
                 int slot = index++;
                 work.add(() -> {
                     if (r.stopped || !o.id.equals(owner.get(s.root))) return;
-                    Command cmd = directive(o,s,leader,formation,slot,aim.orElse(null),now,r.issuedRev);
+                    Point prior=r.flightDestinations.get(s.root);
+                    Command cmd = s.connected ? directive(o,s,leader,formation,slot,aim.orElse(null),now,r.issuedRev)
+                            : new Command(o.type,o.mode,prior,null,false,false,s.pos.distance(prior)<1.5,o.id,r.issuedRev);
+                    if (o.takeover && (!field.canDeliver(s.root) || !r.control.fitsCap(r.remainingCapE(),g))) {
+                        stop(r,"stopped",now);
+                        return;
+                    }
                     boolean permit = !cmd.hold && pathPermit(now);
                     if (!cmd.hold && !permit || o.takeover && !field.takeoverFits(s.root,o.id,now,r.control.preview(g))) {
                         if (o.takeover) field.clear(s.root,o.id,r.rev);
@@ -679,7 +770,7 @@ public final class LegionManager implements LegionService {
                     else if (result == Execution.APPLIED) {
                         if (o.takeover) {
                             var charge = r.control.takeover(now,true,g,
-                                    cost -> field.postTakeover(s.root,o.id,now,cost));
+                                    cost -> cost.energy()<=r.remainingCapE() && field.postTakeover(s.root,o.id,now,cost));
                             if (charge == null) {
                                 field.clear(s.root,o.id,r.rev);
                                 r.unknown.add(s.root);
@@ -692,6 +783,14 @@ public final class LegionManager implements LegionService {
                         if (r.applied.add(s.root)) r.evidence(s.root,cmd.hold ? "holding" : "departed",now,null);
                         r.appliedAt.put(s.root,now);
                         r.targets.put(s.root,cmd.visibleTarget);
+                        if (o.movement() && cmd.visibleTarget==null && !cmd.hold && !cmd.regroup)
+                            r.flightDestinations.put(s.root,cmd.point);
+                        else r.flightDestinations.remove(s.root);
+                        // The exact owned flight leg was verified above. Holding clears that path.
+                        // Seal arrival now, before the next tick, without granting any sensory channel.
+                        if (!s.connected && o.movement() && cmd.hold && cmd.visibleTarget==null
+                                && !cmd.regroup && s.pos.distance(o.center)<1.5 && !r.arrived.contains(s.root))
+                            recordObservation(r,s.root,"arrived",null,now);
                         if (expansion && r.expanded.add(s.root)) r.evidence(s.root,"expanded",now,null);
                         r.blocked.remove(s.root);
                     } else if (permit || cmd.hold) r.unknown.add(s.root);
@@ -765,12 +864,16 @@ public final class LegionManager implements LegionService {
             default -> false;
         };
         if (!accepted) return false;
+        recordObservation(r,unit,kind,target,tick);
+        return true;
+    }
+
+    private void recordObservation(Run r,String unit,String kind,String target,long tick) {
         r.observed.add(unit);
         if (kind.equals("arrived")) r.arrived.add(unit);
         r.lastObserved = tick;
         r.evidence(unit,kind,tick,target);
         r.state("observed",tick);
-        return true;
     }
 
     private JsonObject summary(Run r, boolean log) {
@@ -789,6 +892,8 @@ public final class LegionManager implements LegionService {
         if (r.order.takeover) {
             out.addProperty("takeover_ticks",r.order.end-r.order.start);
             out.addProperty("controlled_ticks",r.controlledTicks);
+            out.addProperty("cap_e",encodeFixed(r.order.capE));
+            out.addProperty("remaining_cap_e",encodeFixed(r.remainingCapE()));
             out.addProperty("takeover_e",encodeFixed(r.controlEnergy));
             out.addProperty("takeover_heat",r.controlHeat);
         }
@@ -963,6 +1068,7 @@ public final class LegionManager implements LegionService {
         transfer(seats,source,next);
         if (!field.roster(Set.copyOf(army),Set.copyOf(seats),Set.of())) return;
         if (owner.containsKey(source)) retireOrders(source);
+        revokeTrial.accept(source);
         successor.put(source,next);
         transfer(standby,source,next);
         transfer(direct,source,next);

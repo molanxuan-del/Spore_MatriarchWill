@@ -125,6 +125,8 @@ public final class LegionTest {
                 .getAsJsonArray("orders").get(0).getAsJsonObject();
         assert flag(result,"delivered") && !result.has("applied");
         takeoverAndRoster();
+        caps();
+        continuity();
         pipeline();
         System.out.println("LegionTest PASS");
     }
@@ -187,6 +189,102 @@ public final class LegionTest {
                 .toString().contains("expanded_refs");
     }
 
+    private static final String CONTROL="{'order_type':'guard','takeover_ticks':37,'scope':{'unit_refs':['u']}}";
+    static void caps() throws Exception {
+        for (long cap:new long[]{0,5999,6000,221999,222000}) {
+            var w=new LaneDWorld();
+            var receipt=w.call("order_force",CONTROL,"c",100,null,null,0,cap);
+            assert receipt.accepted()==(cap>=6000);
+            for (int tick=1;tick<=39;tick++) w.legion.tickEnd(tick,12);
+            long count=cap/6000;
+            assert w.takeoverEnergy==count*6000 && Math.abs(w.takeoverHeat-.3*count)<.00001;
+            assert w.issues==count && w.commands.isEmpty();
+            if (receipt.accepted()) {
+                var report=w.legion.reports().get(0).getAsJsonObject();
+                assert amount(report,"remaining_cap_e")==cap%6000 && amount(report,"cap_e")==cap;
+                var restored=new LaneDWorld();
+                restored.legion.restoreReports(w.legion.reports());
+                restored.legion.tickEnd(40,12);
+                assert restored.issues==0 && restored.takeoverEnergy==0;
+            }
+        }
+        var w=new LaneDWorld();
+        w.call("order_force",CONTROL,"first",100,null,null,0,18000);
+        w.call("order_force",CONTROL.replace("'u'","'v'"),"other",100,null,null,0,222000);
+        w.legion.tickEnd(1,12);
+        w.legion.tickEnd(1,12);
+        assert w.takeoverEnergy==12000 && w.commands.size()==2;
+        w.legion.cancel("other",1);
+        var rates=w.config.toJson();
+        rates.addProperty("takeover_e_per_sec",2);
+        w.config=dev.matriarchwill.config.GovernanceSnapshot.fromJson(rates);
+        w.legion.tickEnd(2,12);
+        w.legion.tickEnd(3,12);
+        assert w.takeoverEnergy==24000 && w.issues==3 && w.commands.isEmpty();
+        w=new LaneDWorld();
+        w.call("order_force",CONTROL,"old",100,null,null,0,6000);
+        w.call("order_force",CONTROL,"latest",100,null,null,0,6000);
+        w.legion.tickEnd(1,12);
+        assert w.takeoverEnergy==6000 && w.issues==1 && "latest".equals(w.legion.orderOf("u"));
+        System.out.println("PASS caps 0/5999/6000/221999/222000, reload, cancel, parallel and superseding orders");
+    }
+
+    static void continuity() throws Exception {
+        String flight="{'order_type':'march','scope':{'unit_refs':['u']},'destination':{'pos':{'x':0,'y':160,'z':0}}}";
+        var w=new LaneDWorld();
+        w.ok("order_force",CONTROL);
+        w.legion.tickEnd(1,12);
+        assert !w.legion.mayContinueFlight("u",w.legion.orderOf("u"),1);
+        w.continuing=true;
+        var high=new Soldier("u",NORMAL,false,new Point(0,159,0),false,false,true,List.of());
+        w.units.put("u",high);
+        w.legion.tickEnd(2,12);
+        w.add("u",0);
+        w.legion.tickEnd(3,12);
+        assert w.takeoverEnergy==6000 && w.commands.isEmpty() && w.legion.orderOf("u")==null;
+        assert w.call("order_force",flight,"flight",6200).accepted();
+        w.legion.tickEnd(4,12);
+        assert w.legion.mayContinueFlight("u","flight",1) && !w.legion.mayContinueFlight("u","flight",2);
+        w.units.put("u",new Soldier("u",NORMAL,false,new Point(0,90,0),false,false,true,List.of()));
+        w.legion.tickEnd(5,12);
+        assert !w.legion.observed("flight",1,"u","arrived",null,5);
+        w.units.put("u",high);
+        w.legion.tickEnd(6,12);
+        var flightRow=w.legion.orderPanel().get(1).getAsJsonObject();
+        assert integer(flightRow,"arrived_count")==1 && !w.legion.observed("flight",1,"u","entered_area",null,6);
+        w.continuing=false;
+        w.legion.tickEnd(7,12);
+        w.add("u",0);
+        w.legion.tickEnd(8,12);
+        assert w.legion.orderOf("u")==null && w.commands.isEmpty();
+        w.call("order_force",flight,"newflight",6200);
+        w.legion.tickEnd(9,12);
+        assert w.commands.containsKey("u");
+        w.units.remove("u");
+        w.legion.tickEnd(10,12);
+        w.add("u",0);
+        w.legion.tickEnd(11,12);
+        assert w.commands.isEmpty();
+        var rejected=w.ok("manage_force","{'action':'select_snapshot','unit_refs':['u','absent']}")
+                .getAsJsonArray("rejected").get(0).getAsJsonObject();
+        assert string(rejected,"unit_ref").equals("absent") && !rejected.has("ref");
+        w.ok("manage_direct","{'action':'assign_direct','unit_ref':'u'}");
+        w.ok("manage_direct","{'action':'mark_elite','unit_ref':'u'}");
+        w.ok("manage_force","{'action':'create_team','team_ref':'line','unit_refs':['u','v']}");
+        w.call("order_force",flight,"silent",6200);
+        w.legion.tickEnd(12,12);
+        int calls=w.rosterCalls;
+        var before=w.legion.reports();
+        w.legion.lost("u",false);
+        w.legion.lost("u",false);
+        assert w.rosterCalls==calls+1 && !w.legion.holdsIdentity("u") && w.legion.teamOf("u").isEmpty();
+        assert w.legion.reports().equals(before) && !w.legion.isDirect("u") && !w.legion.isElite("u");
+        var fresh=new LaneDWorld();
+        fresh.legion.restore(w.legion.snapshot());
+        assert !fresh.legion.holdsIdentity("u");
+        System.out.println("PASS flight arrival, reconnect, takeover cut-off, silent death, unit_ref");
+    }
+
     static void pipeline() throws Exception {
         var w=new LaneDWorld();
         var auth=new dev.matriarchwill.forge.SessionAuthManager();
@@ -213,7 +311,9 @@ public final class LegionTest {
         assert pipe.submit(ok,2).replay() && ledger.biomass()==before-900 && ledger.availableB()==ledger.biomass() && w.funded==900;
         if (w.tools.spec("order_force").orElseThrow().parameters().getAsJsonObject("properties").has("takeover_ticks")) {
             args.addProperty("takeover_ticks",37);
-            var req=new dev.matriarchwill.core.Envelope.ToolRequest(session,"live","order_force","live",0,null,null,100,0,0,args);
+            var zero=new dev.matriarchwill.core.Envelope.ToolRequest(session,"zero","order_force","zero",0,null,null,100,0,0,args);
+            assert pipe.submit(zero,2).error()==PublicError.BUDGET_LIMIT && w.takeoverEnergy==0 && w.takeoverHeat==0;
+            var req=new dev.matriarchwill.core.Envelope.ToolRequest(session,"live","order_force","live",0,null,null,100,0,222000,args);
             var accepted=pipe.submit(req,2);
             assert accepted.accepted() && accepted.chargedE()==0 && accepted.heatDelta()==0 : accepted;
             for(int i=2;i<=39;i++) w.legion.tickEnd(i,12);

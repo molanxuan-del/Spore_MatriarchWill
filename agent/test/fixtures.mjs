@@ -8,7 +8,7 @@ import { loadManifest } from '../tools.mjs'
 import { publish, readJson } from '../files.mjs'
 
 export const root = fileURLToPath(new URL('../../', import.meta.url))
-export const work = join(root, 'build-work', process.env.MW_TEST_WORK === 'wave4-fix4' ? 'wave4-fix4' : 'lane-f')
+export const work = process.env.MW_TEST_WORK === 'wave4-fix4' ? join(root,'agent','.tmp','wave4-fix4') : join(root,'build-work','lane-f')
 export async function temp() {
   await mkdir(work, { recursive: true })
   return mkdtemp(join(work, 'world-'))

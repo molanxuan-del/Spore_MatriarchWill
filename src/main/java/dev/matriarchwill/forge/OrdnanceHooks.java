@@ -1,6 +1,11 @@
 package dev.matriarchwill.forge;
 
 import dev.matriarchwill.fire.FireSupport;
+import dev.matriarchwill.fire.NativeImpact;
+import dev.matriarchwill.core.ContactOutcome;
+import java.util.function.Predicate;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Explosion;
@@ -15,6 +20,48 @@ public final class OrdnanceHooks {
     static final String MARK="matriarchwill:ordnance";
     static void install(ForgeTactics host) { ACTIVE.set(host); }
     static void uninstall(ForgeTactics host) { if (ACTIVE.get()==host) ACTIVE.remove(); }
+
+    public static boolean beforeRelease(Entity actor) {
+        var host=ACTIVE.get();
+        return host==null || host.beforeRelease(actor);
+    }
+
+    // Spore passes the shooter's identity to explodeCircle, but forwards the very same predicate.
+    // Carry the projectile on that argument, without a global "current shooter" or a coordinate guess.
+    private record Circle(Entity shot,Predicate<Entity> original) implements Predicate<Entity> {
+        @Override public boolean test(Entity target) { return original.test(target); }
+    }
+    public static Predicate<Entity> track(Entity shot,Predicate<Entity> original) {
+        return shot.level().isClientSide ? original : new Circle(shot,original);
+    }
+    public static boolean destroy(ServerLevel level,BlockPos pos,boolean drops,Predicate<Entity> filter) {
+        if (!(filter instanceof Circle circle)) return level.destroyBlock(pos,drops);
+        var shot=circle.shot();
+        var host=ACTIVE.get();
+        if (shot.level()!=level || !NativeImpact.allows(shot,pos,0)) {
+            if (host!=null) host.writeResult(shot,pos,ContactOutcome.PROTECTED);
+            return false;
+        }
+        boolean existed=!level.getBlockState(pos).isAir();
+        boolean result=level.destroyBlock(pos,drops);
+        if (host!=null && existed && result && level.getBlockState(pos).isAir())
+            host.writeResult(shot,pos,ContactOutcome.BROKEN);
+        return result;
+    }
+    public static void exploded(BlockState state,Level level,BlockPos at,Explosion event) {
+        var host=ACTIVE.get();
+        if (host==null || !(level instanceof ServerLevel server)) {
+            state.onBlockExploded(level,at,event);
+            return;
+        }
+        if (!host.permitsWrite(event,server,at)) {
+            host.writeResult(event,at,ContactOutcome.PROTECTED);
+            return;
+        }
+        boolean matched=!state.isAir() && level.getBlockState(at)==state;
+        state.onBlockExploded(level,at,event);
+        if (matched && level.getBlockState(at).isAir()) host.writeResult(event,at,ContactOutcome.BROKEN);
+    }
 
     /** Bind one exact entity before the event fires, commit evidence only after successful admission. */
     public static boolean add(FireSupport.Shot shot,Level level,Entity entity) {

@@ -24,6 +24,8 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
         boolean lockTemplate(String order,String template,int version,int count);
         boolean templateLocked(String order,String species,String template,int version);
         boolean bind(String order,String product,String species);
+        /** Null means a previous binding attempt cannot yet be proved or disproved. */
+        default Boolean bindingApplied(String order,String product,String template,int version) { return null; }
         void releaseTemplate(String order,int count);
         String displayedSpecies(String species);
         /** Revalidate incarnation, current authority and life before a drop-free main-thread removal. */
@@ -85,13 +87,22 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
         archivedReview.addAll(state.archivedReview);
         review.addAll(state.review);
         state.orders.forEach((key,s) -> {
-            var o = new Order(s.plan,s.ticket);
+            Plan plan=s.plan.upgrade();
+            var o = new Order(plan,s.ticket);
             o.started.addAll(s.started);
             o.recorded.addAll(s.recorded);
             o.pending.addAll(s.pending);
             o.remaining=s.remaining;
             o.added=s.added;
             if (!o.started.equals(o.recorded) || !ledger.holds(o.ticket)) review.add(key);
+            String reason=plan.mode().equals("area") && (!(plan.radius()>0) || plan.center()==null) ? "missing_radius"
+                    : !plan.price().details().has("zone_tier") ? "unproven_route"
+                    : plan.template()!=null && (o.remaining>0 || !state.deliveries.review().containsAll(o.pending))
+                    && !locked(key,plan) ? "missing_template_lock" : null;
+            if (reason!=null && o.started.equals(o.recorded) && ledger.holds(o.ticket)) {
+                migration.put(key,reason);
+                review.add(key);
+            }
             orders.put(id(key),o);
         });
         carriers.restore(state.deliveries);
@@ -116,6 +127,10 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
     private final HatchOrders carriers = new HatchOrders();
     private final Map<String,Order> orders = new HashMap<>();
     private final Set<String> review = new HashSet<>();
+    private final Map<String,String> migration=new HashMap<>();
+    private boolean paused;
+    public void pause() { paused=true; }
+    public void resume() { paused=false; }
     private MindNetworkManager.Support pulse;
     private SpawnParams dispatch;
     private BudgetReservation funding;
@@ -148,7 +163,12 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
     public boolean manages(BudgetReservation ticket) {
         return review.contains(ticket.requestId()) || orders.values().stream().anyMatch(o -> o.ticket.equals(ticket));
     }
-    public Set<String> pendingReview() { return Set.copyOf(review); }
+    /** Only ambiguous world insertions belong in Forge's awaiting-entity reconciliation ledger. */
+    public Set<String> pendingReview() {
+        var pending=new HashSet<>(review);
+        pending.removeAll(migration.keySet());
+        return Set.copyOf(pending);
+    }
     private final List<Set<String>> archivedReview=new ArrayList<>();
     public void resetForNewReign(dev.matriarchwill.config.GovernanceSnapshot cfg) {
         require(dispatch==null);
@@ -158,15 +178,19 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
         orders.clear();
         carriers.clear();
         review.clear();
+        migration.clear();
+        paused=false;
     }
     public void revoke() {
         for (var entry : List.copyOf(orders.entrySet())) {
             var key = entry.getKey();
             var order = entry.getValue();
+            if (migration.containsKey(key) && !order.pending.isEmpty()) continue;
             int removed = queue.revoke(key);
             order.remaining -= removed;
+            if (migration.remove(key)!=null) review.remove(key);
             if (order.remaining == 0 && order.pending.isEmpty()) {
-                if (order.plan.template()!=null && removed>0) port.releaseTemplate(key,removed);
+                if (order.plan.template()!=null && removed>0 && locked(key,order.plan)) port.releaseTemplate(key,removed);
                 finish(key,order);
             }
             else if (removed > 0) releaseLines(key,order,removed);
@@ -185,7 +209,7 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
     @Override public int activeCradles() { return ledger.sustainedCradles(); }
     public void cradle(String ref, boolean effective) { ledger.cradle(ref,effective); }
     @Override public int queueLength() { return queue.size(); }
-    public boolean needsReview(String order) { return review.contains(order); }
+    public boolean needsReview(String order) { return review.contains(order) || carriers.orderUnderReview(order); }
     public HatchOrders deliveries() { return carriers; }
 
     private Plan plan(ToolContext c, JsonObject a, Site site, BudgetReservation t) {
@@ -205,6 +229,7 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
     ToolQuote price(ToolContext c, JsonObject a, Site site) {
         try {
             String action = string(a,"action");
+            if (paused && !action.equals("queue_list")) return ToolQuote.denied(PublicError.NOT_AVAILABLE);
             if (action.startsWith("queue_") || action.equals("recycle_organ")) {
                 require(site==null);
                 if (a.has("placement")) {
@@ -236,6 +261,7 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
     ToolOutcome submit(ToolContext c, JsonObject a, BudgetReservation t, Site site) {
         require(ledger.authorized(c,t));
         String action = string(a,"action");
+        if (paused && !action.equals("queue_list")) return ToolOutcome.rejected(PublicError.NOT_AVAILABLE);
         if (action.startsWith("queue_")) return manage(a);
         if (action.equals("recycle_organ")) {
             c.world().requireMainThread();
@@ -261,6 +287,7 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
             if (p.template()!=null && !port.lockTemplate(order,p.template(),p.version(),p.count()))
                 return ToolOutcome.rejected(PublicError.NOT_AVAILABLE);
             if (p.template()!=null) out.addProperty("template_locked",p.count());
+            quoter.consume(p);
             orders.put(order,new Order(p,t));
             for (int i=1;i<=p.count();i++) queue.add(new HatchQueue.Line(order,i,100,p.durationTicks()));
             out.addProperty("queue_id",order);
@@ -321,7 +348,11 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
                 if (!queue.reorder(ref,integer(a,"new_priority"))) return ToolOutcome.rejected(PublicError.STALE_ORDER);
             } else {
                 require(action.equals("queue_cancel"));
-                int removed = queue.cancel(ref);
+                if (migration.containsKey(ref) && !order.pending.isEmpty())
+                    return ToolOutcome.rejected(PublicError.PENDING_REVIEW);
+                boolean legacy=migration.remove(ref)!=null;
+                if (legacy) review.remove(ref);
+                int removed = legacy ? queue.revoke(ref) : queue.cancel(ref);
                 if (removed == 0 && order.started.isEmpty() && order.pending.isEmpty())
                     return ToolOutcome.rejected(PublicError.STALE_ORDER);
                 out.addProperty("cancelled_lines",removed);
@@ -329,7 +360,7 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
                 out.addProperty("running_locked",queue.locked(ref));
                 order.remaining -= removed;
                 if (order.remaining == 0 && order.pending.isEmpty()) {
-                    if (order.plan.template()!=null && removed>0) port.releaseTemplate(ref,removed);
+                    if (order.plan.template()!=null && removed>0 && locked(ref,order.plan)) port.releaseTemplate(ref,removed);
                     finish(ref,order);
                 }
                 else if (removed > 0) releaseLines(ref,order,removed);
@@ -339,6 +370,10 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
         for (var l : queue.lines()) {
             var row = new JsonObject();
             row.addProperty("queue_id",l.id());
+            if (review.contains(l.id())) {
+                row.addProperty("status","pending_review");
+                row.addProperty("reason",migration.getOrDefault(l.id(),"unresolved"));
+            }
             row.addProperty("line",l.number());
             row.addProperty("priority",l.priority());
             row.addProperty("locked",queue.locked(l));
@@ -371,6 +406,17 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
         out.addProperty("pending_carriers",carriers.pendingCount());
         out.addProperty("offline_carriers",carriers.offlineCount());
         out.addProperty("review_carriers",carriers.reviewCount());
+        var pending=new JsonArray();
+        for (var proof:carriers.reviews()) {
+            var row=new JsonObject();
+            row.addProperty("order_id",proof.order());
+            row.addProperty("carrier_ref",proof.carrier());
+            row.addProperty("status","pending_review");
+            row.addProperty("reason",proof.reason());
+            pending.add(row);
+            if (pending.size()==100) break;
+        }
+        out.add("product_reviews",pending);
         out.addProperty("shortfall_count",carriers.failedCount()+carriers.pendingCount());
         out.add("queue",rows);
         out.addProperty("queue_length",queue.size());
@@ -378,6 +424,7 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
         return receipt(out,true,0,0,0,null);
     }
     @Override public void tickStart(long tick) {
+        if (paused) return;
         int permits=Math.min(4,config.current().maxCommandsPerTick());
         queue.advance(tick,ledger.maxHatchSlots(),permits,review::contains,line -> {
             Order order = orders.get(line.id());
@@ -437,7 +484,7 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
         if (o.remaining == 0 && o.pending.isEmpty()) finish(r.orderId(),o);
     }
     private void releaseLines(String order,Order o, int count) {
-        if (o.plan.template()!=null) port.releaseTemplate(order,count);
+        if (o.plan.template()!=null && locked(order,o.plan)) port.releaseTemplate(order,count);
         Plan p=o.plan;
         int left=o.remaining+o.added;
         long surcharge=p.surchargeB(left+count)-p.surchargeB(left);
@@ -448,28 +495,34 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
     }
     private void charge(String id, Order o, long b, long e) {
         ledger.debit(o.ticket,b,e);
-        if (e > 0 && !port.heat(heatShare(o,e))) review.add(id);
+        if (e>0) try {
+            if (!port.heat(heatShare(o,e))) review.add(id);
+        } catch (RuntimeException | LinkageError unknown) { review.add(id); }
     }
     private boolean locked(String order,Plan plan) {
-        return port.templateLocked(order,plan.species(),plan.template(),plan.version());
+        return plan.version()!=null && port.templateLocked(order,plan.species(),plan.template(),plan.version());
     }
     /** Recheck the paid version before native insertion. A withdrawn template cannot produce a plain soldier. */
     public boolean beforeProduct(String carrier,String species,boolean requiresLock) {
         var id=carriers.pending(carrier).orElse(null);
-        if (id==null) return !requiresLock;
+        if (id==null) return !requiresLock && !carriers.known(carrier);
+        if (migration.containsKey(id) || carriers.underReview(carrier)) return false;
         var order=orders.get(id);
         if (order==null) return !requiresLock;
-        if (carriers.underReview(carrier) || !order.pending.contains(carrier)) return false;
+        if (!order.pending.contains(carrier)) return false;
         var p=order.plan;
         String reason=!p.species().equals(species) ? "species_mismatch"
                 : p.template()==null ? null : !locked(id,p) ? "template_not_available"
-                : !port.heatFits(heatShare(order,p.extraE())) ? "heat_limit" : null;
+                : !paused && !port.heatFits(heatShare(order,p.extraE())) ? "heat_limit" : null;
         if (reason==null) return true;
         recordCarrierFailed(carrier,reason);
         return false;
     }
     public void recordCarrierReview(String carrierRef) {
-        carriers.review(carrierRef);
+        recordCarrierReview(carrierRef,null,null);
+    }
+    public void recordCarrierReview(String carrierRef,String uuid,String species) {
+        carriers.review(carrierRef,uuid,null,species,"identity_pending");
     }
     public void recordCarrierOffline(String carrierRef) { carriers.offline(carrierRef); }
     public void recordCarrierLost(String carrierRef,boolean killed) {
@@ -478,7 +531,9 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
     }
     public void recordCarrierFailed(String carrierRef,String reason) {
         require(reason!=null && !reason.isBlank());
+        if (carriers.underReview(carrierRef)) return;
         carriers.pending(carrierRef).ifPresent(order->{
+            if (migration.containsKey(order)) return;
             carriers.fail(carrierRef,reason);
             Order o=orders.get(order);
             if (o==null || !o.pending.remove(carrierRef)) return;
@@ -492,34 +547,63 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
         });
     }
     @Override public void recordProduct(String carrier,String product,String species,long now) {
-        var order=carriers.pending(carrier).orElse(null);
-        if (order==null) return;
-        Order o=orders.get(order);
-        if (o==null) { carriers.product(carrier,product,species); return; }
+        recordProduct(carrier,null,product,species,now);
+    }
+    public void recordProduct(String carrier,String uuid,String product,String species,long now) {
         if (carriers.underReview(carrier)) return;
-        if (!o.pending.contains(carrier)) return;
+        settleProduct(carrier,uuid,product,species,false);
+    }
+    /** Main-thread evidence must identify the same inserted entity and the same incarnation of the carrier. */
+    public boolean reconcileProduct(String order,String carrier,String uuid,String product,String species) {
+        var row=carriers.evidence(carrier).orElse(null);
+        if (paused || row==null || !row.order().equals(order) || !Objects.equals(row.uuid(),uuid)
+                || row.product()==null && uuid==null || row.product()!=null && !row.product().equals(product)
+                || row.species()!=null && !row.species().equals(species)
+                || !carriers.available(carrier,uuid,product)) return false;
+        return settleProduct(carrier,uuid,product,species,true);
+    }
+    private boolean settleProduct(String carrier,String uuid,String product,String species,boolean retry) {
+        var order=carriers.pending(carrier).orElse(null);
+        if (order==null || migration.containsKey(order)) return false;
+        Order o=orders.get(order);
+        if (!carriers.available(carrier,uuid,product) || species==null) {
+            carriers.review(carrier,uuid,alias(product)?product:null,species,"identity_pending");
+            return false;
+        }
+        if (o==null) return carriers.confirm(carrier,uuid,product,species).isPresent();
+        if (!o.pending.contains(carrier)) return false;
         Plan p=o.plan;
-        if (!p.species().equals(species)) { recordCarrierFailed(carrier,"species_mismatch"); return; }
-        if (!alias(product) || carriers.productUsed(product)) {
-            recordCarrierFailed(carrier,"invalid_product");
-            return;
+        if (!p.species().equals(species)) {
+            if (uuid==null && !retry) recordCarrierFailed(carrier,"species_mismatch");
+            else carriers.review(carrier,uuid,product,species,"species_mismatch");
+            return false;
         }
         if (p.template()!=null) {
-            boolean bound;
-            try { bound=port.heatFits(heatShare(o,p.extraE())) && port.bind(order,product,species); }
-            catch (RuntimeException | LinkageError ambiguous) {
-                carriers.review(carrier);
-                return;
+            try {
+                boolean attempted=retry && carriers.evidence(carrier).map(r->r.reason().equals("binding_pending")).orElse(false);
+                Boolean applied=attempted ? port.bindingApplied(order,product,p.template(),p.version()) : Boolean.FALSE;
+                if (paused) {
+                    carriers.review(carrier,uuid,product,species,"paused");
+                    return false;
+                }
+                if (applied==null || !port.heatFits(heatShare(o,p.extraE()))
+                        || !applied && (!locked(order,p) || !port.bind(order,product,species))) {
+                    carriers.review(carrier,uuid,product,species,"binding_pending");
+                    return false;
+                }
+            } catch (RuntimeException | LinkageError ambiguous) {
+                carriers.review(carrier,uuid,product,species,"binding_pending");
+                return false;
             }
-            if (!bound) { recordCarrierFailed(carrier,"template_not_applied"); return; }
             charge(order,o,p.extraB(),p.extraE());
             carriers.template(new HatchOrders.TemplateReceipt(order,p.template(),p.version(),product,true,
                     "delivered",p.baseB()+p.extraB(),p.extraE()));
         }
-        require(carriers.product(carrier,product,species).isPresent());
+        require(carriers.confirm(carrier,uuid,product,species).isPresent());
         o.pending.remove(carrier);
         ledger.recycling().produced(product,p.baseB());
         if (o.remaining==0 && o.pending.isEmpty()) finish(order,o);
+        return true;
     }
     private void finish(String id, Order o) {
         if (!review.contains(id)) {
@@ -553,7 +637,13 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
         var result = ability.equals("observe_pulse") ? pulse.apply(c,n,ability,params,t)
                 : submit(c,supportArgs(ability,params),t,local(n));
         JsonObject out = result.privateResult();
-        out.add("receipt",result.privateResult());
+        if (ability.equals("observe_pulse")) {
+            // Keep the event payload once. Replay authorization and clients read the top-level events.
+            var receipt=new JsonObject();
+            receipt.addProperty("event_count",out.has("events") ? out.getAsJsonArray("events").size() : 0);
+            if (out.has("gap")) receipt.add("gap",out.get("gap"));
+            out.add("receipt",receipt);
+        } else out.add("receipt",result.privateResult());
         out.addProperty("node_ref",n.ref());
         out.addProperty("ability",ability);
         out.addProperty("charged_b",encodeFixed(result.chargedB()));

@@ -48,6 +48,7 @@ public final class QueenCore {
     private int admitted;
     private long started = -1;
     private boolean open;
+    private final List<Runnable> endReads = new java.util.ArrayList<>();
 
     public QueenCore(ToolRegistry tools, BehaviorBlockRegistry blocks, AdapterRegistry adapters,
                      GovernanceProvider config, SessionAuthManager auth, WorldBridgePort world, EventBusSink events,
@@ -122,6 +123,7 @@ public final class QueenCore {
     /** Use before releasing old ports. Never infer a refund for an ambiguous native effect. */
     public void revoke(ReignScopes prior, long now) {
         world.requireMainThread();
+        endReads.clear();
         expire(prior, now, true);
         lifecycle.revoke(prior, now);
         admitted = 0;
@@ -180,6 +182,31 @@ public final class QueenCore {
         return submit(fileId, request);
     }
 
+    /** Each deferred read still occupies one command and one outbound slot on this tick. */
+    public void acceptBridge(String fileId,ToolRequest request,java.util.function.Consumer<ToolResult> reply) {
+        world.requireMainThread();
+        require(hasCapacity());
+        boolean domain=dev.matriarchwill.perception.PerceptionEngine.requiresDomainRecheck(request);
+        if (request==null || !fileId.equals(request.requestId()) || !auth.active()
+                || !domain && !"read_image".equals(request.op())) {
+            reply.accept(acceptDecoded(fileId,request));
+            return;
+        }
+        admitted--;
+        if (domain) {
+            ToolResult denial=pipeline.pinDomainRead(request,started);
+            if (denial!=null) {
+                reply.accept(denial);
+                return;
+            }
+        }
+        var scope=auth.scopes();
+        endReads.add(() -> {
+            if (scope.equals(auth.scopes())) reply.accept(submit(fileId,request));
+        });
+    }
+    public int pendingReads() { return endReads.size(); }
+
     private ToolResult submit(String fileId, ToolRequest request) {
         if (request == null || !request.requestId().equals(fileId))
             return ToolPipeline.rejection(auth.scopes(), fileId, started, PublicError.INVALID_REQUEST);
@@ -193,6 +220,9 @@ public final class QueenCore {
         require(open);
         open = false;
         if (auth.active()) lifecycle.reconcile(started);
+        // Reconcile refreshes live encounters and eyes. Perception.tickEnd then expires the pinned plans.
+        if (auth.active()) endReads.forEach(Runnable::run);
+        endReads.clear();
         overview.reign(auth.scopes().queenEpoch());
         if (auth.active()) {
             services.perception.tickEnd(started);

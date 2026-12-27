@@ -216,6 +216,7 @@ public final class MindNetworkManager implements MindNetworkService {
     @Override public Optional<String> researchNode() {
         return Optional.ofNullable(research).filter(this::online);
     }
+    public int researchRevision() { return revision; }
     @Override public void tickStart(long now) {
         if (linked) transfers.advance(now);
     }
@@ -233,8 +234,8 @@ public final class MindNetworkManager implements MindNetworkService {
         }
         JsonObject out = new JsonObject();
         out.addProperty("research_node_ref", research);
-        out.addProperty("trial_slot_free", research != null && trialFree.getAsBoolean());
         out.addProperty("rev", ++revision);
+        out.addProperty("trial_slot_free", research != null && trialFree.getAsBoolean());
         return out;
     }
     public Optional<Sample> activeSample(String node) {

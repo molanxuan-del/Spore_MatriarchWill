@@ -4,7 +4,10 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import dev.matriarchwill.api.WorldBridgePort;
 import dev.matriarchwill.registry.ModAdapter;
-import java.util.List;
+import dev.matriarchwill.core.Envelope.ToolRequest;
+import dev.matriarchwill.registry.ToolContext;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import static dev.matriarchwill.core.Protocol.*;
@@ -29,7 +32,7 @@ public final class MentalDomainScanner {
 
     public List<String> targets(WorldBridgePort world) {
         world.requireMainThread();
-        return online.get().stream().distinct().filter(ref -> available(world, ref)).sorted().toList();
+        return online.get().stream().distinct().filter(ref -> authorizedPlayer(world,ref) != null).sorted().toList();
     }
 
     public MentalDomainScanner(ModAdapter adapter, String queen, Inventory inventory) {
@@ -43,7 +46,8 @@ public final class MentalDomainScanner {
         Object owner = world.entity(queen).orElse(null);
         Object player = world.entity(id(target)).orElse(null);
         try {
-            if (owner == null || player == null || !participant.test(player) || !adapter.isAvailable()
+            if (owner == null || player == null || !participant.test(player)
+                    || world.knownRef(player).filter(target::equals).isEmpty() || !adapter.isAvailable()
                     || !adapter.isInMatriarchMentalDomain(owner, player)
                     || adapter.wearsMentalProtectionHelmet(player)) return null;
             return player;
@@ -51,12 +55,96 @@ public final class MentalDomainScanner {
     }
 
     public boolean available(WorldBridgePort world, String target) {
-        return authorizedPlayer(world, target) != null;
+        world.requireMainThread();
+        return online.get().contains(target) && authorizedPlayer(world, target) != null;
+    }
+
+    // Leave space for the result envelope, page metadata and separators, including maximal ticks and IDs.
+    static final int ROW_BYTES = MAX_JSON_BYTES - 1024;
+    private record Target(String ref, Object player) {}
+    private record Plan(List<Target> targets, int remaining) {}
+    record Page(JsonObject data, List<String> refs) {}
+    private final Map<ToolRequest,Plan> plans = new LinkedHashMap<>();
+    private long planTick = -1;
+
+    void endTick() { plans.clear(); }
+
+    /** Never retain a position or inventory across the quote/commit boundary. Short refs are encounter generations. */
+    Page page(ToolContext c, JsonObject args, int max, boolean quote) {
+        var world = c.world();
+        world.requireMainThread();
+        if (planTick != c.nowTick()) {
+            plans.clear();
+            planTick = c.nowTick();
+        }
+        require(args.equals(c.request().args()));
+        int limit = args.has("limit") ? integer(args,"limit") : max;
+        require(limit > 0 && limit <= 20);
+        limit = Math.min(limit, max);
+        boolean single = args.has("target_ref");
+        String after = args.has("cursor") ? id(args,"cursor") : "";
+        require(!single || after.isEmpty());
+        Plan plan = plans.remove(c.request());
+        if (!quote && plan == null) return null;
+        List<Target> candidates = new ArrayList<>();
+        Set<String> live = new TreeSet<>(online.get());
+        if (plan == null) {
+            String only = single ? id(args,"target_ref") : null;
+            for (String ref : live) {
+                if (single && !ref.equals(only) || ref.compareTo(after) <= 0) continue;
+                Object player = authorizedPlayer(world, ref);
+                if (player != null) candidates.add(new Target(ref, player));
+            }
+        } else candidates.addAll(plan.targets);
+        int remaining = plan == null ? 0 : plan.remaining;
+        int bytes = 0;
+        List<Target> selected = new ArrayList<>();
+        var rows = new JsonArray();
+        for (int i = 0; i < candidates.size(); i++) {
+            Target target = candidates.get(i);
+            if (selected.size() >= limit) {
+                remaining += candidates.size() - i;
+                break;
+            }
+            if (!live.contains(target.ref) || plan != null && authorizedPlayer(world,target.ref) != target.player) continue;
+            // At START retain identities only. Even a size probe would read inventory before END.
+            if (quote) {
+                selected.add(target);
+                continue;
+            }
+            JsonObject row = sample(target.player,target.ref,c.nowTick());
+            if (row == null) continue;
+            int size = row.toString().getBytes(StandardCharsets.UTF_8).length + 1;
+            if (size > ROW_BYTES - bytes) {
+                remaining += candidates.size() - i;
+                break;
+            }
+            bytes += size;
+            rows.add(row);
+            selected.add(target);
+        }
+        if (single && selected.isEmpty() && remaining == 0) return null;
+        if (quote) {
+            if (plans.size() >= 128) return null; // never evict another request's same-tick authority
+            plans.put(c.request(), new Plan(List.copyOf(selected), remaining));
+        }
+        JsonObject data = new JsonObject();
+        if (single && !rows.isEmpty()) data = rows.get(0).getAsJsonObject();
+        else data.add("targets", rows);
+        if (remaining > 0) {
+            data.addProperty("truncated", true);
+            data.addProperty("remaining", remaining);
+            if (!selected.isEmpty()) data.addProperty("next_cursor", selected.get(selected.size()-1).ref);
+        }
+        return new Page(data, selected.stream().map(Target::ref).toList());
     }
 
     public JsonObject scan(WorldBridgePort world, String target, long tick) {
         Object player = authorizedPlayer(world, target);
-        if (player == null) return null;
+        return player == null ? null : sample(player,target,tick);
+    }
+
+    private JsonObject sample(Object player, String target, long tick) {
         try {
             Sample sample = inventory.read(player);
             if (sample == null) return null;

@@ -20,10 +20,13 @@ public record VisionToolHandlers(VisionDesk desk, ToolSpec spec) implements Quee
         long expires = ctx.request().expiresTick();
         if (!desk.scopes.equals(ctx.scopes()) || ctx.nowTick() >= expires) return ToolQuote.denied(NOT_AVAILABLE);
         if (op().equals("list_images")) return ToolQuote.free(expires);
-        if (!desk.available(gov)) return ToolQuote.denied(RENDERER_UNAVAILABLE);
-        if (op().equals("capture_image")) return desk.canCapture(id(args, "unit_ref"))
-                ? ToolQuote.free(expires) : ToolQuote.denied(NOT_AVAILABLE);
+        if (op().equals("capture_image")) {
+            if (!desk.canCapture(id(args, "unit_ref"))) return ToolQuote.denied(NOT_AVAILABLE);
+            return desk.available(gov) ? ToolQuote.free(expires) : ToolQuote.denied(RENDERER_UNAVAILABLE);
+        }
         var f = desk.readable(id(args, "image_id"), ctx.nowTick());
+        if (f == null) return ToolQuote.denied(NOT_AVAILABLE);
+        if (!desk.available(gov)) return ToolQuote.denied(RENDERER_UNAVAILABLE);
         if (!desk.ready(f, ctx.request().requestId(), ctx.nowTick())) return ToolQuote.denied(NOT_AVAILABLE);
         int points = f.read ? 0 : gov.costReadImageFirstE();
         return new ToolQuote(0, GovernanceSnapshot.toFixed(points), (float) (points * gov.heatPerEnergy()),
@@ -43,10 +46,12 @@ public record VisionToolHandlers(VisionDesk desk, ToolSpec spec) implements Quee
                     .map(image -> desk.receipt(image, gov)).orElse(null);
             default -> {
                 var f = desk.readable(id(args, "image_id"), ctx.nowTick());
-                yield f == null ? null : desk.deliver(f, ctx.request().requestId(), ctx.nowTick());
+                JsonObject data = f == null ? null : desk.deliver(f, ctx);
+                if (data != null && !f.read) ctx.afterRead(() -> f.read = true);
+                yield data;
             }
         };
-        if (result == null) return ToolOutcome.rejected(desk.available(gov) ? NOT_AVAILABLE : RENDERER_UNAVAILABLE);
+        if (result == null) return ToolOutcome.rejected(NOT_AVAILABLE);
         return new ToolOutcome(true, capture ? null : Boolean.TRUE, null, capture ? null : Boolean.TRUE,
                 null, 0, q.costE(), q.heatDelta(), null, new JsonObject(), result);
     }

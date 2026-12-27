@@ -24,6 +24,9 @@ public final class QueenHeat {
         long rate = GovernanceSnapshot.toFixed(g.takeoverEPerSec());
         return new Charge(rate / 20 + (fraction+rate%20) / 20,(float)(g.takeoverHeatPerSec()/20));
     }
+    public boolean fitsCap(long remainingCapE,GovernanceSnapshot g) {
+        return remainingCapE>0 && preview(g).energy()<=remainingCapE;
+    }
     public Charge takeover(long tick,boolean active,GovernanceSnapshot g,Predicate<Charge> post) {
         require(tick >= 0);
         if (!active || tick <= lastTick) return new Charge(0, 0);

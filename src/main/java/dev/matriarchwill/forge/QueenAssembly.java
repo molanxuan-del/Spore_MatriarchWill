@@ -83,6 +83,7 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
         fire = new BombardmentManager(tools,world,guard,world,config);
         legion = new LegionManager(tools,world,config,fire);
         behavior = new BehaviorEngine(tools,blocks,world,guard,perception);
+        behavior.bindLegion(legion);
         perception.directSeats(legion::isDirect);
         perception.contactReceivers(minds::online);
         perception.blindSpeciesDiscovery(config.current().blindSpeciesDiscovery());
@@ -105,11 +106,19 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
         desk = new DeskProjection(this);
         state.restore(this);
         if (active()) {
+            production.resume();
             world.install();
             restoreCooling();
+        } else if (sameReign()) {
+            production.pause();
+            world.observeHatches();
         }
     }
 
+    boolean sameReign() {
+        return !closed && world.stack==this && !world.auth.requiresSetup() && world.auth.owner()!=null
+                && scope.queenEpoch().equals(world.auth.scopes().queenEpoch());
+    }
     boolean active() { return !closed && world.auth.active() && scope.equals(world.auth.scopes()) && world.stack == this; }
     private Optional<SporeCoolingController.Status> status() {
         return cooling.status(world.now,SporeCoolingController.Settings.from(config.current()));
@@ -194,7 +203,11 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
     @Override public void revoke(ReignScopes old, long tick) {
         if (!old.queenEpoch().equals(scope.queenEpoch())) return;
         legion.stopAll(tick);
-        production.revoke();
+        if (sameReign()) {
+            production.pause();
+            world.observeHatches();
+        }
+        else production.revoke();
         if (world.auth.owner()==null || !old.queenEpoch().equals(world.auth.scopes().queenEpoch())) minds.reignChanged();
         else minds.connected(false);
         if (world.auth.owner()==null || world.auth.requiresSetup()
@@ -304,7 +317,7 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
             facts.addProperty("hp",ally.hp());
             facts.addProperty("hp_max",ally.max());
         }
-        return new RuleEvalContext(ref,world.now,channels,ally == null ? Set.of() : ally.type().capabilities(),config.current(),facts);
+        return new RuleEvalContext(ref,world.now,channels,ally == null ? Set.of() : world.capabilities(ally.type().species()),config.current(),facts);
     }
     JsonObject comparison(JsonObject filter) {
         var rows = new JsonArray();
@@ -377,6 +390,13 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
     @Override public void committed(ToolRequest request, ToolResult result, long tick) {
         if (!active()) return;
         try {
+            if (result.accepted() && !result.replay() && result.error()==null && Boolean.TRUE.equals(result.applied())
+                    && (request.op().equals("deploy_and_produce") || request.op().equals("support_mind"))) {
+                var data=result.privateResult();
+                String order=request.orderId()==null ? request.requestId() : request.orderId();
+                if (data.has("entity_refs") && order.equals(id(data,"order_id")))
+                    world.settledOrgans(order,data.getAsJsonArray("entity_refs"));
+            }
             desk.record(request,result,tick);
             if (result.accepted() && !result.replay()) publish(request,result,tick);
         } catch (RuntimeException | LinkageError invalidEvidence) {

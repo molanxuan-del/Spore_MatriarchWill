@@ -34,7 +34,7 @@ function checkSchema(s, path, parentKeys, parentProps) {
   for (const k of Object.keys(s)) assert(keywords.has(k), path + '.' + k)
   if ('type' in s) assert(['object', 'array', 'string', 'integer', 'number', 'boolean'].includes(s.type), path)
   if ('enum' in s) assert(uniqueStrings(s.enum) && s.enum.length && s.type === 'string', path)
-  if ('const' in s) assert.equal(typeof s.const, 'string', path)
+  if ('const' in s) assert(['string','boolean'].includes(typeof s.const), path)
   if ('pattern' in s) {
     assert.equal(typeof s.pattern, 'string', path)
     new RegExp(s.pattern, 'u')
@@ -103,6 +103,25 @@ for (const file of ['README.md','CONTRIBUTING.md']) {
     assert(guide.includes(item),file+' missing '+item)
 }
 console.log('Governance OK: 132/132 ordered TOML keys and defaults, README and contributor links')
+const mixins = new Set()
+let injections = 0
+for (const [domain, count] of Object.entries({perception:2,hatch:6,fire:7,natural:4,evolution:1})) {
+  const config = JSON.parse(text('src/main/resources/matriarchwill.' + domain + '.mixins.json'))
+  assert.equal(config.plugin, 'dev.matriarchwill.forge.HookCheck')
+  assert.equal(config.mixins.length, count)
+  for (const name of config.mixins) {
+    const file = 'src/main/java/' + config.package.replaceAll('.', '/') + '/' + name + '.java'
+    assert(!mixins.has(file))
+    mixins.add(file)
+    injections += text(file).match(/@(Inject|Redirect|ModifyArg|ModifyVariable)\s*\(/g)?.length ?? 0
+  }
+}
+assert.equal(mixins.size,20)
+assert.equal(injections,90)
+for (const file of ['README.md','docs/B3.1-architecture.md']) {
+  assert(text(file).includes('20 个 Mixin 类、90 个注入声明'),file)
+}
+console.log('Mixin OK: 5 configs, 20 classes and 90 injection declarations')
 assert.equal(manifest.fixed_point_scale, 120000)
 assert.deepEqual(manifest.public_errors, errors)
 assert.equal(manifest.tools.length, 31)
@@ -200,6 +219,15 @@ if (compile) {
     if (invalid[t.op]) assert(!schema.Check({...example, ...invalid[t.op]}), t.op + ' accepted invalid args')
   }
   const byName = op => compile(manifest.tools.find(t => t.op === op).parameters)
+  const {branches} = await import('../../agent/test/contract-cases.mjs')
+  for (const [op,good,...bad] of branches) {
+    const validator = byName(op)
+    assert(validator.Check(good), op+' '+JSON.stringify(good))
+    for (const args of bad) assert(!validator.Check(args),op+' '+JSON.stringify(args))
+  }
+  for (const error of ['heat_limit','pending_review'])
+    assert(manifest.tools.find(t=>t.op==='get_units').public_errors.includes(error))
+  console.log('Conditional cases OK:',branches.length,'branches and',branches.reduce((n,b)=>n+b.length-2,0),'rejections')
   for (const [kind, axes] of [['XZ',{x:0,z:2}], ['XY',{x:-2,y:-64}], ['YZ',{y:-8,z:-7}]]) {
     const valid = aim => byName('bombard_point').Check({...examples.bombard_point, aim:{kind,...axes,...aim}})
     assert(valid({range_min:-64,range_max:-1}) && !valid({}) && !valid({range_max:1}) && !valid({range_min:0}))

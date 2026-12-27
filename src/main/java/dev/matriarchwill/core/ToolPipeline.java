@@ -95,6 +95,16 @@ public final class ToolPipeline {
     }
 
     public ToolResult submit(ToolRequest request, long now) {
+        return submit(request,now,false);
+    }
+
+    /** Pin only the authorized candidate identities. A null result still needs full END admission. */
+    ToolResult pinDomainRead(ToolRequest request,long now) {
+        require(dev.matriarchwill.perception.PerceptionEngine.requiresDomainRecheck(request));
+        return submit(request,now,true);
+    }
+
+    private ToolResult submit(ToolRequest request, long now,boolean pinOnly) {
         world.requireMainThread();
         var scopes = auth.scopes();
         var id = request.requestId();
@@ -116,9 +126,14 @@ public final class ToolPipeline {
             var old = ledger.lookup(scopes, id, hash, now);
             var ctx = new ToolContext(scopes, request, now, config.current(), world, events);
             if (old != null) {
-                if ((old.accepted() || old.privateResult().size() != 0)
-                        && (!gates.capable(ctx) || !gates.canReplay(ctx, old)))
-                    return rejection(scopes, id, now, NOT_AVAILABLE);
+                if (pinOnly) return null; // even a valid private replay must wait for END authorization
+                try {
+                    if ((old.accepted() || old.privateResult().size() != 0)
+                            && (!gates.capable(ctx) || !gates.canReplay(ctx, old)))
+                        return rejection(scopes, id, now, NOT_AVAILABLE);
+                } catch (ProtocolException denied) {
+                    return rejection(scopes, id, now, denied.error());
+                }
                 if (old.accepted() && spec.requiresRenderer()
                         && (ctx.governance().rendererMode() == RendererMode.DISABLED || !gates.renderer(ctx)))
                     return rejection(scopes, id, now, RENDERER_UNAVAILABLE);
@@ -130,19 +145,32 @@ public final class ToolPipeline {
             }
             ToolResult result;
             try {
-                result = admit(ctx, spec, cursor);
+                result = admit(ctx, spec, cursor,pinOnly);
+                if (pinOnly) return null;
             } catch (ProtocolException denied) {
                 result = rejection(scopes, id, now, denied.error());
             } catch (RuntimeException unavailable) {
                 result = rejection(scopes, id, now, CAPABILITY_UNAVAILABLE);
             }
-            ledger.record(scopes, hash, result);
+            ledger.record(scopes, hash, result, mutating(spec, request));
             return result;
         } catch (IllegalArgumentException invalid) {
             return rejection(scopes, id, now, INVALID_REQUEST);
         } catch (RuntimeException unavailable) {
             return rejection(scopes, id, now, NOT_AVAILABLE);
         } finally { committing = false; }
+    }
+
+    // Mixed tools also expose pure list actions. An attached order cursor can still advance a revision.
+    private static boolean mutating(ToolSpec spec, ToolRequest request) {
+        if (!spec.mutatesState()) return false;
+        if (request.orderId() != null) return true;
+        return switch (spec.op()) {
+            case "set_mind_rule" -> !"list".equals(string(request.args(),"action"));
+            case "deploy_and_produce" -> !"queue_list".equals(string(request.args(),"action"));
+            case "schedule_wakeup" -> !"read".equals(string(request.args(),"action"));
+            default -> true;
+        };
     }
 
     private static OrderCursor cursor(ToolRequest request) {
@@ -157,18 +185,20 @@ public final class ToolPipeline {
         return cursor;
     }
 
-    private ToolResult admit(ToolContext ctx, ToolSpec spec, OrderCursor cursor) {
+    private ToolResult admit(ToolContext ctx, ToolSpec spec, OrderCursor cursor,boolean pinOnly) {
         var request = ctx.request();
         long now = ctx.nowTick();
         if (now >= request.expiresTick() || (request.startTick() != null
                 && (now < request.startTick() || now >= request.endTick()))) throw new ProtocolException(NOT_AVAILABLE);
         if (!gates.capable(ctx)) throw new ProtocolException(CAPABILITY_UNAVAILABLE);
-        if (spec.requiresRenderer() && (ctx.governance().rendererMode() == RendererMode.DISABLED
-                || !gates.renderer(ctx))) throw new ProtocolException(RENDERER_UNAVAILABLE);
         var handler = tools.find(spec.op()).orElseThrow(() -> new ProtocolException(CAPABILITY_UNAVAILABLE));
         var quote = handler.quote(ctx, request.args());
         if (!quote.permitted()) throw new ProtocolException(quote.error());
+        // Resolve live eye/image authorization before revealing the renderer's heartbeat.
+        if (spec.requiresRenderer() && (ctx.governance().rendererMode() == RendererMode.DISABLED
+                || !gates.renderer(ctx))) throw new ProtocolException(RENDERER_UNAVAILABLE);
         if (now >= quote.expiresTick()) throw new ProtocolException(NOT_AVAILABLE);
+        if (pinOnly) return null; // re-quote the shrinking set, reserve and settle exactly once at END
         if (quote.costB() > request.capB() || quote.costE() > request.capE()) throw new ProtocolException(BUDGET_LIMIT);
 
         boolean paid = quote.costB() != 0 || quote.costE() != 0;
@@ -192,10 +222,14 @@ public final class ToolPipeline {
                         || (changes && cursor.expectedRev() == Integer.MAX_VALUE)) throw new ProtocolException(STALE_ORDER);
             }
             if (!auth.active() || !auth.scopes().equals(ctx.scopes())) throw new ProtocolException(NOT_AVAILABLE);
-            uncertain = true;
-            var outcome = handler.execute(ctx, request.args(), reservation);
+            var marks = new ToolContext.ReadBatch();
+            var preview = new ToolContext(ctx.scopes(), request, now, ctx.governance(), world, events, marks);
+            uncertain = mutating(spec, request);
+            var outcome = handler.execute(preview, request.args(), reservation);
+            if (!marks.isEmpty() && outcome.error() != PENDING_REVIEW) uncertain = false;
             if (!outcome.accepted()) {
                 if (outcome.error() == PENDING_REVIEW) {
+                    uncertain = true;
                     ledger.pending(ctx.scopes(), request, cursor, paid ? reservation : null);
                     return rejection(ctx.scopes(), request.requestId(), now, PENDING_REVIEW);
                 }
@@ -216,11 +250,19 @@ public final class ToolPipeline {
                     outcome.delivered(), outcome.applied(), outcome.observed(), false, revision,
                     outcome.chargedB(), outcome.chargedE(), outcome.heatDelta(), now,
                     Boolean.TRUE.equals(outcome.delivered()) ? now : null, outcome.error(),
-                    outcome.publicResult(), outcome.privateResult());
-            Protocol.parse(result.toJson().toString());
-            require(auth.active() && auth.scopes().equals(ctx.scopes()));
+                    publicReceipt(spec, outcome), outcome.privateResult());
+            // Validate the actual envelope, including revision, private data, ticks and UTF-8 expansion.
+            try { Protocol.parse(result.toJson().toString()); }
+            catch (IllegalArgumentException invalid) {
+                if (uncertain) throw invalid;
+                return rejection(ctx.scopes(), request.requestId(), now, NOT_AVAILABLE);
+            }
+            if (!auth.active() || !auth.scopes().equals(ctx.scopes())) throw new ProtocolException(NOT_AVAILABLE);
+            if (!marks.deliver()) return rejection(ctx.scopes(), request.requestId(), now, NOT_AVAILABLE);
+            uncertain = true;
             if (outcome.heatDelta() > 0) require(gates.applyHeat(ctx, outcome.heatDelta()));
             if (paid) economy.settle(reservation, outcome);
+            marks.mark();
             ledger.track(ctx.scopes(), request, outcome, paid ? reservation : null);
             if (changes) ledger.advance(ctx.scopes(), cursor.orderId(), revision);
             return result;
@@ -232,6 +274,25 @@ public final class ToolPipeline {
         } finally {
             if (paid && !uncertain) economy.release(reservation);
         }
+    }
+
+    /** Publish only confirmed counts. A rejected leg after a review is not another ambiguous debit. */
+    private static JsonObject publicReceipt(ToolSpec spec, ToolOutcome outcome) {
+        var out = outcome.publicResult();
+        if (!spec.op().equals("transfer_biomass")) return out;
+        var data = outcome.privateResult();
+        if (!data.has("results")) return out;
+        int sent = 0, review = 0;
+        for (var leg : data.getAsJsonArray("results")) {
+            switch (string(leg.getAsJsonObject(), "status")) {
+                case "in_transit" -> sent++;
+                case "pending_review" -> review++;
+                default -> { }
+            }
+        }
+        out.addProperty("in_transit_count", sent);
+        out.addProperty("transfer_review_count", review);
+        return out;
     }
 
     /** Draft-7 subset used by the frozen manifest, including conditional required fields and axis exclusions. */
@@ -253,6 +314,7 @@ public final class ToolPipeline {
         }
         if (value.isJsonObject()) {
             var obj = value.getAsJsonObject();
+            if (schema.has("maxProperties") && obj.size() > integer(schema, "maxProperties")) return false;
             if (schema.has("required")) for (var name : schema.getAsJsonArray("required"))
                 if (!obj.has(name.getAsString())) return false;
             var props = schema.getAsJsonObject("properties");

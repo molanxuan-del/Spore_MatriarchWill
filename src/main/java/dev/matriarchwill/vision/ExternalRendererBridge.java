@@ -24,7 +24,8 @@ public final class ExternalRendererBridge implements VisionDesk.Renderer {
         try {
             Path beat = dir.resolve("heartbeat");
             if (!Files.isDirectory(dir, NOFOLLOW_LINKS) || !Files.isRegularFile(beat, NOFOLLOW_LINKS)) return false;
-            long age = millis.getAsLong() - Files.getLastModifiedTime(beat, NOFOLLOW_LINKS).toMillis();
+            long modified = Files.getLastModifiedTime(beat, NOFOLLOW_LINKS).toMillis();
+            long age = Math.subtractExact(millis.getAsLong(), modified);
             return age >= 0 && age < timeout;
         } catch (IOException | RuntimeException missing) { return false; }
     }

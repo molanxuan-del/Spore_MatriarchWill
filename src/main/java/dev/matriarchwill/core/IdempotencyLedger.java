@@ -15,6 +15,8 @@ public final class IdempotencyLedger {
     static final int MAX_DETAILS = 128;
     static final long DETAIL_TICKS = 1200;
     private final LinkedHashSet<Key> details = new LinkedHashSet<>();
+    // Only zero-effect refusals and free read-only receipts can leave the ledger entirely.
+    private final LinkedHashSet<Key> temporary = new LinkedHashSet<>();
     private final Map<Key, Entry> tickets = new LinkedHashMap<>();
     private final Map<Key, Integer> revisions = new HashMap<>();
     private final Set<Key> frozen = new HashSet<>();
@@ -41,6 +43,10 @@ public final class IdempotencyLedger {
 
     /** Expire before income/admission. Never release a ticket whose native side is still uncertain. */
     void expire(ReignScopes scopes, long now, boolean revoke, java.util.function.Consumer<Lease> cancel) {
+        for (var key : List.copyOf(temporary)) {
+            if (key.world.equals(scopes.worldKey()) && key.queen.equals(scopes.queenEpoch())
+                    && (revoke || expired(scopes, tickets.get(key).result, now))) discard(key);
+        }
         for (var key : List.copyOf(details)) {
             var tick = tickets.get(key).result.receivedTick();
             if (tick == null || now - tick >= DETAIL_TICKS || revoke && key.world.equals(scopes.worldKey())
@@ -103,6 +109,10 @@ public final class IdempotencyLedger {
         var key = key(scopes, request);
         Entry entry = tickets.get(key);
         if (entry == null) return null;
+        if (temporary.contains(key) && expired(scopes, entry.result, now)) {
+            discard(key);
+            return null;
+        }
         require(entry.fingerprint.equals(hash));
         var received = entry.result.receivedTick();
         if (details.contains(key) && (received == null || now - received >= DETAIL_TICKS)) {
@@ -114,8 +124,32 @@ public final class IdempotencyLedger {
         return ToolPipeline.rejection(scopes, request, now, error);
     }
 
-    void record(ReignScopes scopes, String hash, ToolResult result) {
-        insert(key(scopes, result.requestId()), new Entry(hash, result, false));
+    private static boolean expired(ReignScopes scopes, ToolResult r, long now) {
+        return !scopes.sessionEpoch().equals(r.sessionEpoch()) || r.receivedTick() == null
+                || now - r.receivedTick() >= DETAIL_TICKS;
+    }
+
+    private void discard(Key key) {
+        temporary.remove(key);
+        details.remove(key);
+        tickets.remove(key);
+    }
+
+    private static boolean free(ToolResult r) {
+        return r.error() != PublicError.PENDING_REVIEW && r.chargedB() == 0 && r.chargedE() == 0
+                && r.heatDelta() == 0 && r.rev() == null;
+    }
+
+    private void rememberTemporary(Key key) {
+        temporary.add(key);
+        if (temporary.size() > MAX_DETAILS) discard(temporary.iterator().next());
+    }
+
+    void record(ReignScopes scopes, String hash, ToolResult result, boolean mutates) {
+        Key key = key(scopes, result.requestId());
+        insert(key, new Entry(hash, result, false));
+        if (free(result) && (!result.accepted() || !mutates) && !leases.containsKey(key))
+            rememberTemporary(key);
     }
 
     private void insert(Key key, Entry entry) {
@@ -158,6 +192,7 @@ public final class IdempotencyLedger {
         tickets.forEach((key, entry) -> {
             var row = row(key);
             row.addProperty("fingerprint", entry.fingerprint);
+            if (temporary.contains(key)) row.addProperty("temporary", true);
             if (entry.pruned) row.addProperty("pruned", true);
             row.add("result", entry.pruned ? entry.result.toPublicJson() : entry.result.toJson());
             receipts.add(row);
@@ -225,6 +260,14 @@ public final class IdempotencyLedger {
                     id(row,"id"), amount(row,"reserved_b"), amount(row,"reserved_e"), tick(row,"expires_tick")) : null;
             var lease = new Lease(row.has("order_id") ? id(row,"order_id") : null, id(row,"op"), tick(row,"deadline"), hold);
             require(ledger.leases.putIfAbsent(key(row), lease) == null);
+        }
+        // Old successes have no operation metadata. Keep them even at zero price.
+        for (var item : data.getAsJsonArray("receipts")) {
+            var row = item.getAsJsonObject();
+            var key = key(row);
+            var r = ledger.tickets.get(key).result;
+            if (free(r) && (!r.accepted() || row.has("temporary") && flag(row,"temporary"))
+                    && !ledger.leases.containsKey(key)) ledger.rememberTemporary(key);
         }
         return ledger;
     }

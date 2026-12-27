@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { createBackend, Meter } from '../providers.mjs'
-import { createRunner, runService } from '../pi-runner.mjs'
+import { BridgeClient } from '../bridge-client.mjs'
+import { createRunner, runService, toolEvent } from '../pi-runner.mjs'
 import { fixture, respond, replay, png, until } from './fixtures.mjs'
 import { publish, readJson } from '../files.mjs'
 
@@ -207,4 +208,85 @@ test('hour rejection leaves wake claim resumable before network I/O', async t =>
   assert.equal((await run({})).stopped,undefined)
   assert.equal((await cursor()).completed_wake_id,wake.wake_id)
   assert.equal(requests.length,1)
+})
+
+test('once observes terminal prompt outcomes before another poll or inside the second snapshot', async t => {
+  const snapshot = BridgeClient.prototype.snapshot
+  for (const timing of ['beforePoll','duringSnapshot']) {
+    for (const outcome of [{stopped:'hour_limit',calls:0},{calls:1},new Error('prompt failed')]) {
+      const {world,dir,wake} = await fixture()
+      const turn = Promise.withResolvers()
+      let polls=0, prompts=0
+      const complete = () => outcome instanceof Error ? turn.reject(outcome) : turn.resolve(outcome)
+      const hook = t.mock.method(BridgeClient.prototype,'snapshot',async function(name) {
+        if (name==='wake' && ++polls===2 && timing==='duringSnapshot') {
+          complete()
+          if (outcome.calls===1)
+            await until(async()=> (await readJson(join(dir,'agent-cursor.json'))).completed_wake_id===wake.wake_id)
+          else await new Promise(resolve=>setImmediate(resolve))
+        }
+        return snapshot.call(this,name)
+      })
+      try {
+        const runnerFactory = () => ({
+          prompt() { prompts++; if (timing==='beforePoll') complete(); return turn.promise },
+          abort() { turn.resolve({stopped:'session_changed'}) }
+        })
+        const run = runService({worldDir:world},{once:true,pollMs:1,runnerFactory})
+        if (outcome instanceof Error) await assert.rejects(run,/prompt failed/)
+        else assert.deepEqual(await run,outcome)
+        assert.equal(prompts,1)
+        if (timing==='duringSnapshot') assert.equal(polls,2)
+        else if (outcome.calls!==1) assert.equal(polls,1)
+      } finally { hook.mock.restore() }
+    }
+  }
+})
+
+test('once aborts on revocation and never calls the provider again', async () => {
+  const {world,session,bridge} = await fixture()
+  const started = Promise.withResolvers(), turn = Promise.withResolvers()
+  const runnerFactory = () => ({
+    prompt() { started.resolve(); return turn.promise },
+    abort() { turn.resolve({stopped:'session_changed'}) }
+  })
+  const run = runService({worldDir:world},{once:true,pollMs:1,runnerFactory})
+  await started.promise
+  await publish(join(bridge.root,'session.json'),{...session,reign_mode:'paused'})
+  assert.deepEqual(await run,{stopped:'session_changed'})
+  assert.deepEqual(await runService({worldDir:world},{once:true}),{waiting:true})
+})
+
+test('restart only resumes before dispatch, never after inbox, receipt or retention pruning', async () => {
+  for (const phase of ['before','inbox','success','pruned']) {
+    const {world,dir,wake} = await fixture()
+    const cursor = join(dir,'agent-cursor.json')
+    const requests = phase==='before' ? [] : ['r1']
+    await publish(cursor,{claimed_wake_id:wake.wake_id,completed_wake_id:null,wake,requests})
+    if (phase==='inbox') await publish(join(dir,'inbox','r1.json'),{op:'transfer_biomass'})
+    if (phase==='success') {
+      await publish(join(dir,'received','r1.json'),{op:'transfer_biomass'})
+      await publish(join(dir,'outbox','r1.json'),{accepted:true})
+    }
+    if (phase==='pruned') await publish(join(dir,'wake.json'),{...wake,tick:String(BigInt(wake.tick)+1201n)})
+    let prompts=0
+    const runnerFactory = () => ({prompt:async()=>{ prompts++; return {calls:0} },abort(){}})
+    const out = await runService({worldDir:world},{once:true,pollMs:1,runnerFactory})
+    assert.deepEqual(out,phase==='before'?{calls:0}:{stopped:'pending_review'})
+    assert.equal(prompts,phase==='before'?1:0)
+    assert.equal((await readJson(cursor)).completed_wake_id,phase==='before'?wake.wake_id:null)
+  }
+})
+
+test('transfer timeline exports counts only and review always wins', () => {
+  for (const sent of [0,1,2]) {
+    const review = sent<2 ? 1 : 0
+    const row = toolEvent('transfer_biomass',{accepted:true,delivered:true,error:review?'pending_review':null,
+      private_result:{secret:'hidden'},public_result:{in_transit_count:sent,transfer_review_count:review}})
+    assert.equal(row.ok,!review)
+    assert.equal(row.stage,review?'pending_review':'in_transit')
+    assert.equal(row.in_transit_count,sent)
+    assert.equal(row.transfer_review_count,review)
+    assert(!JSON.stringify(row).includes('hidden'))
+  }
 })

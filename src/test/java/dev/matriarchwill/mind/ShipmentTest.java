@@ -201,7 +201,50 @@ public final class ShipmentTest {
         split.minds.tickStart(151);
         assert split.minds.node("m2").balance==9*S;
     }
+    private static void principalCaps() throws Exception {
+        for (String request:java.util.List.of(args("m1","m2",S),args("m1","vault",S),args("vault","m2",S),
+                "{'transfers':[{'from':'vault','to':'m2','amount_b':'120000'},{'from':'m1','to':'vault','amount_b':'120000'}]}")) {
+            var input=parse(request.replace((char)39,(char)34));
+            int legs=input.getAsJsonArray("transfers").size();
+            long total=legs*S;
+            for (long cap:new long[]{0,total-1,total,total+1}) {
+                var f=network();
+                var original=f.context("transfer_biomass","caps",input);
+                var req=new dev.matriarchwill.core.Envelope.ToolRequest("session","caps","transfer_biomass",
+                        null,null,null,null,1000,cap,S,input);
+                var ctx=new dev.matriarchwill.registry.ToolContext(original.scopes(),req,1,f.config,f,event->true);
+                var handler=f.registry.find("transfer_biomass").orElseThrow();
+                var quote=handler.quote(ctx,input);
+                if (cap<total) {
+                    assert quote.error()==PublicError.BUDGET_LIMIT;
+                    assert f.ledger.biomass()==120*S && f.ledger.energy()==18*S && f.writes==0;
+                    assert f.minds.transfers().save().pending().isEmpty();
+                } else {
+                    var ticket=f.ledger.reserve(ctx,quote);
+                    var result=handler.execute(ctx,input,ticket);
+                    f.ledger.settle(ticket,result);
+                    assert result.accepted() && result.chargedE()==S;
+                    assert amount(result.privateResult(),"principal_sent_b")==total;
+                    assert f.minds.transfers().save().pending().size()==legs;
+                }
+            }
+        }
+    }
     private static void ambiguity() throws Exception {
+        for (String target:new String[]{"vault","m4"}) {
+            var pair=network();
+            pair.uncertainAt=2;
+            var body="{'transfers':[{'from':'m1','to':'m2','amount_b':'120000'},"
+                    +"{'from':'m3','to':'"+target+"','amount_b':'120000'}]}";
+            var result=pair.call("transfer_biomass","split",body);
+            assert result.error()==PublicError.PENDING_REVIEW && result.chargedE()==S;
+            var parts=result.privateResult().getAsJsonArray("results");
+            assert string(parts.get(0).getAsJsonObject(),"status").equals("in_transit");
+            assert string(parts.get(1).getAsJsonObject(),"status").equals("pending_review");
+            assert amount(result.privateResult(),"principal_sent_b")==S && pair.writes==2;
+            assert pair.minds.transfers().save().pending().size()==1 && pair.minds.transfers().save().debitReviews().size()==1;
+            assert pair.call("transfer_biomass","split",body).chargedE()==0 && pair.writes==2;
+        }
         var first=network();
         first.uncertain=true;
         var only=first.call("transfer_biomass","just",args("m1","vault",S));
@@ -294,6 +337,7 @@ public final class ShipmentTest {
         assert amount(r,"distance_loss_b")==10800;
     }
     public static void main(String[] args) throws Exception {
+        principalCaps();
         intercepted("m4");
         intercepted("m2");
         unload();

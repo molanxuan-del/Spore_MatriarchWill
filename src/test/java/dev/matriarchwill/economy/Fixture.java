@@ -18,14 +18,14 @@ public final class Fixture implements WorldBridgePort, MindRuleEngine.Actions {
     public int alerts, spawned, captures, retreats;
     public boolean writable = true;
     public boolean uncertain;
-    public int writes;
+    public int writes,uncertainAt;
     public long now=1;
     public Fixture() throws IOException {
         registry=ToolRegistry.loadManifest();
         ledger=new QueenLedger(registry,()->config);
         minds=new MindNetworkManager(registry,()->config,ledger,(before,after)->{
             writes++;
-            if (uncertain) throw new ProtocolException(PublicError.PENDING_REVIEW);
+            if (uncertain || writes==uncertainAt) throw new ProtocolException(PublicError.PENDING_REVIEW);
             return writable;
         },this,null);
         minds.queen("overworld",new BlockPos(0,0,0));
@@ -67,9 +67,11 @@ public final class Fixture implements WorldBridgePort, MindRuleEngine.Actions {
     public void alert(String region, String kind, long tick) { alerts++; }
     public boolean renderer=true, revoked;
     public boolean captureAvailable(String node) { return renderer; }
+    public String capturedEye;
+    public boolean captureAvailable(String node,String eye) { return renderer && (eye==null || eye.equals("vigil")); }
     public boolean canRevokeOrder(String node,String unit,String rally) { return true; }
     public boolean retreat(String node,String unit,String rally,boolean revoke) { revoked=revoke; return retreat(node,unit,rally); }
-    public boolean capture(String node, JsonObject condition, long tick) { captures++; return true; }
+    public boolean capture(String node, JsonObject condition, long tick) { capturedEye=condition.has("unit_ref")?id(condition,"unit_ref"):null; captures++; return true; }
     public long unitCost(String species, GovernanceSnapshot g) { return 2*FIXED_SCALE; }
     public int reinforce(String node,String species,int limit) { spawned+=limit; return limit; }
     public boolean retreat(String node,String unit,String rally) { retreats++; return true; }

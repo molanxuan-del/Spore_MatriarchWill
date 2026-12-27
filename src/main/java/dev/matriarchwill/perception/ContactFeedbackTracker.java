@@ -18,8 +18,26 @@ public final class ContactFeedbackTracker {
     @FunctionalInterface public interface ImpactListener {
         void confirmed(Object projectile, BlockPos pos, ContactOutcome result, long tick);
     }
-    private record Impact(Object projectile,BlockPos pos,ContactOutcome outcome,long tick,BooleanSupplier valid) {}
-    private final List<Impact> pending=new ArrayList<>();
+    public enum State {
+        NOT_ATTEMPTED, CONTACTED, RESISTED, BROKEN, PROTECTED, UNKNOWN;
+        String wire() { return name().toLowerCase(Locale.ROOT); }
+    }
+    static final class Contact {
+        final BlockPos pos;
+        final long tick;
+        final BooleanSupplier valid;
+        final String owner, method;
+        private ContactOutcome write;
+        Contact(String owner, BlockPos pos, String method, long tick, BooleanSupplier valid) {
+            this.owner = owner;
+            this.pos = pos;
+            this.method = method;
+            this.tick = tick;
+            this.valid = valid;
+        }
+        State outcome() { return write == null ? State.UNKNOWN : State.valueOf(write.name()); }
+    }
+    private final Map<Object,Contact> pending = new IdentityHashMap<>();
     private ImpactListener listener;
     public void onImpact(ImpactListener listener) { this.listener=Objects.requireNonNull(listener); }
 
@@ -31,51 +49,88 @@ public final class ContactFeedbackTracker {
                 : strength < 5 ? HardnessTier.MEDIUM : HardnessTier.HARD;
     }
 
+    /** An impact alone cannot identify the later block writer. Never evaluate an inferred result. */
     public void projectile(Object projectile, String owner, String type, BlockPos pos, String face,
                            float strength, long tick, BooleanSupplier valid, Supplier<ContactOutcome> result) {
-        if (projectile == null || !engine.authorized(owner, SensoryChannel.BLOCK_CONTACT)
-                || !valid.getAsBoolean() || !impacted.add(projectile)) return;
-        // Freeze outcome at impact. Only cancellation may still invalidate this proof at END.
-        ContactOutcome outcome=result.get();
-        contact(owner, pos, face, hardness(strength), "projectile", type, outcome, tick, valid);
-        if (listener!=null && outcome!=null) pending.add(new Impact(projectile,pos,outcome,tick,valid));
+        projectile(projectile,owner,type,pos,face,strength,tick,valid);
     }
 
-    /** External projectile listeners run only after all Forge cancellation callbacks have finished. */
+    public State projectile(Object projectile, String owner, String type, BlockPos pos, String face,
+                            float strength, long tick, BooleanSupplier valid) {
+        if (projectile == null || type == null || !Float.isFinite(strength)) return State.NOT_ATTEMPTED;
+        return contact(projectile,owner,pos,face,hardness(strength),"projectile",type,tick,valid);
+    }
+
+    /** Use the physical event object, never an entity ref or position reused across attempts. */
+    public State beginBreak(Object event, boolean attempted, String owner, BlockPos pos, String face,
+                            HardnessTier tier, boolean explosion, long tick, BooleanSupplier valid) {
+        if (!attempted) return State.NOT_ATTEMPTED;
+        return contact(event,owner,pos,face,tier,explosion ? "explosion" : "break",null,tick,valid);
+    }
+
+    /** Call only from the matching native write/denial callback. An unrelated change at pos is no proof. */
+    public boolean confirmWrite(Object event, BlockPos pos, long tick, ContactOutcome result) {
+        Contact contact = pending.get(event);
+        if (contact == null || result == null || contact.write != null || !contact.pos.equals(pos)
+                || contact.tick != tick || !contact.valid.getAsBoolean()) return false;
+        contact.write = result;
+        return true;
+    }
+
+    /** Cancellation remains authoritative until END. Unknown writes never settle tactical success or failure. */
     public void tickEnd() {
-        var impacts=List.copyOf(pending);
+        var contacts = new IdentityHashMap<>(pending);
         pending.clear();
-        for (var impact:impacts) if (impact.valid.getAsBoolean())
-            listener.confirmed(impact.projectile,impact.pos,impact.outcome,impact.tick);
+        contacts.forEach((event,contact) -> {
+            if (listener != null && contact.method.equals("projectile") && contact.write != null && contact.valid.getAsBoolean())
+                listener.confirmed(event,contact.pos,contact.write,contact.tick);
+        });
+    }
+
+    private Object writing;
+
+    /** Bridge an existing synchronous reporter without inferring attribution from a matching coordinate. */
+    public void withWriteEvidence(Object event, Runnable reporter) {
+        Object prior = writing;
+        writing = event;
+        try { reporter.run(); }
+        finally { writing = prior; }
     }
 
     public void attemptedBreak(String owner, BlockPos pos, String face, float strength, boolean explosion,
                                ContactOutcome result, long tick) {
-        attemptedBreak(owner,pos,face,hardness(strength),explosion,result,tick);
+        if (writing != null) attemptedBreak(owner,pos,face,hardness(strength),explosion,result,tick);
     }
 
     public void attemptedBreak(String owner, BlockPos pos, String face, HardnessTier hardness, boolean explosion,
                                ContactOutcome result, long tick) {
-        // The legacy path also reports guard preflight rejections, which prove no contact.
-        if (result != ContactOutcome.PROTECTED) confirmedBreak(owner, pos, face, hardness, explosion, result, tick);
+        if (result != ContactOutcome.PROTECTED) confirmedBreak(owner,pos,face,hardness,explosion,result,tick);
     }
 
     public void confirmedBreak(String owner, BlockPos pos, String face, HardnessTier hardness, boolean explosion,
                                ContactOutcome result, long tick) {
-        contact(owner, pos, face, hardness, explosion ? "explosion" : "break", null, result, tick, () -> true);
+        Contact contact = pending.get(writing);
+        if (contact != null && contact.owner.equals(owner) && contact.method.equals(explosion ? "explosion" : "break"))
+            confirmWrite(writing,pos,tick,result);
     }
 
-    private void contact(String owner, BlockPos pos, String face, HardnessTier tier, String method,
-                         String projectile, ContactOutcome result, long tick, BooleanSupplier valid) {
-        if (result == null || !engine.authorized(owner, SensoryChannel.BLOCK_CONTACT)) return;
+    private State contact(Object event, String owner, BlockPos pos, String face, HardnessTier tier, String method,
+                          String projectile, long tick, BooleanSupplier valid) {
+        if (event == null || pos == null || tier == null || !engine.authorized(owner, SensoryChannel.BLOCK_CONTACT)
+                || !valid.getAsBoolean() || !impacted.add(event)) return State.NOT_ATTEMPTED;
+        var contact = new Contact(owner,pos,method,tick,valid);
         JsonObject raw = new JsonObject();
         raw.add("pos", PerceptionEngine.position(pos.x(), pos.y(), pos.z()));
         raw.addProperty("face", face);
         raw.addProperty("action_method", method);
         if (projectile != null) raw.addProperty("projectile_type", projectile);
-        raw.addProperty("outcome", result.wire());
+        raw.addProperty("outcome", State.CONTACTED.wire());
         raw.addProperty("coarse_hardness", tier.wire());
-        engine.witnessedContact(owner, tick, raw, valid);
+        try { sanitize(raw,engine.ally(owner).orElseThrow().type()); }
+        catch (IllegalArgumentException invalid) { return State.NOT_ATTEMPTED; }
+        pending.put(event,contact);
+        engine.witnessedContact(owner, tick, raw, contact);
+        return State.CONTACTED;
     }
 
     static JsonObject sanitize(JsonObject raw, SpeciesClassification type) {
@@ -105,7 +160,9 @@ public final class ContactFeedbackTracker {
         out.addProperty("capability_tier", type.tier().wire());
         out.addProperty("action_method", method);
         out.addProperty("face", face);
-        out.addProperty("outcome", ContactOutcome.valueOf(string(raw, "outcome").toUpperCase(Locale.ROOT)).wire());
+        State outcome = State.valueOf(string(raw, "outcome").toUpperCase(Locale.ROOT));
+        require(outcome != State.NOT_ATTEMPTED);
+        out.addProperty("outcome", outcome.wire());
         out.addProperty("coarse_hardness", HardnessTier.valueOf(string(raw, "coarse_hardness").toUpperCase(Locale.ROOT)).wire());
         return out;
     }

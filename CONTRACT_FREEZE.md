@@ -28,10 +28,14 @@ Mixin JSON 位于 `src/main/resources/matriarchwill.<域>.mixins.json`，类放�
 * `ToolRegistry.loadManifest()` 加载 31 个声明。实现从 `registry.spec(op)` 取唯一 `ToolSpec`，`handlers()` 提供处理器供 I 注册。注册前核对 `op/group/spec`。Java 仅执行 24 个 `java_bridge`，其余 6 个 `node_local_docs` 和 1 个 `node_local` 数学沙箱由 Node 本地执行。用 `listSpecs()/manifestNames()` 检查全量，`find(op)` 只查实际处理器。
 * `Protocol.parse(byte[])` 拒绝非法 UTF-8、重复键、非对象根、非法标量、超过 65,536 字节或 16 层容器的输入。A 校验业务参数和未知键，F 在调用前同样按 Schema 校验。信封用 `Envelope.ToolRequest`、`ToolResult` 的 `parse/fromJson/toJson`，禁止直接反射序列化 long。模型只填 args。短号用 `[a-zA-Z][a-zA-Z0-9_-]{0,31}`，禁止下发 UUID、稳定哈希、宿主路径、原始栈。
 * 截止字段统一 `expires_tick`，不再另发 `deadline_tick`。有执行窗时同时发 `start_tick`、`end_tick`，左闭右开。有订单时同时发 `order_id`、`expected_rev`，新单从 0 起。刻和账目用非负 long 十进制字符串，`1 点 = 120000`，JS 侧用 BigInt。规则时长、数量、版本用 JSON 整数，热量用有限 float。默认报价和配置用点，入账前只调用一次 `GovernanceSnapshot.toFixed`。
-* `ReignScopes` 绑定世界、会话和任期，幂等键为世界、任期和请求号。相同请求重放原票，异参同号拒收。按校验、授权、幂等、截止、能力、报价、预留、热量、订单版本、原子提交顺序执行。使用 `OrderCursor`、`ToolQuote`、`BudgetReservation`、`ToolOutcome`。未证实阶段省略，错误限 `Protocol.PublicError` 的 9 项。观察台只接进一步脱敏的公开投影，重放前重新检查私有结果的权限。
+* `ReignScopes` 绑定世界、会话和任期，幂等键为世界、任期和请求号。留存期内相同请求重放原票，异参同号拒收。扣款、实际变更和未决凭据永久防重。免费只读和无副作用拒绝按会话、1200 刻、128 张上限裁剪。按校验、授权、幂等、截止、能力、报价、预留、热量、订单版本、原子提交顺序执行。使用 `OrderCursor`、`ToolQuote`、`BudgetReservation`、`ToolOutcome`。未证实阶段省略，错误限 `Protocol.PublicError` 的 9 项。观察台只接进一步脱敏的公开投影，重放前重新检查私有结果的权限。
 * I/O 只搬运不可变 DTO，队列默认入 64 出 128。START 先到期撤权，再收益和孵化，再限 8 条命令。END 先复核来源与取消，再投递、规则和分批寻路，最后发回执。每心智 128 条，溢出标 gap。账务和生产凭证独立持久化。禁止 I/O 接触游戏对象、`ToolContext` 或原生句柄。
 * 所有三维 `pos` 用 `{x,y,z}`，选区 `area` 用 `{center:pos,radius}`。轰炸严格按 `XZ/XY/YZ/XYZ` 提供轴，缺轴留空。器官 `kind` 接受清单中的短名及 `OrganKind.id()` 的完整 `spore:*`，保育体为 `spore:verva`，护壳只装 `spore:reconstructor`。保育体独立结算，§3.4 未列独立固定价，缺少有效内容报价时拒单。队列与回收动作可省略 `placement` 或仅传 `placement.mode=program`。不够一座重构体时拒绝扣壳费，当前 Schema 没有空壳授权键。
 * `PriorityRule` 采用 `{priority,conditions:[{id,params}],actions:[{id,params}]}`，数字小者优先，条件全满足后按序执行。积木参数由注册的 `paramSchema()` 校验，禁止执行脚本。破障能力为原生拆块或原生爆炸二选一，轰墙要求原生爆炸远程。`specific_blocks` 只认眼位第一处可见表面，按 `target_blocks` 的 1–16 个注册名或标签匹配。错误参数使用 `invalid_request` 和原因 `INVALID_ARGUMENT`。行动前复查链路、原生能力、服规、领地、合法接触及三档保护。
+* `standard` 下，`specific_blocks` 涉及邻近受保护核心时否决波及。普通非指定炮击仍可能波及。`mind_contact_burst_ge` 限 `1 <= window_ticks <= 200`、`1 <= count <= 256`。
+* 按完整 UTF-8 信封计量，读预览超过 65,536 字节不标已读、不扣费。付款前丢图免扣，已付交付后丢图保留原账并报未交付。真实写入结果不明保留待核凭证。
+* 主动回收以实付基础价为基数，比例上限取 0.60、`recycle_refund_cap`、`cradle_recycle_refund_ratio` 的最小值。旧生产单只补有证据的核心零损路线。区域半径、路线或模板锁无法核实时转待核。
+* `get_units` 与 `query_units` 的物种筛选接受 `unknown_sample_[0-9]+`。后者仍必填 `unit_refs`。代号不授予生产、行为研发或变异调权权限。军令筛除成员使用 `rejected[].unit_ref`。
 
 ## 协作接口
 

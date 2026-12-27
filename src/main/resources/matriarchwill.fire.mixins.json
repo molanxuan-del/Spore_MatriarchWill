@@ -4,7 +4,8 @@
   "package": "dev.matriarchwill.fire.mixin",
   "compatibilityLevel": "JAVA_17",
   "plugin": "dev.matriarchwill.forge.HookCheck",
-  "mixins": ["HowitzerMixin", "FleshBombMixin", "HinderburgMixin", "NativeMeleeGateMixin", "NativeRangedGateMixin"],
+  "mixins": ["HowitzerMixin", "FleshBombMixin", "HinderburgMixin", "NativeMeleeGateMixin", "NativeRangedGateMixin",
+    "CircleWriteMixin", "ExplosionWriteMixin"],
   "injectors": {
     "defaultRequire": 0
   }

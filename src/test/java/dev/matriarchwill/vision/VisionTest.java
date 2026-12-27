@@ -5,6 +5,11 @@ import com.google.gson.JsonParser;
 import dev.matriarchwill.config.GovernanceSnapshot;
 import dev.matriarchwill.core.Envelope.*;
 import dev.matriarchwill.registry.ToolRegistry;
+import dev.matriarchwill.registry.ToolContext;
+import dev.matriarchwill.core.ToolPipeline;
+import dev.matriarchwill.core.IdempotencyLedger;
+import dev.matriarchwill.forge.SessionAuthManager;
+import dev.matriarchwill.api.EconomyService;
 import java.awt.image.BufferedImage;
 import java.nio.file.*;
 import java.nio.file.attribute.FileTime;
@@ -68,6 +73,91 @@ public final class VisionTest {
         until(() -> current.readable(image,tick) != null || !current.canReplay(image,tick,false));
     }
 
+    private static void pipeline(Path root, Path dir, VisionDesk.Eye eye, ExternalRendererBridge external) throws Exception {
+        var auth = new SessionAuthManager();
+        auth.setup(dev.matriarchwill.core.GriefMode.STANDARD);
+        assert auth.claim(UUID.randomUUID(),eye.dimension(),false);
+        var scope = auth.scopes();
+        var tools = ToolRegistry.loadManifest();
+        var allowed=new AtomicBoolean(true);
+        try (var desk = new VisionDesk(scope,tools,()->gov,r->allowed.get()?Optional.of(eye):Optional.empty(),null,external,root,80,()->true)) {
+            current = desk;
+            desk.handlers().forEach(tools::register);
+            until(desk::rendererAvailable);
+            String image = desk.requestCapture("v",tick).orElseThrow();
+            publish(dir,image,640,tick);
+            Path session = root.resolve(scope.sessionEpoch());
+            Path source = session.resolve("rendering").resolve(scope.queenEpoch()).resolve(image+".png");
+            Path dest = session.resolve("images").resolve(image+".png");
+            Path moved = session.resolve("missing.png");
+            byte[] original=Files.readAllBytes(source);
+            class Ledger implements EconomyService, ToolPipeline.Gates {
+                int holds, charges, releases;
+                float heat;
+                public java.util.List<dev.matriarchwill.registry.QueenToolHandler> handlers() { return java.util.List.of(); }
+                public void advance(long n,int m,int c) {}
+                public void recordNaturalIncome(String r,IncomeSource s,String ref,int points,long n) {}
+                public boolean renderer(ToolContext c) { return desk.rendererAvailable(); }
+                public boolean canReplay(ToolContext c,ToolResult r) { return desk.canReplay(image,tick,true,c.request().requestId()); }
+                public boolean heatFits(ToolContext c,float delta) { return true; }
+                public boolean applyHeat(ToolContext c,float delta) {
+                    assert Files.isRegularFile(dest);
+                    heat+=delta;
+                    return true;
+                }
+                public BudgetReservation reserve(ToolContext c, ToolQuote q) {
+                    assert !Files.exists(dest);
+                    holds++;
+                    try {
+                        switch (c.request().requestId()) {
+                            case "missing" -> Files.move(source,moved);
+                            case "crc" -> {
+                                var bytes=original.clone();
+                                bytes[bytes.length-1]^=1;
+                                Files.write(source,bytes);
+                            }
+                            case "swap" -> {
+                                var replacement=new BufferedImage(640,360,BufferedImage.TYPE_INT_RGB);
+                                replacement.setRGB(7,5,0xffff00);
+                                assert ImageIO.write(replacement,"png",source.toFile());
+                            }
+                            case "revoke" -> allowed.set(false);
+                            default -> { }
+                        }
+                    } catch (java.io.IOException failed) { throw new AssertionError(failed); }
+                    return new BudgetReservation("hold",c.request().requestId(),0,q.costE(),q.expiresTick());
+                }
+                public void settle(BudgetReservation hold,ToolOutcome out) {
+                    assert out.chargedE()==toFixed(8) && Files.isRegularFile(dest);
+                    charges++;
+                }
+                public void release(BudgetReservation hold) { releases++; }
+            }
+            var ledger = new Ledger();
+            var pipeline = new ToolPipeline(tools,()->gov,auth,WORLD,e->true,new IdempotencyLedger(),ledger,ledger);
+            var args = new JsonObject();
+            args.addProperty("image_id",image);
+            for (String id : new String[]{"missing","crc","swap","revoke","normal","normal","repeat"}) {
+                var request = new ToolRequest(scope.sessionEpoch(),id,"read_image",null,null,null,null,tick+10,0,toFixed(8),args);
+                until(()->desk.prepareRead(request,tick));
+                var outcome = pipeline.submit(request,tick);
+                if (!id.equals("normal") && !id.equals("repeat")) {
+                    allowed.set(true);
+                    assert !outcome.accepted() && outcome.error()==NOT_AVAILABLE && outcome.chargedE()==0
+                            && outcome.heatDelta()==0 && !Files.exists(dest) : id;
+                    assert ledger.releases==ledger.holds && ledger.charges==0 && ledger.heat==0 && !desk.readable(image,tick).read;
+                    if (id.equals("missing")) Files.move(moved,source);
+                    else if (!id.equals("revoke")) Files.write(source,original);
+                    System.out.println("PASS R30 after reserve "+id+" accepted=false charged_e=0 heat_delta=0 released unread");
+                } else {
+                    assert outcome.accepted() && ledger.charges==1 && ledger.heat==4 && ledger.holds==5 && ledger.releases==4;
+                    if (id.equals("repeat")) assert outcome.chargedE()==0;
+                }
+            }
+            System.out.println("PASS R30 ToolPipeline release=4 holds=5 charges=1 heat=4 replay + free repeat");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         registry = ToolRegistry.loadManifest();
         Path root = Files.createTempDirectory("desk-");
@@ -90,7 +180,7 @@ public final class VisionTest {
             assert !desk.rendererAvailable();
             var missing = call("capture_image", "{unit_ref:'v'}");
             assert missing.error() == RENDERER_UNAVAILABLE && missing.chargedE() == 0;
-            assert read("missing").error() == RENDERER_UNAVAILABLE && read("missing").chargedE() == 0;
+            assert read("missing").error() == NOT_AVAILABLE && read("missing").chargedE() == 0;
             assert call("list_images", "{}").accepted();
             Path beat = Files.createFile(dir.resolve("heartbeat"));
             Files.setLastModifiedTime(beat, FileTime.fromMillis(90_000));
@@ -146,24 +236,37 @@ public final class VisionTest {
             assert handler.quote(context,request).costE() == toFixed(8);
             assert handler.execute(context,request,new BudgetReservation("r","req",0,0,tick+1)).error() == BUDGET_LIMIT;
             Path delivered = root.resolve("session/images").resolve(image + ".png");
+            assert !Files.exists(delivered);
             assert !flag(desk.catalog(tick).get(0),"read");
             var first = read(image);
-            assert first.chargedE() == toFixed(8) && Boolean.TRUE.equals(first.delivered());
+            assert first.heatDelta() == 4 && first.chargedE() == toFixed(8) && Boolean.TRUE.equals(first.delivered());
             assert id(first.privateResult(),"image_path_token").equals(image) && Files.isRegularFile(delivered);
             String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(delivered)));
             assert digest.equals(string(first.privateResult(),"sha256"));
             assert tick(first.privateResult(),"captured_tick")==actual && actual!=tick;
             assert read(image).chargedE() == 0 && read(image).accepted();
             prepare(image);
-            assert desk.canReplay(image,tick,true);
+            assert !desk.canReplay(image,tick,true,"wrong");
+            assert desk.canReplay(image,tick,true,"req");
             linked = false;
             assert read(image).error() == NOT_AVAILABLE;
             linked = true;
             Files.setLastModifiedTime(beat, FileTime.fromMillis(90_000));
             until(() -> !desk.rendererAvailable());
             assert read(image).error() == RENDERER_UNAVAILABLE && read(image).chargedE() == 0;
+            linked = false;
+            assert read(image).error() == NOT_AVAILABLE;
+            assert call("capture_image", "{unit_ref:'v'}").error() == NOT_AVAILABLE;
+            linked = true;
             Files.setLastModifiedTime(beat, FileTime.fromMillis(99_000));
             until(desk::rendererAvailable);
+            prepare(image);
+            Files.move(delivered, root.resolve("postcharge.png"));
+            var lost = call("read_image", request.toString());
+            assert lost.error() == NOT_AVAILABLE && lost.chargedE() == 0 && lost.heatDelta() == 0;
+            assert read(image).error() == NOT_AVAILABLE && first.chargedE() == toFixed(8);
+            assert flag(desk.catalog(tick).get(0),"read");
+            System.out.println("PASS V06 revoked before heartbeat, R30 normal 8/4 repeat=0 postcharge=0");
             tick += 80;
             desk.tick(tick);
             until(() -> !Files.exists(delivered));
@@ -180,6 +283,36 @@ public final class VisionTest {
                 var denied = read(damaged);
                 assert !denied.accepted() && denied.chargedE()==0 && denied.error()==NOT_AVAILABLE;
                 assert !flag(desk.catalog(tick).get(desk.catalog(tick).size()-1),"read");
+            }
+            for (String fault : new String[]{"missing_after_prepare","crc_after_prepare","swap_after_prepare","revoke_after_prepare"}) {
+                String target = capture();
+                publish(dir,target,640,tick);
+                Path source = root.resolve("session/rendering/queen").resolve(target+".png");
+                Path dest = root.resolve("session/images").resolve(target+".png");
+                prepare(target);
+                assert !Files.exists(dest);
+                var argsRead = JsonParser.parseString("{image_id:'" + target + "'}").getAsJsonObject();
+                var quoted = ctx(SCOPE, "read_image", argsRead, tick, gov);
+                assert handler.quote(quoted,argsRead).costE() == toFixed(8);
+                switch (fault) {
+                    case "missing_after_prepare" -> Files.move(source, root.resolve("moved.png"));
+                    case "crc_after_prepare" -> {
+                        byte[] bytes = Files.readAllBytes(source);
+                        bytes[bytes.length-1] ^= 1;
+                        Files.write(source,bytes);
+                    }
+                    case "swap_after_prepare" -> {
+                        BufferedImage other = new BufferedImage(640, 360, BufferedImage.TYPE_INT_RGB);
+                        other.setRGB(3,3,0xff00ff);
+                        assert ImageIO.write(other,"png",source.toFile());
+                    }
+                    default -> linked = false;
+                }
+                var denied = handler.execute(quoted,argsRead,new BudgetReservation("r","req",0,toFixed(8),tick+1));
+                assert !denied.accepted() && denied.error() == NOT_AVAILABLE && denied.chargedE()==0 && denied.heatDelta()==0 : fault;
+                linked = true;
+                assert !Files.exists(dest) && !desk.readable(target,tick).read;
+                System.out.println("PASS " + fault + " not_available 0/0 unread");
             }
             String revoked = capture();
             publish(dir,revoked,640,tick);
@@ -198,6 +331,7 @@ public final class VisionTest {
                     .getAsJsonObject(), "read");
         }
         assert !wrongThread.get();
+        pipeline(root,dir,eye,external);
         System.out.println("PASS R30 async I/O, physical timestamp, CRC, SHA-256, first read 8, reread 0, lost/revoked 0");
     }
 }

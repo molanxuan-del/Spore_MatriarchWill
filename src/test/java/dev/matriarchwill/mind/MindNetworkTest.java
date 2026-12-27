@@ -91,7 +91,9 @@ public final class MindNetworkTest {
         f.renderer=false;
         assert f.call("set_mind_rule","noimage",capture).error()==PublicError.CAPABILITY_UNAVAILABLE;
         f.renderer=true;
-        for (var invalid:java.util.List.of("{'unknown':2}","{'hp_ratio_lt':2}","{'channel':'telepathy'}","{'window_ticks':0}"))
+        for (var invalid:java.util.List.of("{'unknown':2}","{'hp_ratio_lt':2}","{'channel':'telepathy'}","{'window_ticks':0}",
+                "{'kind':'hit'}","{'channel':'self_hp'}","{'hit':false}","{'kind':'damage','channel':'block_contact'}",
+                "{'net_hp_loss_ge':2,'channel':'self_damage_event'}","{'hit':true,'contact_burst_ge':2}"))
             assert f.call("set_mind_rule","bad",prefix+invalid+"}").error()==PublicError.INVALID_REQUEST;
         String contingency="{'action':'upsert','node_ref':'n1','rule_kind':'local_contingency','condition':{'hp_ratio_lt':0.4},"
                 +"'budget_cap_b':'1200000','expires_tick':'1000','max_uses':3,'cooldown_ticks':0,'contingency_action':";
@@ -99,7 +101,9 @@ public final class MindNetworkTest {
                 "'spore:knight','count':0","'spore:knight','count':1,'carrier_kind':'spore:reconstructor'"))
             assert !f.call("set_mind_rule","no",contingency+"{'kind':'local_reinforce','species':"+bad+"}}").accepted();
         assert prior==f.ledger.energy();
-        assert f.call("set_mind_rule","capture",capture).accepted();
+        assert f.call("set_mind_rule","blind",prefix+"{'unit_ref':'soldier'}}").error()==PublicError.CAPABILITY_UNAVAILABLE;
+        assert prior==f.ledger.energy();
+        assert f.call("set_mind_rule","capture",capture.replace("'window_ticks'","'unit_ref':'u','camera_ref':'vigil','window_ticks'")).accepted();
         var r=f.minds.rules();
         var damage=parse("{'unit_ref':'u','kind':'damage','hp_max':20,'net_hp_loss':3}".replace((char)39,(char)34));
         r.signal("n1","a",damage,1);
@@ -108,7 +112,7 @@ public final class MindNetworkTest {
         r.signal("n1","other",new JsonObject(),20);
         f.minds.tickEnd(20);
         f.minds.tickEnd(25);
-        assert f.captures==1;
+        assert f.captures==1 && "vigil".equals(f.capturedEye);
         r.signal("n1","c",damage,40);
         f.minds.tickEnd(40);
         assert f.captures==1;

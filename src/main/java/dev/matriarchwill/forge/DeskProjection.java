@@ -26,13 +26,34 @@ final class DeskProjection {
         String op = request.op();
         if (stack.tools.find(op).isEmpty()) return;
         var row = new JsonObject();
-        row.addProperty("tick",encodeTick(tick));
+        row.addProperty("tick",encodeTick(result.receivedTick()==null ? tick : result.receivedTick()));
         row.addProperty("op",op);
-        row.addProperty("ok",result.accepted());
-        if (result.accepted()) row.addProperty("stage",op.equals("transfer_biomass") ? "in_transit"
-                : Boolean.TRUE.equals(result.observed()) ? "observed"
-                : Boolean.TRUE.equals(result.applied()) ? "applied" : Boolean.TRUE.equals(result.delivered()) ? "delivered" : "accepted");
+        boolean ok=result.accepted() && result.error()==null;
+        String stage=Boolean.TRUE.equals(result.observed()) ? "observed" : Boolean.TRUE.equals(result.applied())
+                ? "applied" : Boolean.TRUE.equals(result.delivered()) ? "delivered" : result.accepted() ? "accepted" : "unknown";
+        if (op.equals("transfer_biomass")) {
+            var counts=result.publicResult();
+            int sent=count(counts,"in_transit_count"), review=count(counts,"transfer_review_count");
+            stage="unknown";
+            if (sent>=0 && review>=0 && sent+review<=10) {
+                row.addProperty("in_transit_count",sent);
+                row.addProperty("transfer_review_count",review);
+                if (review>0) stage="pending_review";
+                else if (sent>0 && ok) stage="in_transit";
+            }
+            ok &= stage.equals("in_transit");
+        }
+        if (result.error()==PublicError.PENDING_REVIEW) stage="pending_review";
+        row.addProperty("ok",ok);
+        row.addProperty("stage",stage);
         append(timeline,row);
+    }
+
+    private static int count(JsonObject data,String name) {
+        try {
+            int n=integer(data,name);
+            return n>=0 && n<=10 ? n : -1;
+        } catch (IllegalArgumentException invalid) { return -1; }
     }
 
     private static JsonObject registry(String name, boolean ready) {

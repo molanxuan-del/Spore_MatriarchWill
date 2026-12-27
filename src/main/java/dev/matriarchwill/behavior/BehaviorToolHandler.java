@@ -111,11 +111,15 @@ public final class BehaviorToolHandler extends MilitaryToolHandlers {
         var g = c.governance();
         String species = a.has("species") ? string(a,"species") : null;
         if (action.equals("list_blocks")) return new Plan(0,0,t -> engine.catalog(species,g.structureGriefMode()));
-        if (action.equals("compare")) return new Plan(0,0,t -> engine.access.comparison(a.deepCopy()));
+        if (action.equals("compare")) {
+            check(species==null || engine.known(species),PublicError.NOT_AVAILABLE);
+            return new Plan(0,0,t -> engine.access.comparison(a.deepCopy()));
+        }
         if (action.equals("unit_rule")) {
             String unit = id(a,"unit_ref");
-            check(engine.access.connected(unit) && engine.access.directOrTrial(unit),PublicError.NOT_AVAILABLE);
+            check(engine.mayGrant(unit),PublicError.NOT_AVAILABLE);
             String kind = engine.access.species(unit);
+            check(engine.known(kind),PublicError.NOT_AVAILABLE);
             require(species == null || species.equals(kind));
             var rules = rules(a,kind,g.structureGriefMode());
             var old = engine.trials.get(unit);
@@ -125,6 +129,7 @@ public final class BehaviorToolHandler extends MilitaryToolHandlers {
                     engine.trials.put(unit,new Trial(kind,rules,fee.b,fee.e));
                     engine.invalidate(unit);
                 }
+                engine.grant(unit);
                 var out = new JsonObject();
                 out.addProperty("unit_ref",unit);
                 return out;

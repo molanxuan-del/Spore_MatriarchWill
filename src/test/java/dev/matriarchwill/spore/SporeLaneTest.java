@@ -167,5 +167,19 @@ public final class SporeLaneTest {
         System.out.println("vent_heat free, pure quote, invalid action, disabled/unloaded, state JSON OK. Shared spec verified");
     }
 
-    public static void main(String[] args) throws Exception { catalog(); cooling(); tool(); }
+    private static void mineMarks() {
+        String reign="world/queen";
+        var wild=new SporeCoreAdapter.MineMark(false,true,false,"","");
+        var invalid=new SporeCoreAdapter.MineMark(true,false,false,reign,"");
+        var pending=new SporeCoreAdapter.MineMark(true,true,false,reign,"one");
+        var active=new SporeCoreAdapter.MineMark(true,false,true,reign,"one");
+        assert wild.ready() && !wild.authorized(reign) && !invalid.ready() && !pending.ready();
+        assert !pending.canConfirm(reign,"one",false) && !pending.canConfirm(reign,"two",true);
+        assert !pending.canConfirm("world/next","one",true) && pending.canConfirm(reign,"one",true);
+        assert active.authorized(reign) && !active.authorized("world/next") && !active.authorized(null);
+        assert !active.canConfirm(reign,"one",true);
+        assert !new SporeCoreAdapter.MineMark(true,true,true,reign,"one").ready();
+        System.out.println("PASS wild, pending, ambiguous, wrong order, paid, revoked and new reign mine states");
+    }
+    public static void main(String[] args) throws Exception { catalog(); cooling(); tool(); mineMarks(); }
 }

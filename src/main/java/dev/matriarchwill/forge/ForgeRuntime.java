@@ -135,7 +135,13 @@ public final class ForgeRuntime {
         if (!candidates.remove(entity.getUUID(), entity)) return;
         if (entity.getRemovalReason() == Entity.RemovalReason.KILLED
                 || entity instanceof LivingEntity living && living.isDeadOrDying()) defeat(entity.getUUID());
-        else data.auth().unload(entity.getUUID());
+        else suspend(entity.getUUID());
+    }
+
+    private void suspend(UUID owner) {
+        var prior=data.auth().scopes();
+        data.auth().unload(owner);
+        if (!prior.equals(data.auth().scopes())) core.revoke(prior,now);
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -168,7 +174,7 @@ public final class ForgeRuntime {
             defeat(owner);
         } else if (queen != null && queen.isRemoved()) {
             candidates.remove(owner);
-            data.auth().unload(owner);
+            suspend(owner);
         }
         claim();
     }

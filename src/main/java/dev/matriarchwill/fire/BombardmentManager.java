@@ -18,13 +18,13 @@ public final class BombardmentManager implements BombardService {
     /** Shared by point and wall missions on one adapter. No writes to native goals. */
     public static final class RoundClock {
         private record Wait(String order,int round,FireSupport.Point point,long last,int elapsed) {}
-        private final Map<Object,Wait> waiting = new WeakHashMap<>();
-        private final Map<Object,Long> next = new WeakHashMap<>();
+        private final Map<UUID,Wait> waiting = new HashMap<>();
+        private final Map<UUID,Long> earliestNextFireTick = new HashMap<>();
         public static int interval(int base,double distance,double radius) {
             require(base>0 && distance>=0 && Double.isFinite(distance) && radius>0 && Double.isFinite(radius));
             return (int)Math.floor((float)distance / (float)radius * base + base);
         }
-        public void advance(Object actor,BombardConfig cfg,FireSupport.Point point,long now) {
+        public void advance(UUID actor,BombardConfig cfg,FireSupport.Point point,long now) {
             var prior = waiting.get(actor);
             boolean same = prior != null && prior.order.equals(cfg.orderId()) && prior.round == cfg.round()
                     && prior.point.equals(point);
@@ -32,16 +32,26 @@ public final class BombardmentManager implements BombardService {
             int elapsed = same && prior.last+1 == now ? prior.elapsed+1 : 1;
             waiting.put(actor,new Wait(cfg.orderId(),cfg.round(),point,now,elapsed));
         }
-        public boolean ready(Object actor,FireSupport.Point point,long now,int warmup,boolean armed,BombardConfig cfg) {
-            if (now < next.getOrDefault(actor,0L)) return false;
-            if (warmup <= 0 || next.containsKey(actor) && !armed) return true;
+        public boolean ready(UUID actor,FireSupport.Point point,long now,int warmup,boolean armed,BombardConfig cfg) {
+            if (now < earliestNextFireTick.getOrDefault(actor,0L)) return false;
+            if (warmup <= 0 || earliestNextFireTick.containsKey(actor) && !armed) return true;
             var wait = waiting.get(actor);
             return wait != null && wait.last == now && wait.point.equals(point) && wait.elapsed >= warmup
                     && (cfg == null || wait.order.equals(cfg.orderId()) && wait.round == cfg.round());
         }
-        public void fired(Object actor,long now,int delay) {
+        public void fired(UUID actor,long now,int delay) {
             waiting.remove(actor);
-            next.put(actor,now+Math.max(1,delay));
+            earliestNextFireTick.merge(actor,Math.addExact(now,Math.max(1,delay)),Math::max);
+        }
+        private JsonObject snapshot() {
+            var ticks=new JsonObject();
+            earliestNextFireTick.forEach((uuid,at) -> ticks.addProperty(uuid.toString(),encodeTick(at)));
+            var row=new JsonObject();
+            row.add("earliestNextFireTick",ticks);
+            return row;
+        }
+        private void restore(JsonObject ticks) {
+            for (var key:ticks.keySet()) earliestNextFireTick.merge(UUID.fromString(key),tick(ticks,key),Math::max);
         }
     }
     private final RoundClock roundClock = new RoundClock();
@@ -149,6 +159,8 @@ public final class BombardmentManager implements BombardService {
     public JsonArray snapshot() {
         var saved = new JsonArray();
         var gson = new Gson();
+        // Keep the same orders partition, including when every mission has stopped or only walls fired.
+        if (!roundClock.earliestNextFireTick.isEmpty()) saved.add(roundClock.snapshot());
         for (Progress p : orders.values()) saved.add(gson.toJsonTree(p));
         return saved;
     }
@@ -156,6 +168,11 @@ public final class BombardmentManager implements BombardService {
         require(orders.isEmpty());
         var gson = new Gson();
         for (var row : saved) {
+            if (row.getAsJsonObject().has("earliestNextFireTick")) {
+                require(row.getAsJsonObject().size()==1);
+                roundClock.restore(object(row.getAsJsonObject(),"earliestNextFireTick"));
+                continue;
+            }
             Progress p = gson.fromJson(row, Progress.class);
             require(p.m.limit > 0 && p.m.limit <= 20 && p.round > 0 && p.round <= p.m.limit + 1
                     && Collections.disjoint(p.pending, p.paid)

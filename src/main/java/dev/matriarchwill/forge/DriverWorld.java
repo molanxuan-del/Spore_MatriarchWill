@@ -35,6 +35,7 @@ final class DriverWorld extends RuntimeWorld implements BombardmentManager.Weapo
         BlockPos nest;
         long ready, balance;
         boolean linked = true, witnessed = true, spectator;
+        List<MentalDomainScanner.Item> inventory = List.of();
         String dimension=DIMENSION;
         Actor(String ref, String type, int id, long now, Point point, String reign) {
             this.reign=reign;
@@ -80,8 +81,8 @@ final class DriverWorld extends RuntimeWorld implements BombardmentManager.Weapo
         require(!installed);
         installed = true;
         if (!Objects.equals(body,auth.owner())) seed();
-        stack.perception.domainPlayers(() -> List.of("p1"),
-                player -> player instanceof Actor a && !a.spectator && a.dimension.equals(auth.dimension()));
+        stack.perception.domainPlayers(() -> actors.values().stream().filter(this::player).map(a -> a.ref).toList(),
+                player -> player instanceof Actor a && player(a) && !a.spectator && a.dimension.equals(auth.dimension()));
         refresh(false);
     }
     private void seed() {
@@ -147,14 +148,15 @@ final class DriverWorld extends RuntimeWorld implements BombardmentManager.Weapo
     @Override public SpeciesClassification classify(Object actor) {
         return SporeCapabilityCatalog.classify(actor instanceof Actor a ? a.type : "unknown");
     }
+    private boolean player(Actor a) { return a.type.equals("minecraft:player") && actors.get(a.ref)==a; }
     @Override public boolean isInMatriarchMentalDomain(Object queen,Object target) {
         return isAvailable() && queen instanceof Actor q && q==actors.get("queen")
-                && target instanceof Actor p && p==actors.get("p1") && !p.spectator && q.dimension.equals(p.dimension)
+                && target instanceof Actor p && player(p) && !p.spectator && q.dimension.equals(p.dimension)
                 && Math.abs(q.point.x()-p.point.x())<=256 && Math.abs(q.point.z()-p.point.z())<=256
                 && Math.abs(q.point.y()-p.point.y())<=64;
     }
     @Override public boolean wearsMentalProtectionHelmet(Object target) {
-        return !isAvailable() || target != actors.get("p1") || !actors.get("p1").linked;
+        return !isAvailable() || !(target instanceof Actor a) || !player(a) || !a.linked;
     }
     @Override public boolean visible(Object eye,Object player) {
         return isAvailable() && eye instanceof Actor a && a.linked && player instanceof Actor target
@@ -167,8 +169,8 @@ final class DriverWorld extends RuntimeWorld implements BombardmentManager.Weapo
         return new SeeThroughEvaluator.Visible("offline",20,20,List.of(),empty,empty,Collections.nCopies(4,empty));
     }
     @Override MentalDomainScanner.Inventory inventory() {
-        return target -> target instanceof Actor a && a==actors.get("p1")
-                ? new MentalDomainScanner.Sample(a.point.x(),a.point.y(),a.point.z(),List.of()) : null;
+        return target -> target instanceof Actor a && player(a)
+                ? new MentalDomainScanner.Sample(a.point.x(),a.point.y(),a.point.z(),a.inventory) : null;
     }
     @Override SeeThroughEvaluator.Sight sight() { return this; }
     @Override VisionDesk.Renderer localRenderer() { return null; } // No physical client in the driver.
@@ -229,8 +231,16 @@ final class DriverWorld extends RuntimeWorld implements BombardmentManager.Weapo
     }
     @Override public List<String> nativeCandidates(String pool) {
         if (!"spore:random".equals(pool)) return List.of();
-        return List.of("spore:inf_human","spore:inf_villager","spore:knight").stream()
-                .filter(this::discovered).toList();
+        return List.of("spore:inf_human","spore:inf_villager","spore:knight");
+    }
+    @Override public void recordDiscoveredFromSuccession(String species,String source,String successor,long tick) {
+        var old=actors.get(source);
+        var child=actors.get(successor);
+        if (tick!=now || !stack.active() || old==null || child==null || old==child || !old.linked
+                || !old.dimension.equals(child.dimension) || !auth.dimension().equals(child.dimension)
+                || !old.reign.equals(stack.scope.queenEpoch()) || !child.reign.equals(old.reign)) return;
+        stack.perception.recordDiscoveredFromSuccession(species,new PerceptionEngine.DiscoveryProof(
+                stack.scope,child.incarnation,child.type,entity(successor).orElse(null)==child,true));
     }
     @Override public dev.matriarchwill.hatch.ProductionManager.Landing resolveLanding(DeploymentQuoter.Plan p,int line) {
         Object owner=entity(p.site().producer()).orElse(null);
@@ -358,11 +368,12 @@ final class DriverWorld extends RuntimeWorld implements BombardmentManager.Weapo
         if (now>=unlinkTick) actors.get("u1").linked=false;
         var units=new ArrayList<PerceptionEngine.Unit>();
         for (var a : actors.values()) {
+            if (!a.linked) stack.legion.disconnected(a.ref);
             if (a.type.equals("spore:proto"))
                 stack.minds.sample(new MindNetworkManager.Sample(a.ref,a.ref,DIMENSION,a.block(),a.linked,false,a.balance,0,now));
             if (a.type.equals("spore:cradle")) stack.production.cradle(a.ref,
                     a.linked && a.reign.equals(stack.scope.queenEpoch()) && isLoaded(this,a.block()));
-            if (a.ref.equals("p1")) continue;
+            if (player(a)) continue;
             String node = a.point.x()<0 ? "m2" : "m1";
             boolean seen=a.linked && a.witnessed && List.of("queen","m1","m2","u1","v1").stream()
                     .map(actors::get).filter(Objects::nonNull).anyMatch(eye -> eye!=a && eye.linked
@@ -384,7 +395,11 @@ final class DriverWorld extends RuntimeWorld implements BombardmentManager.Weapo
             if (now-carrier.born<20) continue;
             if (stack.production.beforeProduct(carrier.ref,entry.getValue(),false)) {
                 var child=add("u"+(serial+1),entry.getValue(),carrier.point);
-                stack.production.recordProduct(carrier.ref,child.ref,child.type,now);
+                stack.production.recordProduct(carrier.ref,child.incarnation.toString(),child.ref,child.type,now);
+                stack.production.deliveries().delivery(carrier.ref).filter(d -> d.product().equals(child.ref)
+                        && d.species().equals(entry.getValue())).ifPresent(d -> stack.perception.recordDiscoveredFromHatch(
+                        d.species(),new PerceptionEngine.DiscoveryProof(stack.scope,child.incarnation,child.type,
+                                entity(child.ref).orElse(null)==child,carrier.reign.equals(stack.scope.queenEpoch()))));
             }
             actors.remove(carrier.ref);
             carriers.remove(carrier.ref);

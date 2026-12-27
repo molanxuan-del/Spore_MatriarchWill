@@ -22,6 +22,21 @@ public final class DeploymentQuoter {
     }
     public interface Catalog {
         UnitTier tier(String species);
+        /** Spore 2.2.1b VariantKeeper.amountOfMutations and the corresponding enum IDs, all zero-based. */
+        default boolean validVariant(String species,int value) {
+            int count=switch (species) {
+                case "spore:braurei","spore:delusioner","spore:inf_pillager" -> 2;
+                case "spore:inf_hazmat","spore:scamper","spore:usurper" -> 3;
+                case "spore:umarmed","spore:vigil" -> 4;
+                case "spore:bairn","spore:busser","spore:chemist","spore:conductor","spore:gargoyle",
+                        "spore:griefer","spore:howler","spore:naiad","spore:protector","spore:slasher",
+                        "spore:spitter","spore:thorn" -> 5;
+                case "spore:inf_villager","spore:inf_diseased_villager" -> 7;
+                case "spore:inf_player" -> 9;
+                default -> 0;
+            };
+            return value>=0 && value<count;
+        }
         default boolean discovered(String species) { return true; }
         default boolean available(OrganKind kind,String species) { return true; }
         /** A stable draw for this request from a prepriced pool. No world probes or RNG mutation. */
@@ -46,6 +61,31 @@ public final class DeploymentQuoter {
                 center=pos;
                 local=!"queen".equals(site.producer);
             }
+        }
+        /** Old program prices carried no route. Only upgrade an already funded zero-loss core placement. */
+        Plan upgrade() {
+            var d=price.details();
+            if (d.has("zone_tier") || !"program".equals(mode()) || local || center==null
+                    || d.has("out_of_range_b") && amount(d,"out_of_range_b")!=0
+                    || d.has("out_of_range_e") && amount(d,"out_of_range_e")!=0
+                    || d.has("distance_surcharge_b") && amount(d,"distance_surcharge_b")!=0
+                    || price.costE()!=Math.addExact(Math.multiplyExact((long)count,extraE),
+                            d.has("placement_e")?amount(d,"placement_e"):0)
+                    || !center.equals(site.center) || d.has("in_coverage") && !flag(d,"in_coverage")
+                    || d.has("loss_ratio") && d.get("loss_ratio").getAsBigDecimal().signum()!=0
+                    || price.costB()!=Math.addExact(Math.multiplyExact((long)count,Math.addExact(baseB,extraB)),
+                            d.has("placement_b")?amount(d,"placement_b"):0)) return this;
+            d.addProperty("in_coverage",true);
+            d.addProperty("zone_tier","queen_core");
+            d.addProperty("route_mode","direct");
+            d.addProperty("relay_hops",0);
+            d.addProperty("distance_blocks",0);
+            d.addProperty("loss_ratio",0);
+            d.addProperty("distance_surcharge_b","0");
+            if (!d.has("placement_b")) d.addProperty("placement_b","0");
+            var upgraded=new ToolQuote(price.costB(),price.costE(),price.heatDelta(),price.expiresTick(),price.error(),d);
+            return new Plan(kind,site,pos,species,variant,template,version,count,baseB,extraB,extraE,durationTicks,
+                    upgraded,farMultiplier,farMinimum,center,radius,local);
         }
         public String mode() { return string(price.details(),"placement_mode"); }
         public boolean directedWomb() { return kind==OrganKind.RECONSTRUCTOR && carrier(); }
@@ -124,20 +164,41 @@ public final class DeploymentQuoter {
         if (!(core?"queen_core":remote?"mind_zone":"out_of_range").equals(string(details,"zone_tier"))) return false;
         return !remote || minds.route(vault,at,g).lossRatio().compareTo(details.get("loss_ratio").getAsBigDecimal())==0;
     }
-    private record Draw(String epoch,String request,String pool) {}
-    private final Map<Draw,String> draws=new LinkedHashMap<>();
-    private String draw(ToolContext c,String pool) {
-        var choices=catalog.nativeCandidates(pool).stream().filter(java.util.Objects::nonNull)
+    private record Draw(dev.matriarchwill.core.Envelope.ReignScopes scope,String request,String pool) {}
+    private record Offer(Draw draw,String token,String choice,Site site,JsonObject placement,int count,
+                         long b,long e,float heat,long expires,boolean quoted) {}
+    private final Map<Draw,Offer> offers=new LinkedHashMap<>();
+    private Offer offer(ToolContext c,String pool,String variant,Site site,JsonObject args,int count) {
+        if ("random".equals(variant)) {
+            var same=offers.get(new Draw(c.scopes(),c.request().requestId(),pool));
+            if (same!=null || "quote".equals(string(args,"action"))) return same;
+            // Existing clients repeat variant=random. Reuse their most recent matching quote.
+            Offer latest=null;
+            for (var o:offers.values()) if (o.draw.scope.equals(c.scopes()) && o.draw.pool.equals(pool)
+                    && o.quoted && o.site.equals(site) && o.count==count && o.placement.equals(object(args,"placement")))
+                latest=o;
+            return latest;
+        }
+        return offers.values().stream().filter(o -> o.token.equals(variant) && o.draw.scope.equals(c.scopes())
+                && o.draw.pool.equals(pool)).findFirst().orElseThrow(()->new ProtocolException(PublicError.STALE_ORDER));
+    }
+    void consume(Plan plan) {
+        var d=plan.price.details();
+        if (d.has("quote_token")) offers.values().removeIf(o -> o.token.equals(string(d,"quote_token")));
+    }
+    java.util.List<String> candidates(String pool) {
+        return catalog.nativeCandidates(pool).stream().filter(java.util.Objects::nonNull)
                 .filter(s->switch (catalog.tier(s)) {
                     case NORMAL,EVOLVED,HYPER,SPECIAL -> true;
                     default -> false;
-                }).distinct().sorted().toList();
+                }).toList();
+    }
+    private String draw(String pool,Offer offer) {
+        var choices=candidates(pool);
         if (choices.isEmpty()) throw new ProtocolException(PublicError.CAPABILITY_UNAVAILABLE);
-        var key=new Draw(c.scopes().queenEpoch(),c.request().requestId(),pool);
-        String choice=draws.computeIfAbsent(key,k->choices.get(Math.floorMod(k.hashCode(),choices.size())));
-        if (!choices.contains(choice)) throw new ProtocolException(PublicError.STALE_ORDER);
-        if (draws.size()>256) draws.remove(draws.keySet().iterator().next());
-        return choice;
+        if (offer==null) return choices.get(java.util.concurrent.ThreadLocalRandom.current().nextInt(choices.size()));
+        if (!choices.contains(offer.choice)) throw new ProtocolException(PublicError.STALE_ORDER);
+        return offer.choice;
     }
     public Plan plan(ToolContext c, JsonObject a, Site site, int count, boolean local) {
         require(count >= 1 && count <= 32);
@@ -157,10 +218,15 @@ public final class DeploymentQuoter {
         });
         String species = a.has("species") ? string(a,"species") : null;
         String variant = a.has("variant") ? string(a,"variant") : null;
-        String nativePool="random".equals(variant) ? species : null;
-        if (variant!=null && !"random".equals(variant)) {
+        boolean random="random".equals(variant) || variant!=null && variant.startsWith("random:");
+        if (carrier && species!=null && !random && !catalog.discovered(species))
+            throw new ProtocolException(PublicError.NOT_AVAILABLE);
+        String nativePool=random ? species : null;
+        Offer offer=null;
+        if (variant!=null && !random) {
             require(variant.matches("[0-9]{1,10}"));
-            require(Long.parseLong(variant)<=Integer.MAX_VALUE);
+            require(Long.parseLong(variant)<=Integer.MAX_VALUE && kind!=OrganKind.SINKER && !shell && (!carrier || species!=null)
+                    && catalog.validVariant(carrier?species:kind.id(),Integer.parseInt(variant)));
         }
         String template = a.has("template_id") ? id(a,"template_id") : null;
         Integer version = a.has("template_ver") ? integer(a,"template_ver") : null;
@@ -168,12 +234,13 @@ public final class DeploymentQuoter {
         int base, durationTicks = 0, unitE = 0, extra = 0;
         if (carrier) {
             require(species != null);
-            if ("random".equals(variant)) {
-                require(template == null);
-                species = draw(c,species);
+            if (random) {
+                require(template == null && kind==OrganKind.VERVA);
+                offer=offer(c,species,variant,site,a,count);
+                species = draw(species,offer);
                 variant = null;
             }
-            if (!catalog.discovered(species)) throw new ProtocolException(PublicError.NOT_AVAILABLE);
+            if (!catalog.discovered(species) && !(random && g.blindSpeciesDiscovery())) throw new ProtocolException(PublicError.NOT_AVAILABLE);
             UnitTier tier = catalog.tier(species);
             require(!directed || tier == UnitTier.CALAMITY);
             base = unitPrice(tier,g);
@@ -194,7 +261,7 @@ public final class DeploymentQuoter {
                 kind = OrganKind.RECONSTRUCTOR;
             }
         } else {
-            require(species == null && template == null && !"random".equals(variant));
+            require(species == null && template == null && !random);
             base = organPrice(kind,g);
             if (kind==OrganKind.SINKER) unitE=g.costOrganSinkerE();
             else if (shell) unitE = g.wombUnitE();
@@ -246,7 +313,20 @@ public final class DeploymentQuoter {
         long until = c.request().expiresTick();
         var details = new JsonObject();
         details.addProperty("placement_mode",mode);
-        if (nativePool!=null) details.addProperty("native_pool",nativePool);
+        if (nativePool!=null) {
+            float heat=(float)(e/(double)FIXED_SCALE*g.heatPerEnergy());
+            if (offer==null) {
+                var draw=new Draw(c.scopes(),c.request().requestId(),nativePool);
+                offer=new Offer(draw,"random:"+java.util.UUID.randomUUID(),species,site,placement.deepCopy(),count,b,e,heat,until,action.equals("quote"));
+                offers.put(draw,offer);
+                if (offers.size()>256) offers.remove(offers.keySet().iterator().next());
+            } else if (c.nowTick()>=offer.expires || !site.equals(offer.site) || !placement.equals(offer.placement)
+                    || count!=offer.count || b!=offer.b || e!=offer.e || heat!=offer.heat)
+                throw new ProtocolException(PublicError.STALE_ORDER);
+            until=Math.min(until,offer.expires);
+            details.addProperty("native_pool",nativePool);
+            details.addProperty("quote_token",offer.token);
+        }
         if (mode.equals("area")) {
             details.add("center",object(placement,"pos").deepCopy());
             details.addProperty("radius",radius);
@@ -270,7 +350,7 @@ public final class DeploymentQuoter {
         details.addProperty("quote_expires_tick",encodeTick(until));
         details.addProperty("count",count);
         if (carrier) {
-            details.addProperty("species",species);
+            details.addProperty("species",catalog.discovered(species)?species:"unknown");
             if (kind==OrganKind.RECONSTRUCTOR) {
                 details.addProperty("requires_shell",true);
                 details.addProperty("native_maturation",true);

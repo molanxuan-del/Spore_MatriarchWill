@@ -87,7 +87,8 @@ public final class LaneIAssemblyTest {
             assert ok(a,"read_intel","again","{'mode':'events','event_ids':['damage1']}").chargedE()==0;
             for (String op:List.of("capture_image","read_image")) {
                 var r=send(a,op,op,op.startsWith("capture") ? "{'unit_ref':'u1'}" : "{'image_id':'missing'}",3);
-                assert !r.accepted() && r.error()==PublicError.RENDERER_UNAVAILABLE && r.chargedE()==0 && r.heatDelta()==0;
+                var expected=op.equals("capture_image") ? PublicError.RENDERER_UNAVAILABLE : PublicError.NOT_AVAILABLE;
+                assert !r.accepted() && r.error()==expected && r.chargedE()==0 && r.heatDelta()==0 : r.toJson();
             }
             ok(a,"query_minds","nodes","{}");
             ok(a,"transfer_biomass","tx","{'transfers':[{'from':'vault','to':'m1','amount_b':'120001'}]}");

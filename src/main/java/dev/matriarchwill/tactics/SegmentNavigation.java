@@ -18,14 +18,20 @@ public final class SegmentNavigation {
                 || mob.getMoveControl() instanceof FlyingMoveControl;
     }
     public static Path propose(Mob mob,Point destination) {
+        return propose(mob,destination,new WaypointPlanner.FlightSteps());
+    }
+    public static Path propose(Mob mob,Point destination,WaypointPlanner.FlightSteps steps) {
         var nav=mob.getNavigation();
         var level=mob.level();
         var here=new Point(mob.getX(),mob.getY(),mob.getZ());
-        var step=WaypointPlanner.step(here,destination,mob.getAttributeValue(Attributes.FOLLOW_RANGE));
+        boolean flight=flying(mob);
+        double range=mob.getAttributeValue(Attributes.FOLLOW_RANGE);
+        if (!flight) steps.reset();
+        var step=flight ? steps.candidate(here,destination,range) : WaypointPlanner.step(here,destination,range);
+        if (!WaypointPlanner.advances(here,step,destination)) return null;
         var block=BlockPos.containing(step.x(),step.y(),step.z());
         if (level.isOutsideBuildHeight(block) || !level.getWorldBorder().isWithinBounds(block)
                 || !level.getChunkSource().hasChunk(block.getX()>>4,block.getZ()>>4)) return null;
-        boolean flight=flying(mob);
         if (!flight) {
             var column=block;
             var y=WaypointPlanner.ground(block.getY(),height -> {

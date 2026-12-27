@@ -164,7 +164,6 @@ public final class OwnDamageCapture implements AutoCloseable {
         if (state.isAir()) return;
         float strength = state.getDestroySpeed(blocks, pos);
         if (!Float.isFinite(strength)) return;
-        boolean protectedBlock = adapters.isProtectedBlock(level, block, owner);
         var projectileType = ForgeRegistries.ENTITY_TYPES.getKey(shot.getType());
         if (projectileType == null) return;
         dev.matriarchwill.compat.PassiveCompat.observeBlockContact(level.getBlockEntity(pos),null);
@@ -173,8 +172,13 @@ public final class OwnDamageCapture implements AutoCloseable {
                 () -> !event.isCanceled() && switch (event.getImpactResult()) {
                     case DEFAULT, STOP_AT_CURRENT, STOP_AT_CURRENT_NO_DAMAGE -> true;
                     case SKIP_ENTITY -> false;
-                },
-                () -> protectedBlock ? ContactOutcome.PROTECTED : ContactOutcome.RESISTED);
+                });
+    }
+
+    /** Event identity and hit position must come directly from the associated native write. */
+    public boolean confirmWrite(Object event, WorldBridgePort.BlockPos pos, ContactOutcome result) {
+        world.requireMainThread();
+        return ACTIVE.get() == this && contacts.confirmWrite(event,pos,clock.getAsLong(),result);
     }
 
     /** Flush native evidence before QueenCore performs the sole perception delivery pass. */
