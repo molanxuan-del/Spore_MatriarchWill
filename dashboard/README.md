@@ -2,7 +2,7 @@
 
 直接打开 HTML，导入 sample-replay.jsonl，拖动滑条逐帧查看。每行一份公开 JSON 快照，最大 8 MiB。仅使用公开字段，数值按固定比例 120000 换算，未报告字段显示横线。触手按数组顺序显示，守恒使用原始定点整数相加。热量没有 heat_cap 时以 100 作为显示刻度。样例仅演示界面，不代表游戏已发布全部字段。
 
-Node 侧 readDeskPanels(chunk, previous) 接受对象或完整 JSONL 行。普通快照替换旧值，独立 op 事件保留最近 200 条。HTML 内嵌 format.cjs 和 viewer.mjs，修改后同步脚本，再运行 node dashboard/test.mjs 检查一致性。
+Node 侧 readDeskPanels(chunk, previous) 接受对象或完整 JSONL 行。快照提供当时的面板，工具与停止事件沿用最近一帧，时间线保留最近 200 条。Agent 最多保存 256 行、1 MiB 的公开回放，滑条拖到最右恢复实时刷新。缺少快照号、军令阶段或实发轮次时不推算。HTML 内嵌 format.cjs 和 viewer.mjs，修改后同步脚本，再运行 node dashboard/test.mjs 检查一致性。
 
 总仓卡同时展示孵化槽占用与上限、队列长度、生效和休眠摇篮数、每分钟维护精力，以及最近一次回收的实际返还与释放的维护额。缩槽不打断已有孵化，因此占用可能短时超过上限。只接收公开汇总，不读取器官身份、私有回执或队列内容。
 

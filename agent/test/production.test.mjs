@@ -144,3 +144,73 @@ test('CoreDriver: actual mixed queue survives the 200-tick request deadline, dis
   assert.equal(done.vault_reserved_b, '0')
   assert.equal((await exit)[0], 0)
 })
+
+test('CoreDriver: real bridge delivers 37 effective takeover ticks, Sinker and snapshot receipts', {
+  skip: !(java && gson) && 'Set MW_TEST_JAVA and MW_TEST_GSON', timeout: 30000
+}, async t => {
+  const { bridge, exit } = await openDriver(t, 12, 260)
+  const tools = new Map(createTools({bridge}).map(tool => [tool.name,tool]))
+  const tool = async (op,id,args) => (await tools.get(op).execute(id,args)).details
+  const state = await bridge.snapshot('state')
+  assert.equal(state.query_caps_e.get_units,'0')
+  assert.equal(state.query_caps_e.read_image,'960000')
+  assert.equal(state.balance.heat_readable,true)
+  const mine = await tool('deploy_and_produce','mine',{action:'deploy_organ',kind:'sinker',placement})
+  assert.equal(mine.charged_b,'3000000')
+  assert.equal(mine.charged_e,'240000')
+  const remove = {action:'recycle_organ', unit_ref:mine.private_result.entity_ref}
+  assert.equal((await tool('deploy_and_produce','salvage',remove)).private_result.refunded_b,'1800000')
+  assert.equal((await tool('deploy_and_produce','duplicate',remove)).accepted,false)
+  const directory = await tool('read_intel','mental',{mode:'mental_domain'})
+  assert.equal(directory.private_result.targets[0].target_ref,'p1')
+  const selected = await tool('manage_force','snapshot',{action:'select_snapshot',unit_refs:['u2']})
+  const formation = await tool('order_force','snapshotOrder',{order_type:'guard',scope:{snapshot_id:selected.private_result.snapshot_id}})
+  assert(formation.accepted)
+  const command = await tool('order_force','take',{order_type:'guard',scope:{unit_refs:['u3']},takeover_ticks:37})
+  assert.equal(command.charged_e,'0')
+  assert.equal(command.heat_delta,0)
+  const {order_id,end_tick} = command.private_result
+  await until(async () => BigInt((await bridge.verifySession()).tick) >= BigInt(end_tick))
+  const status = await tool('order_status','report',{action:'battle_log',order_id})
+  const receipt = status.private_result.orders[0]
+  assert.equal(receipt.controlled_ticks,37)
+  assert.equal(receipt.takeover_e,'222000')
+  assert(Math.abs(receipt.takeover_heat-11.1)<0.0001)
+  const desk = readDeskPanels(await readFile(join(bridge.dir, 'desk.json'),'utf8'))
+  const snapshot = desk.forces.find(x=>x.state==='snapshot')
+  assert(snapshot.snapshot_id && !snapshot.team_ref)
+  assert(desk.orders.some(row=>row.snapshot_id === snapshot.snapshot_id && row.arrived_count===1 && row.blocked_count===0))
+  assert.equal(desk.vent_heat.heat_readable,true)
+  assert.equal(desk.vent_heat.active_vent_state,'closed')
+  assert(desk.vent_heat.cooling_per_sec>=3)
+  const single = await tool('order_force','one',{order_type:'guard',scope:{unit_refs:['u3']},takeover_ticks:1})
+  assert(single.accepted)
+  const one = await tool('order_status','tick',{action:'status',order_id:single.private_result.order_id})
+  assert.equal(one.private_result.orders[0].controlled_ticks,1)
+  assert.equal((await exit)[0],0)
+})
+
+test('CoreDriver: ordinary 200-block march outlives the notice window, no takeover and explicit cancellation', {
+  skip: !(java && gson) && 'Set MW_TEST_JAVA and MW_TEST_GSON', timeout: 30000
+}, async t => {
+  const { bridge, exit } = await openDriver(t, 8, 380)
+  const tools = new Map(createTools({bridge}).map(tool => [tool.name,tool]))
+  const send = async (op,id,args) => (await tools.get(op).execute(id,args)).details
+  const march = await send('order_force','march',{order_type:'march',scope:{unit_refs:['u1']},
+    destination:{pos:{x:212,y:64,z:6}}})
+  assert.equal(march.accepted,true)
+  assert.equal(march.charged_e,'480000')
+  const {order_id,start_tick,end_tick} = march.private_result
+  assert(BigInt(end_tick)-BigInt(start_tick)>6000n)
+  await until(async () => BigInt((await bridge.verifySession()).tick)>BigInt(start_tick)+202n)
+  const status = await send('order_status','progress',{action:'status',order_id})
+  const order = status.private_result.orders[0]
+  assert.equal(order.members_summary.arrived,1)
+  assert.equal(order.members_summary.blocked,0)
+  assert.equal(order.controlled_ticks,undefined)
+  const cancel=await send('order_status','stop',{action:'cancel',order_id,expected_rev:order.rev})
+  assert.equal(cancel.accepted,true)
+  const closed=await send('order_status','ended',{action:'status',order_id})
+  assert.equal(closed.private_result.orders[0].state,'cancelled')
+  assert.equal((await exit)[0],0)
+})

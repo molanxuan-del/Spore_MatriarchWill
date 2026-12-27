@@ -7,6 +7,7 @@ import net.minecraft.world.entity.Entity;
 import java.util.*;
 import java.util.function.*;
 import static dev.matriarchwill.core.Protocol.*;
+import static dev.matriarchwill.config.GovernanceSnapshot.toFixed;
 
 /** Spore's stores use whole ints. Persist the fractional carry with each incarnation. */
 public final class NativeAccounts implements MindNetworkManager.Accounts, ProtoIncome.Access {
@@ -15,6 +16,60 @@ public final class NativeAccounts implements MindNetworkManager.Accounts, ProtoI
     private final LongSupplier tick;
     private final Map<String,Long> fractional = new HashMap<>();
     private final Set<String> frozen = new HashSet<>();
+    public record ConstructorReceipt(String route,String source,String carrier,long tick,Long beforeB,Long afterB,
+                                     Long debitedB,String status) {}
+    public record Audit(Set<String> frozen,List<ConstructorReceipt> constructors) {
+        public Audit { frozen=Set.copyOf(frozen); constructors=List.copyOf(constructors); }
+    }
+    private final Map<String,ConstructorReceipt> constructors=new LinkedHashMap<>();
+    public Audit audit() { return new Audit(frozen,List.copyOf(constructors.values())); }
+    @Override public boolean frozen(String ref) { return frozen.contains(ref); }
+    @Override public com.google.gson.JsonObject auditState() {
+        return new com.google.gson.Gson().toJsonTree(audit()).getAsJsonObject();
+    }
+    @Override public void restoreAudit(com.google.gson.JsonObject state) {
+        if (state.size()==0) return;
+        var saved=new com.google.gson.Gson().fromJson(state,Audit.class);
+        saved.frozen.forEach(ref->frozen.add(id(ref)));
+        saved.constructors.forEach(row->constructors.putIfAbsent(row.carrier,row));
+    }
+    public ConstructorReceipt constructor(Object parent,String source,String carrier,int fee,boolean added) {
+        require(source!=null && carrier!=null && fee>=0);
+        var prior=constructors.get(carrier);
+        if (prior!=null) return prior;
+        return settleConstructor(source,carrier,fee,added,read(parent,IncomeSource.MIND),this);
+    }
+    ConstructorReceipt settleConstructor(String source,String carrier,int fee,boolean added,
+                                          ProtoIncome.Observation sample,MindNetworkManager.Accounts store) {
+        require(source!=null && carrier!=null && fee>=0);
+        var existing=constructors.get(carrier);
+        if (existing!=null) return existing;
+        Long before=sample==null?null:balance(sample.ref(),sample.points());
+        Long after=before,paid=0L;
+        String status;
+        if (!added) status="not_added";
+        else if (frozen.contains(source)) status="frozen";
+        else if (sample==null || !source.equals(sample.ref()) || sample.dormant()) status="not_available";
+        else if (sample.points()<fee) status="insufficient";
+        else {
+            long requested=toFixed(fee);
+            try {
+                if (fee==0 || store.commit(Map.of(source,before),Map.of(source,before-requested))) {
+                    after=before-requested;
+                    paid=requested;
+                    status="paid";
+                } else status="not_debited";
+            } catch (RuntimeException | LinkageError uncertain) {
+                frozen.add(source);
+                after=null;
+                paid=null;
+                status="pending_review";
+            }
+        }
+        var row=new ConstructorReceipt("proto_constructor",source,carrier,tick.getAsLong(),before,after,paid,status);
+        constructors.put(carrier,row);
+        return row;
+    }
     public NativeAccounts(Function<String,Entity> resolve, Function<Entity,String> authorized, LongSupplier tick) {
         this.resolve=resolve; this.authorized=authorized; this.tick=tick;
     }
@@ -54,8 +109,10 @@ public final class NativeAccounts implements MindNetworkManager.Accounts, ProtoI
         Entity e = (Entity)source;
         try {
             change(e,-1,kind);
-            return points(e)==expected-1;
-        } catch (ReflectiveOperationException failure) { frozen.add(sample.ref()); return false; }
+            int actual=points(e);
+            if (actual!=expected && actual!=expected-1) frozen.add(sample.ref());
+            return actual==expected-1;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { frozen.add(sample.ref()); return false; }
     }
     public long balance(String ref, int points) {
         require(points >= 0);
@@ -83,14 +140,14 @@ public final class NativeAccounts implements MindNetworkManager.Accounts, ProtoI
             }
             after.forEach((ref,b) -> fractional.put(ref,b%FIXED_SCALE));
             return true;
-        } catch (ReflectiveOperationException | RuntimeException failed) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failed) {
             for (var ref : touched) {
                 Entity e = entities.get(ref);
                 try {
                     int original = (int)(before.get(ref)/FIXED_SCALE);
                     change(e,original-points(e),IncomeSource.MIND);
                     if (points(e)!=original) frozen.add(ref);
-                } catch (ReflectiveOperationException | RuntimeException uncertain) { frozen.add(ref); }
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError uncertain) { frozen.add(ref); }
             }
             if (!Collections.disjoint(frozen,touched)) throw new ProtocolException(PublicError.PENDING_REVIEW);
             return false;

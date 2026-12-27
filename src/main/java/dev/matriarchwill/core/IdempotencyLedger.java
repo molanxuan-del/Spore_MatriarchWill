@@ -10,7 +10,11 @@ import static dev.matriarchwill.core.Protocol.*;
 /** One server thread, private save only. Never evict a debit just because the agent is busy. */
 public final class IdempotencyLedger {
     private record Key(String world, String queen, String id) {}
-    private record Entry(String fingerprint, ToolResult result) {}
+    private record Entry(String fingerprint, ToolResult result, boolean pruned) {}
+    // Keep the immutable debit/fingerprint forever. Only recent payloads may be re-authorized.
+    static final int MAX_DETAILS = 128;
+    static final long DETAIL_TICKS = 1200;
+    private final LinkedHashSet<Key> details = new LinkedHashSet<>();
     private final Map<Key, Entry> tickets = new LinkedHashMap<>();
     private final Map<Key, Integer> revisions = new HashMap<>();
     private final Set<Key> frozen = new HashSet<>();
@@ -23,7 +27,7 @@ public final class IdempotencyLedger {
         // A confirmed production queue owns its reservation through the native result.
         // An admission deadline cannot release a live carrier or a pending-review attempt.
         if (outcome.error() == PublicError.PENDING_REVIEW) {
-            freeze(scopes, request.orderId() == null ? request.requestId() : request.orderId());
+            pending(scopes, request, request.orderId() == null ? null : new OrderCursor(request.orderId(), request.expectedRev()), hold);
             return;
         }
         boolean order = request.op().equals("order_force") || request.op().equals("bombard_point");
@@ -37,16 +41,28 @@ public final class IdempotencyLedger {
 
     /** Expire before income/admission. Never release a ticket whose native side is still uncertain. */
     void expire(ReignScopes scopes, long now, boolean revoke, java.util.function.Consumer<Lease> cancel) {
+        for (var key : List.copyOf(details)) {
+            var tick = tickets.get(key).result.receivedTick();
+            if (tick == null || now - tick >= DETAIL_TICKS || revoke && key.world.equals(scopes.worldKey())
+                    && key.queen.equals(scopes.queenEpoch())) prune(key);
+        }
         for (var entry : List.copyOf(leases.entrySet())) {
             Key key = entry.getKey();
             Lease lease = entry.getValue();
             if (!key.world.equals(scopes.worldKey()) || !key.queen.equals(scopes.queenEpoch())
                     || !revoke && now < lease.deadline) continue;
+            if (lease.deadline == Long.MAX_VALUE && lease.order != null && needsReview(scopes, lease.order)) continue;
             // The bombardment state machine knows how to preserve only the ambiguous rounds.
             if (lease.order != null && needsReview(scopes, lease.order) && !lease.operation.equals("bombard_point")) continue;
             cancel.accept(lease);
             leases.remove(key);
         }
+    }
+
+    void pending(ReignScopes scope, ToolRequest request, OrderCursor cursor, BudgetReservation hold) {
+        String owner = cursor == null ? request.requestId() : cursor.orderId();
+        freeze(scope, owner);
+        leases.put(key(scope, request.requestId()), new Lease(owner, request.op(), Long.MAX_VALUE, hold));
     }
 
     public void awaitingEntity(ReignScopes scopes, String order) { awaiting.add(key(scopes, order)); }
@@ -83,15 +99,41 @@ public final class IdempotencyLedger {
         return node;
     }
 
-    ToolResult lookup(ReignScopes scopes, String request, String hash) {
-        Entry entry = tickets.get(key(scopes, request));
+    ToolResult lookup(ReignScopes scopes, String request, String hash, long now) {
+        var key = key(scopes, request);
+        Entry entry = tickets.get(key);
         if (entry == null) return null;
         require(entry.fingerprint.equals(hash));
-        return entry.result;
+        var received = entry.result.receivedTick();
+        if (details.contains(key) && (received == null || now - received >= DETAIL_TICKS)) {
+            prune(key);
+            entry = tickets.get(key);
+        }
+        if (!entry.pruned) return entry.result;
+        var error = entry.result.error() == PublicError.PENDING_REVIEW ? PublicError.PENDING_REVIEW : PublicError.NOT_AVAILABLE;
+        return ToolPipeline.rejection(scopes, request, now, error);
     }
 
     void record(ReignScopes scopes, String hash, ToolResult result) {
-        require(tickets.putIfAbsent(key(scopes, result.requestId()), new Entry(hash, result)) == null);
+        insert(key(scopes, result.requestId()), new Entry(hash, result, false));
+    }
+
+    private void insert(Key key, Entry entry) {
+        require(tickets.putIfAbsent(key, entry) == null);
+        if (!entry.pruned && (entry.result.privateResult().size() > 0 || entry.result.publicResult().size() > 0)) {
+            details.add(key);
+            if (details.size() > MAX_DETAILS) prune(details.iterator().next());
+        }
+    }
+
+    private void prune(Key key) {
+        details.remove(key);
+        var entry = tickets.get(key);
+        var r = entry.result;
+        var receipt = new ToolResult(r.sessionEpoch(), r.requestId(), r.accepted(), r.delivered(), r.applied(),
+                r.observed(), r.replay(), r.rev(), r.chargedB(), r.chargedE(), r.heatDelta(), r.receivedTick(),
+                r.deliveredTick(), r.error(), new JsonObject(), new JsonObject());
+        tickets.put(key, new Entry(entry.fingerprint, receipt, true));
     }
 
     public int revision(ReignScopes scopes, String order) {
@@ -116,7 +158,8 @@ public final class IdempotencyLedger {
         tickets.forEach((key, entry) -> {
             var row = row(key);
             row.addProperty("fingerprint", entry.fingerprint);
-            row.add("result", entry.result.toJson());
+            if (entry.pruned) row.addProperty("pruned", true);
+            row.add("result", entry.pruned ? entry.result.toPublicJson() : entry.result.toJson());
             receipts.add(row);
         });
         var orders = new JsonArray();
@@ -168,7 +211,7 @@ public final class IdempotencyLedger {
             var row = item.getAsJsonObject();
             var result = ToolResult.fromJson(object(row, "result"));
             require(result.requestId().equals(id(row, "id")));
-            require(ledger.tickets.putIfAbsent(key(row), new Entry(string(row, "fingerprint"), result)) == null);
+            ledger.insert(key(row), new Entry(string(row, "fingerprint"), result, row.has("pruned") && flag(row,"pruned")));
         }
         for (var item : data.getAsJsonArray("orders")) {
             var row = item.getAsJsonObject();

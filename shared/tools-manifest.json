@@ -297,6 +297,37 @@
       "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order"]
     },
     {
+      "op": "math_sandbox",
+      "group": "B",
+      "layer": "node_local",
+      "description": "纯数学计算或按任期保存算法。支持 let、三元式、有限数字与数组。无游戏权限，零费用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {"type":"string","enum":["eval","save","run","list","delete"]},
+          "name": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "description": {"type":"string","maxLength":160},
+          "params": {"type":"array","items":{"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_]{0,31}$"},"uniqueItems":true,"maxItems":32},
+          "expression": {"type":"string","minLength":1,"maxLength":8192},
+          "inputs": {"type":"object","maxProperties":32,"propertyNames":{"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_]{0,31}$"},"additionalProperties":{"anyOf":[{"type":"number"},{"type":"array","maxItems":1024,"items":{"type":"number"}}]}}
+        },
+        "required": ["action"],
+        "additionalProperties": false,
+        "allOf": [
+          {"if":{"properties":{"action":{"type":"string","enum":["eval","save"]}}},"then":{"required":["expression"]}},
+          {"if":{"properties":{"action":{"type":"string","enum":["save","run","delete"]}}},"then":{"required":["name"]}}
+        ]
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "free",
+      "merged_legacy_ops": [],
+      "public_errors": ["invalid_request","not_available","budget_limit","pending_review"]
+    },
+    {
       "op": "get_units",
       "group": "C",
       "layer": "java_bridge",
@@ -320,9 +351,9 @@
       "requires_renderer": false,
       "default_cost_e": 0,
       "default_cost_b": 0,
-      "pricing_mode": "free",
+      "pricing_mode": "configured_query",
       "merged_legacy_ops": ["get_units"],
-      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order"]
+      "public_errors": ["invalid_request","budget_limit","capability_unavailable","not_available","stale_order"]
     },
     {
       "op": "query_units",
@@ -356,7 +387,7 @@
       "op": "read_intel",
       "group": "C",
       "layer": "java_bridge",
-      "description": "每批 1 精力，复读免费。接触只报手段、结果与粗略硬度。常规看破 4 精力且不含背包，精神领域内无防护头盔才可读位置与背包。",
+      "description": "每批 1 精力，复读免费。接触只报手段、结果与粗略硬度。常规看破 4 精力且不含背包，精神领域内无防护头盔才可读位置与背包。mental_domain 可省略 target_ref 发现合格目标。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -569,7 +600,7 @@
             "properties": {
               "kind": {"type":"string","enum":["local_reinforce","unit_retreat"]},
               "species": {"type":"string","pattern":"^[a-z0-9_.-]+:[a-z0-9_./-]+$","maxLength":128},
-              "count": {"type":"integer","minimum":1,"maximum":2147483647},
+              "count": {"type":"integer","minimum":1,"maximum":10},
               "unit_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
               "rally_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32}
             },
@@ -748,6 +779,8 @@
         "required": ["action"],
         "additionalProperties": false,
         "allOf": [
+          {"if":{"properties":{"action":{"type":"string","enum":["select_snapshot","create_team"]}}},"then":{"oneOf":[{"required":["area"]},{"required":["unit_refs"]}]}},
+          {"not":{"required":["area","unit_refs"]}},
           {
             "if": {"properties":{"action":{"type":"string","enum":["set_rally"]}},"required":["action"]},
             "then": {"required":["pos"]}
@@ -784,6 +817,7 @@
         "type": "object",
         "properties": {
           "order_type": {"type":"string","enum":["march","attack_move","attack_area","focus_targets","guard","retreat","expedition"]},
+          "takeover_ticks": {"type":"integer","minimum":1,"maximum":1200},
           "expedition_mode": {"type":"string","enum":["scout","assault","expand"]},
           "scope": {
             "type": "object",
@@ -831,6 +865,9 @@
         "required": ["order_type","scope"],
         "additionalProperties": false,
         "allOf": [
+          {"if":{"properties":{"order_type":{"type":"string","enum":["march","attack_move","attack_area","retreat","expedition"]}}},"then":{"required":["destination"]}},
+          {"if":{"required":["expedition_mode"]},"then":{"properties":{"order_type":{"const":"expedition"}}}},
+          {"if":{"required":["takeover_ticks"]},"then":{"properties":{"delivery_mode":{"const":"execute"},"scope":{"required":["unit_refs"],"properties":{"unit_refs":{"maxItems":1}}}}}},
           {
             "if": {"properties":{"order_type":{"type":"string","enum":["expedition"]}},"required":["order_type"]},
             "then": {"required":["expedition_mode"]}
@@ -872,16 +909,16 @@
               "x": {"type":"number"},
               "y": {"type":"number"},
               "z": {"type":"number"},
-              "range_min": {"type":"number","minimum":0},
-              "range_max": {"type":"number","minimum":0}
+              "range_min": {"type":"number"},
+              "range_max": {"type":"number"}
             },
             "required": ["kind"],
             "additionalProperties": false,
             "oneOf": [
-              {"properties":{"kind":{"const":"XZ"}},"required":["x","z"],"not":{"required":["y"]}},
-              {"properties":{"kind":{"const":"XY"}},"required":["x","y"],"not":{"required":["z"]}},
-              {"properties":{"kind":{"const":"YZ"}},"required":["y","z"],"not":{"required":["x"]}},
-              {"properties":{"kind":{"const":"XYZ"}},"required":["x","y","z"]}
+              {"properties":{"kind":{"const":"XZ"}},"required":["x","z","range_min","range_max"],"not":{"required":["y"]}},
+              {"properties":{"kind":{"const":"XY"}},"required":["x","y","range_min","range_max"],"not":{"required":["z"]}},
+              {"properties":{"kind":{"const":"YZ"}},"required":["y","z","range_min","range_max"],"not":{"required":["x"]}},
+              {"properties":{"kind":{"const":"XYZ"}},"required":["x","y","z"],"not":{"anyOf":[{"required":["range_min"]},{"required":["range_max"]}]}}
             ]
           },
           "max_rounds": {"type":"integer","minimum":1,"maximum":20},
@@ -941,7 +978,7 @@
           },
           "kind": {
             "type": "string",
-            "enum": ["spore:mound","spore:vigil","spore:usurper","spore:umarmed","spore:braurei","spore:delusioner","spore:verva","spore:reconstructor","spore:cradle","cradle","spore:proto","spore:hivetumor"]
+            "enum": ["spore:mound","spore:vigil","spore:usurper","spore:umarmed","spore:braurei","spore:delusioner","spore:verva","spore:reconstructor","spore:cradle","cradle","spore:proto","spore:hivetumor","spore:sinker","sinker"]
           },
           "species": {"type":"string","pattern":"^[a-z0-9_.-]+:[a-z0-9_./-]+$","maxLength":128},
           "variant": {"type":"string","minLength":1,"maxLength":128},
@@ -1031,7 +1068,7 @@
       "op": "edit_behavior",
       "group": "F",
       "layer": "java_bridge",
-      "description": "查积木和对照复盘免费。微调、增规、高阶分别 6质3精、12质6精、20质10精。定型四倍，可直接立项或补差，不改原生伤害和冷却。",
+      "description": "查积木和对照复盘免费。微调、增规、高阶分别 6质3精、12质6精、20质10精。定型四倍，可直接立项或补差，不改原生伤害和冷却。破障、轰墙可用 specific_blocks 指定 1 至 16 个可见方块 ID 或标签。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1069,8 +1106,20 @@
                     "type": "object",
                     "properties": {
                       "id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
-                      "params": {"type":"object","additionalProperties":true}
+                      "params": {
+                        "type":"object",
+                        "properties":{
+                          "target_preference":{"type":"string","enum":["blocking_only","visible_containers_or_beds","specific_blocks"]},
+                          "target_blocks":{"type":"array","maxItems":16,"items":{"type":"string","pattern":"^#?[a-z0-9_.-]+:[a-z0-9_./-]+$","maxLength":128}}
+                        },
+                        "if":{"required":["target_preference"],"properties":{"target_preference":{"const":"specific_blocks"}}},
+                        "then":{"required":["target_blocks"],"properties":{"target_blocks":{"minItems":1}}},
+                        "else":{"properties":{"target_blocks":{"maxItems":0}}},
+                        "additionalProperties":true
+                      }
                     },
+                    "if":{"properties":{"params":{"anyOf":[{"required":["target_blocks"]},{"required":["target_preference"]}]}}},
+                    "then":{"properties":{"id":{"type":"string","enum":["breach_path","bombard_wall"]}}},
                     "required": ["id","params"],
                     "additionalProperties": false
                   },
@@ -1119,18 +1168,33 @@
       "op": "tune_mutation",
       "group": "F",
       "layer": "java_bridge",
-      "description": "询价免费。未来 20 次抽取按 L 级调整，6L(L+1) 质、2L(L+1) 精，升级补差。全部模板合计最多占 50%。",
+      "description": "询价免费。未来 20 次抽取按 L 级调整，6L(L+1) 质、2L(L+1) 精，升级补差。全部模板合计最多占 50%。可指定定型版本，凭 batch_id 撤回，未抽才退款。",
       "parameters": {
         "type": "object",
         "properties": {
-          "action": {"type":"string","enum":["quote","bias"]},
+          "action": {"type":"string","enum":["quote","bias","withdraw"]},
+          "batch_id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "template_ver": {"type":"integer","minimum":1,"maximum":2147483647},
           "node_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
           "source_species": {"type":"string","const":"spore:inf_human"},
           "target_species": {"type":"string","pattern":"^[a-z0-9_.-]+:[a-z0-9_./-]+$","maxLength":128},
           "template_id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
           "level": {"type":"integer","minimum":1,"maximum":5}
         },
-        "required": ["action","node_ref","source_species","target_species","level"],
+        "required": ["action","node_ref"],
+        "oneOf": [
+          {
+            "properties": {"action":{"type":"string","enum":["quote","bias"]}},
+            "required": ["source_species","target_species","level"],
+            "not": {"required":["batch_id"]},
+            "anyOf": [{"required":["template_id"]},{"not":{"required":["template_ver"]}}]
+          },
+          {
+            "properties": {"action":{"type":"string","const":"withdraw"}},
+            "required": ["batch_id"],
+            "not": {"anyOf":[{"required":["source_species"]},{"required":["target_species"]},{"required":["level"]},{"required":["template_id"]},{"required":["template_ver"]}]}
+          }
+        ],
         "additionalProperties": false
       },
       "mutates_state": true,

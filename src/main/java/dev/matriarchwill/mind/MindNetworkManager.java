@@ -23,6 +23,9 @@ public final class MindNetworkManager implements MindNetworkService {
     /** Atomic compare-and-write for live local accounts, including fractional carry. */
     public interface Accounts {
         boolean commit(Map<String,Long> before, Map<String,Long> after);
+        default JsonObject auditState() { return new JsonObject(); }
+        default void restoreAudit(JsonObject state) {}
+        default boolean frozen(String ref) { return false; }
     }
     public interface Support {
         ToolQuote quote(ToolContext c, Sample node, String ability, JsonObject params);
@@ -88,7 +91,11 @@ public final class MindNetworkManager implements MindNetworkService {
     }
     public record SavedNode(Sample sample, long changed, long transferred,boolean lost) {}
     public record State(String reign, List<SavedNode> nodes, String research, int revision, MindRuleEngine.State rules,
-                        BidirectionalTransferService.State shipments) {
+                        BidirectionalTransferService.State shipments, JsonObject accountAudit) {
+        public State(String reign,List<SavedNode> nodes,String research,int revision,MindRuleEngine.State rules,
+                     BidirectionalTransferService.State shipments) {
+            this(reign,nodes,research,revision,rules,shipments,null);
+        }
         public State { id(reign); nodes=List.copyOf(nodes); }
     }
     public State save(String reign) {
@@ -98,7 +105,7 @@ public final class MindNetworkManager implements MindNetworkService {
             saved.add(new SavedNode(new Sample(s.ref,s.region,s.dimension,s.pos,s.linked,s.dormant,n.balance,
                     Math.min(n.balance,s.reserved),s.tick),n.changed,n.transferred,n.lost));
         }
-        return new State(reign,saved,research,revision,rules.save(),transfers.save());
+        return new State(reign,saved,research,revision,rules.save(),transfers.save(),accounts.auditState());
     }
     /** Saved balances remain stale until the same incarnation has been sampled live. */
     public void restore(String reign, State state) {
@@ -113,8 +120,10 @@ public final class MindNetworkManager implements MindNetworkService {
             offline(n.sample.ref);
         }
         if (state.reign.equals(reign)) {
+            if (state.accountAudit!=null) accounts.restoreAudit(state.accountAudit.deepCopy());
             research=state.research;
             revision=state.revision;
+            rules.generation(reign,0);
             rules.restore(state.rules);
             if (state.shipments!=null) transfers.restore(state.shipments);
         }
@@ -126,13 +135,17 @@ public final class MindNetworkManager implements MindNetworkService {
         node.loaded = true;
         node.balance = value.balance;
     }
+    public boolean hasNode(String ref) { return nodes.containsKey(ref); }
     public void offline(String ref) {
         var node = nodes.get(ref);
         if (node != null) node.loaded = false;
+        latestAlert.remove(ref);
+        rules.offline(ref);
     }
     public void lost(String ref) {
         Node n=nodes.get(ref);
         if (n==null || n.lost) return;
+        latestAlert.remove(ref);
         rules.remove(ref);
         n.loaded=false;
         n.lost=true;
@@ -145,8 +158,12 @@ public final class MindNetworkManager implements MindNetworkService {
         Node n=nodes.get(ref);
         return n!=null && n.lost;
     }
-    public void connected(boolean queenActive) { linked = queenActive; }
+    public void connected(boolean queenActive) {
+        if (queenActive && !linked) rules.sessionChanged();
+        linked = queenActive;
+    }
     public void reignChanged() {
+        latestAlert.clear();
         rules.clear();
         nodes.values().forEach(node -> node.loaded=false);
         transfers.clear();
@@ -164,10 +181,12 @@ public final class MindNetworkManager implements MindNetworkService {
         if (!online(ref)) throw new ProtocolException(PublicError.NOT_AVAILABLE);
         return nodes.get(ref);
     }
+    boolean frozen(String ref) { return accounts.frozen(ref); }
     Node node(String ref) { return nodes.get(ref); }
     boolean write(Map<String,Long> after, long tick) {
         Map<String,Long> before = new HashMap<>();
         for (var entry : after.entrySet()) {
+            if (accounts.frozen(entry.getKey())) throw new ProtocolException(PublicError.PENDING_REVIEW);
             var n = active(entry.getKey());
             require(entry.getValue() >= 0);
             before.put(entry.getKey(), n.balance);
@@ -222,6 +241,13 @@ public final class MindNetworkManager implements MindNetworkService {
         return online(node) ? Optional.of(nodes.get(node).sample) : Optional.empty();
     }
     public List<String> onlineRefs() { return nodes.keySet().stream().filter(this::online).toList(); }
+    private final Map<String,JsonObject> latestAlert=new HashMap<>();
+    public void behaviorAlert(String ref,JsonObject signal,long now) {
+        if (!online(ref)) return;
+        var detail=signal.deepCopy();
+        detail.addProperty("seen_tick",encodeTick(now));
+        latestAlert.put(ref,detail);
+    }
     public JsonArray summary() { return rows(new JsonObject()).getAsJsonArray("minds"); }
     JsonObject query(JsonObject args) {
         var out=rows(args);
@@ -254,11 +280,15 @@ public final class MindNetworkManager implements MindNetworkService {
             r.addProperty("region_ref", s.region);
             r.addProperty("coverage_radius", 128);
             r.addProperty("is_research", s.ref.equals(research));
+            r.addProperty("frozen",accounts.frozen(s.ref));
             r.addProperty("balance_b", encodeFixed(n.balance));
             r.addProperty("reserved_b", encodeFixed(n.reserved()));
-            r.addProperty("available_b", encodeFixed(n.free()));
+            r.addProperty("available_b",encodeFixed(accounts.frozen(s.ref)?0:n.free()));
             if (n.transferred >= 0) r.addProperty("last_transfer_tick", encodeTick(n.transferred));
             r.addProperty("active_rules_count", rules.count(s.ref));
+            var alert=latestAlert.get(s.ref);
+            if (alert!=null && online(s.ref) && s.tick-tick(alert,"seen_tick")<1200)
+                r.add("latest_alert",alert.deepCopy());
         }
         out.add("minds", rows);
         return out;

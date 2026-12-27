@@ -40,12 +40,20 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
     private final VisionDesk.Renderer local;
     private final PlayerCueDispatcher dispatcher;
     private final Map<UUID,LivingEntity> loaded = new LinkedHashMap<>();
+    private final Map<String,Set<LivingEntity>> byDimension=new HashMap<>();
+    private final Set<LivingEntity> queens=new LinkedHashSet<>();
+    private record Joining(LivingEntity entity,boolean fromDisk,SpawnParams order) {}
+    private final Map<LivingEntity,Joining> joining=new IdentityHashMap<>();
+    private final Map<UUID,Long> inactive=new LinkedHashMap<>();
+    private final Map<LivingEntity,Long> witnessedDeaths=new IdentityHashMap<>();
+    private final Set<LivingEntity> observers=new LinkedHashSet<>();
+    private final Set<UUID> authorizedNodes=new HashSet<>();
     private final Map<UUID,String> aliases = new HashMap<>();
     private final Map<String,UUID> identities = new HashMap<>();
     private final Map<UUID,Long> births = new HashMap<>();
     private final Set<String> priorMinds = new LinkedHashSet<>(), priorCradles = new LinkedHashSet<>();
     private final Set<String> linked = new HashSet<>();
-    private final Map<String,Link> scans = new HashMap<>();
+    private final Map<String,Map<String,Long>> scans=new HashMap<>();
     private final Map<String,Long> lastSight = new HashMap<>();
     private final Map<String,String> settlements = new HashMap<>();
     private final Set<UUID> produced = new HashSet<>();
@@ -54,7 +62,13 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
     private NativeAccounts accounts;
     private OwnDamageCapture capture;
     private boolean registered;
-    private record Link(String node,long until) {}
+    private record Encounter(String ref,String dimension,boolean visible,boolean mental) {}
+    private final Map<LivingEntity,Encounter> encounters=new IdentityHashMap<>();
+    private final Map<String,LivingEntity> targets=new HashMap<>();
+    private final SightBudget<LivingEntity> sightBudget=new SightBudget<>(1024);
+    private int deathRays;
+    private final Map<Mob,List<LivingEntity>> visibleTargets=new IdentityHashMap<>();
+    private int rotation;
 
     ForgeWorld(MinecraftServer server,QueenData data,GovernanceProvider config,VisionDesk.Renderer local) {
         super(server.getWorldPath(LevelResource.ROOT),data.auth(),config);
@@ -71,30 +85,36 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         PassiveCompat.register(stack.adapters);
         MinecraftForge.EVENT_BUS.register(dispatcher);
         MinecraftForge.EVENT_BUS.register(tactics);
+        OrdnanceHooks.install(tactics);
         registered=true;
     }
     void shutdown() {
         requireMainThread();
         if (registered) {
+            OrdnanceHooks.uninstall(tactics);
             MinecraftForge.EVENT_BUS.unregister(tactics);
             MinecraftForge.EVENT_BUS.unregister(dispatcher);
             registered=false;
         }
         uninstall();
         loaded.clear();
+        byDimension.clear();
+        queens.clear();
     }
     @Override void install() {
         requireMainThread();
         require(capture==null);
         capture = new OwnDamageCapture(stack.perception,this,stack.adapters,this::tick);
+        capture.contacts.onImpact(tactics::wallImpact);
         capture.install();
-        stack.behavior.contactReporter((ref,surface,result) -> capture.contacts.attemptedBreak(
+        spore.roundClock(stack.fire.roundClock());
+        stack.behavior.contactReporter((ref,surface,result) -> capture.contacts.confirmedBreak(
                 ref,surface.pos(),surface.face(),surface.hardness(),surface.method().equals("explosion"),
                 result.outcome(),result.tick()));
         HatchHooks.install(new HatchHooks(this,stack.ledger,config,this,accounts,stack.production));
-        NaturalLink.install(this);
-        ProtoIncome.install(new ProtoIncome(stack.ledger,accounts));
-        spore.installMigration(stack.evolution,this::tick,stack.legion::retireOrders);
+        NaturalLink.install(HookCheck.verified("scan") ? this : null);
+        ProtoIncome.install(HookCheck.ready("income","cradle") ? new ProtoIncome(stack.ledger,accounts) : null);
+        if (migrationReady()) spore.installMigration(stack.evolution,this::tick,stack.legion::retireOrders);
     }
     @Override void uninstall() {
         requireMainThread();
@@ -112,6 +132,14 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         linked.clear();
         scans.clear();
         lastSight.clear();
+        encounters.clear();
+        targets.clear();
+        observers.clear();
+        sightBudget.reset();
+        deathRays=0;
+        visibleTargets.clear();
+        authorizedNodes.clear();
+        witnessedDeaths.clear();
         priorMinds.clear();
         priorCradles.clear();
         settlements.clear();
@@ -137,14 +165,90 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         requireMainThread();
         tactics.join(entity,fromDisk);
         if (!(entity instanceof LivingEntity e) || e.getServer()!=server) return;
-        var type=spore.classify(e);
-        if (type.tier()==UnitTier.UNKNOWN && !(e instanceof ServerPlayer)) return;
-        loaded.put(e.getUUID(),e);
-        if (!fromDisk) {
+        // Initial world indexing precedes assembly. Later joins use all registered adapters.
+        if (!(e instanceof ServerPlayer) && (stack==null ? spore.classify(e) : stack.adapters.classify(e)).tier()==UnitTier.UNKNOWN
+                && !"spore:fungoid_blob".equals(species(e))) return;
+        if (loaded.get(e.getUUID())!=e) joining.putIfAbsent(e,new Joining(e,fromDisk,dispatch));
+    }
+    private boolean present(Entity entity) {
+        return entity!=null && entity.isAddedToWorld() && !entity.isRemoved() && entity.level() instanceof ServerLevel l
+                && l.getServer()==server && l.getEntity(entity.getUUID())==entity;
+    }
+    /** addFreshEntity's confirmed return can publish the same identity earlier than END. */
+    private boolean confirm(LivingEntity e) {
+        if (loaded.get(e.getUUID())==e) return true;
+        var arrival=joining.get(e);
+        if (arrival==null || !present(e)) return false;
+        joining.remove(e);
+        var old=loaded.put(e.getUUID(),e);
+        if (old!=null && old!=e) {
+            forgetEncounter(old);
+            unindex(old);
+        }
+        byDimension.computeIfAbsent(dimension(e),key -> new LinkedHashSet<>()).add(e);
+        if ("spore:matriarch".equals(species(e))) queens.add(e);
+        inactive.remove(e.getUUID());
+        if (!arrival.fromDisk) {
             births.put(e.getUUID(),now);
-            if (dispatch!=null && type.organoid() && !species(e).equals("spore:matriarch")) {
-                attempts.put(e.getUUID(),dispatch);
+            if (arrival.order!=null && stack.adapters.classify(e).organoid() && !species(e).equals("spore:matriarch")) {
+                if (arrival.order.templateId()!=null) e.getPersistentData().putBoolean(HatchHooks.CUSTOM_PRODUCT,true);
+                attempts.put(e.getUUID(),arrival.order);
                 produced.add(e.getUUID());
+            }
+        }
+        return true;
+    }
+    private void unindex(LivingEntity entity) {
+        queens.remove(entity);
+        var actors=byDimension.get(dimension(entity));
+        if (actors!=null && actors.remove(entity) && actors.isEmpty()) byDimension.remove(dimension(entity));
+    }
+    void confirmJoins(java.util.function.Consumer<Entity> admit) {
+        requireMainThread();
+        var candidates=new ArrayList<>(joining.values());
+        candidates.sort(Comparator.comparingInt(row -> row.entity.getId()));
+        for (var arrival:candidates) {
+            var e=arrival.entity;
+            if (confirm(e)) admit.accept(e);
+            else joining.remove(e,arrival);
+        }
+        pruneIdentities();
+    }
+    private void pruneIdentities() {
+        if (stack==null) return;
+        if (inactive.isEmpty()) return;
+        var carry=accounts.carry();
+        var managed=stack.behavior.managed();
+        var it=inactive.entrySet().iterator();
+        while (it.hasNext()) {
+            var entry=it.next();
+            if (inactive.size()<=256 && now-entry.getValue()<1200) break;
+            UUID uuid=entry.getKey();
+            String ref=aliases.get(uuid);
+            if (ref==null) { it.remove(); continue; }
+            if (attempts.containsKey(uuid) || stack.legion.holdsIdentity(ref)
+                    || stack.production.deliveries().pending(ref).isPresent()
+                    || stack.production.deliveries().natural(ref).filter(n->Set.of("offline","pending").contains(n.status())).isPresent()
+                    || accounts.frozen(ref) || carry.getOrDefault(ref,0L)!=0 || stack.minds.hasNode(ref)
+                    || managed.contains(ref) || stack.ledger.recycling().holds(ref)) continue;
+            produced.remove(uuid);
+            identities.remove(ref);
+            aliases.remove(uuid);
+            it.remove();
+        }
+    }
+    void witnessDeath(LivingEntity e) {
+        if (stack==null || !stack.active() || e instanceof ServerPlayer || loaded.get(e.getUUID())!=e) return;
+        // A cancelled earlier death in the same tick cannot attest a later one. Recheck the actual moment.
+        witnessedDeaths.remove(e);
+        if (e.isInvisible()) return;
+        for (var eye:observers) {
+            if (deathRays<=0) return;
+            if (eye==e || !live(eye) || eye.level()!=e.level() || eye.distanceToSqr(e)>32*32) continue;
+            deathRays--;
+            if (eye.hasLineOfSight(e)) {
+                witnessedDeaths.put(e,now);
+                return;
             }
         }
     }
@@ -156,32 +260,52 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
     void leave(Entity entity) {
         requireMainThread();
         tactics.leave(entity);
-        if (!(entity instanceof LivingEntity e) || loaded.get(e.getUUID())!=e) return;
+        if (!(entity instanceof LivingEntity e)) return;
+        joining.remove(e);
+        forgetEncounter(e);
+        if (loaded.get(e.getUUID())!=e) return;
+        authorizedNodes.remove(e.getUUID());
+        observers.remove(e);
         String ref=aliases.get(e.getUUID());
         if (ref!=null && stack!=null) {
             linked.remove(ref);
             scans.remove(ref);
             tactics.remove(ref);
-            if (e.getRemovalReason()==Entity.RemovalReason.KILLED || e.isDeadOrDying()) {
+            stack.behavior.invalidate(ref);
+            boolean killed=e.getRemovalReason()==Entity.RemovalReason.KILLED || e.isDeadOrDying();
+            boolean discarded=e.getRemovalReason()==Entity.RemovalReason.DISCARDED;
+            if (killed) stack.production.recordCarrierLost(ref,true);
+            else if (discarded) stack.production.recordCarrierFailed(ref,"discarded");
+            else stack.production.recordCarrierOffline(ref);
+            if ("spore:fungoid_blob".equals(species(e))) {
+                if (discarded) stack.production.deliveries().naturalResult(ref,null,null,false,now);
+                else stack.production.deliveries().naturalLost(ref,killed,now);
+            }
+            if (killed) {
                 if (species(e).equals(OrganKind.PROTO.id())) lostMind(ref);
-                stack.legion.lost(ref);
+                stack.legion.lost(ref,witnessedDeaths.containsKey(e));
                 produced.remove(e.getUUID());
-                if (OrganKind.recyclable(species(e))) stack.ledger.recycle(ref,true);
+                if (stack.ledger.recycling().holds(ref)) stack.ledger.recycle(ref,true);
             } else if (e.getRemovalReason()==Entity.RemovalReason.DISCARDED && species(e).equals(OrganKind.PROTO.id())) {
                 lostMind(ref);
             } else stack.minds.offline(ref);
+            if (discarded) produced.remove(e.getUUID());
+            inactive.put(e.getUUID(),now);
             stack.production.cradle(ref,false);
             if (e instanceof dev.matriarchwill.evolution.MutationDraw.Host) spore.bindMutation(e,null,null,null,this::tick);
         }
+        witnessedDeaths.remove(e);
         births.remove(e.getUUID());
         loaded.remove(e.getUUID(),e);
+        unindex(e);
     }
     @Override public String ref(Entity e) {
-        if (e==null || loaded.get(e.getUUID())!=e) return null;
+        if (!(e instanceof LivingEntity living) || !confirm(living)) return null;
+        if (living instanceof ServerPlayer) return encounterRef(living);
         if (e.getUUID().equals(auth.owner())) return "queen";
         String prior=aliases.get(e.getUUID());
         if (prior!=null) return prior;
-        String prefix=e instanceof ServerPlayer ? "p" : species(e).equals("spore:proto") ? "m" : "u";
+        String prefix=species(e).equals("spore:proto") ? "m" : "u";
         String ref;
         do { ref=prefix+UUID.randomUUID().toString().replace("-","").substring(0,14); }
         while (identities.putIfAbsent(ref,e.getUUID())!=null);
@@ -191,13 +315,14 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
     @Override public Optional<String> knownRef(Object actor) {
         requireMainThread();
         if (actor instanceof net.minecraftforge.entity.PartEntity<?> part) actor=part.getParent();
-        if (!(actor instanceof LivingEntity e) || loaded.get(e.getUUID())!=e || !dimension(e).equals(auth.dimension()))
-            return Optional.empty();
+        if (!(actor instanceof LivingEntity e) || !dimension(e).equals(auth.dimension())) return Optional.empty();
+        if (e instanceof ServerPlayer || encounters.containsKey(e)) return Optional.ofNullable(encounterRef(e));
         return Optional.ofNullable(ref(e));
     }
     LivingEntity get(String ref) {
         requireMainThread();
-        LivingEntity e=loaded.get("queen".equals(ref) ? auth.owner() : identities.get(ref));
+        LivingEntity e=targets.get(ref);
+        if (e==null) e=loaded.get("queen".equals(ref) ? auth.owner() : identities.get(ref));
         return auth.active() && live(e) ? e : null;
     }
     @Override public Optional<Object> entity(String ref) { return Optional.ofNullable(get(ref)); }
@@ -233,7 +358,17 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
     @Override StructureGriefGuard.Surface surface() { return tactics.surface; }
     @Override FeedbackServiceImpl.Port feedback() { return dispatcher; }
     @Override MentalDomainScanner.Inventory inventory() { return OwnDamageCapture::inventory; }
-    @Override SeeThroughEvaluator.Sight sight() { return OwnDamageCapture.SIGHT; }
+    @Override SeeThroughEvaluator.Sight sight() {
+        return new SeeThroughEvaluator.Sight() {
+            @Override public boolean visible(Object observer,Object target) {
+                return observer instanceof LivingEntity eye && target instanceof ServerPlayer player
+                        && eye.hurtTime==0 && sightAllowed(eye,player);
+            }
+            @Override public SeeThroughEvaluator.Visible equipment(Object target) {
+                return OwnDamageCapture.SIGHT.equipment(target);
+            }
+        };
+    }
     @Override VisionDesk.Renderer localRenderer() { return local; }
     @Override Optional<VisionDesk.Eye> eye(String ref) {
         return capture==null || !stack.active() ? Optional.empty() : capture.eye(ref,auth.dimension());
@@ -254,8 +389,11 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
 
     private boolean domain(LivingEntity e) {
         var queen=get("queen");
-        return queen!=null && live(e) && (produced.contains(e.getUUID()) || MindNetworkManager.inside(
-                block(queen.blockPosition()),block(e.blockPosition()),256,64));
+        if (queen==null || !live(e) || !friendly(e)) return false;
+        if (e.getPersistentData().contains(FACILITY_OWNER)
+                && !facilityOwner().equals(e.getPersistentData().getString(FACILITY_OWNER))) return false;
+        return MindNetworkManager.inside(block(queen.blockPosition()),block(e.blockPosition()),256,64)
+                || authorizedNodes.contains(e.getUUID()) || produced.contains(e.getUUID()) && OrganKind.recyclable(species(e));
     }
     private static final String FACILITY_OWNER="matriarchwill:facility_reign";
     private String facilityOwner() { return stack.scope.worldKey()+"/"+stack.scope.queenEpoch(); }
@@ -268,7 +406,7 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         if (!friendly(e)) return false;
         var tag=e.getPersistentData();
         if (!tag.contains(FACILITY_OWNER)) {
-            if (!produced.contains(e.getUUID()) && loaded.values().stream().anyMatch(other ->
+            if (!produced.contains(e.getUUID()) && queens.stream().anyMatch(other ->
                     live(other) && species(other).equals("spore:matriarch") && !managedQueen(other)
                             && MindNetworkManager.inside(block(other.blockPosition()),block(e.blockPosition()),256,64)))
                 return false;
@@ -288,7 +426,6 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
                 : !produced.contains(e.getUUID())) return false;
         if (stack.adapters.isProtectedBlock(e.level(),block(e.blockPosition()),get("queen"))
                 || get(ref)!=e || !stack.active()) return false;
-        dispatcher.recycling(e,now);
         e.discard();
         if (e.getRemovalReason()!=Entity.RemovalReason.DISCARDED) return false;
         produced.remove(e.getUUID());
@@ -299,7 +436,7 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
     }
     private String authorizedNode(Entity e) {
         if (!stack.active() || !(e instanceof LivingEntity living) || !domain(living)
-                || !Set.of("spore:proto","spore:cradle").contains(species(e))) return null;
+                || !authorizedNodes.contains(e.getUUID()) || !Set.of("spore:proto","spore:cradle").contains(species(e))) return null;
         if (species(e).equals(OrganKind.CRADLE.id()) && !admitCradle(living)) return null;
         return ref(e);
     }
@@ -313,132 +450,284 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         return node!=null && stack.minds.online(node);
     }
     @Override public void scanned(Object source,List<Object> candidates) {
-        if (!linked(source)) return;
+        if (!HookCheck.verified("scan") || !linked(source)) return;
         String node=ref((Entity)source);
         for (Object raw : candidates) if (raw instanceof LivingEntity ally && live(ally)
-                && spore.classify(ally).directEligible() && spore.linked(ally)) {
+                && stack.adapters.classify(ally).directEligible() && spore.linked(ally)) {
             String ref=ref(ally);
-            if (ref!=null) scans.put(ref,new Link(node,now+1200));
+            if (ref!=null && inZone(node,ally))
+                scans.computeIfAbsent(ref,key -> new LinkedHashMap<>()).put(node,now+1200);
         }
     }
+    private boolean inZone(String node,LivingEntity e) {
+        var sample=stack.minds.activeSample(node).orElse(null);
+        return sample!=null && dimension(e).equals(sample.dimension())
+                && MindNetworkManager.inside(sample.pos(),block(e.blockPosition()),128,128);
+    }
+    private boolean eligibleNode(LivingEntity e) {
+        if (!live(e) || !friendly(e)) return false;
+        if (e.getPersistentData().contains(FACILITY_OWNER))
+            return facilityOwner().equals(e.getPersistentData().getString(FACILITY_OWNER));
+        if (produced.contains(e.getUUID())) return true;
+        return queens.stream().noneMatch(other -> other!=e && live(other)
+                && "spore:matriarch".equals(species(other)) && !managedQueen(other)
+                && MindNetworkManager.inside(block(other.blockPosition()),block(e.blockPosition()),256,64));
+    }
     private void nodes(List<LivingEntity> known,boolean end) {
+        var queen=get("queen");
         var minds=new LinkedHashSet<String>();
         var cradles=new LinkedHashSet<String>();
+        var candidates=new LinkedHashMap<LivingEntity,BlockPos>();
         towers=0;
+        authorizedNodes.clear();
         for (var e : known) {
             if (!live(e)) {
                 if (e.isDeadOrDying() && species(e).equals(OrganKind.PROTO.id())) lostMind(aliases.get(e.getUUID()));
                 continue;
             }
+            witnessedDeaths.remove(e);
+            if (species(e).equals("spore:proto") && eligibleNode(e)) candidates.put(e,block(e.blockPosition()));
+        }
+        if (queen!=null && HookCheck.verified("proto")) RelayCoverage.connect(block(queen.blockPosition()),
+                config.current().supplyFreeRadiusBlocks(),candidates,e -> produced.contains(e.getUUID()),e -> {
+                    authorizedNodes.add(e.getUUID());
+                    var sample=accounts.read(e,IncomeSource.MIND);
+                    if (sample==null || sample.points()<0) { authorizedNodes.remove(e.getUUID()); return false; }
+                    String ref=sample.ref();
+                    minds.add(ref);
+                    stack.minds.sample(new MindNetworkManager.Sample(ref,ref,dimension(e),block(e.blockPosition()),true,
+                            sample.dormant(),accounts.balance(ref,sample.points()),0,now));
+                    if (end && stack.minds.online(ref) && EchoLedgerData.get(server).receive((ServerLevel)e.level(),
+                            e.blockPosition(),128,stack.scope.queenEpoch())) stack.alert(ref,"unconfirmed_echo",now);
+                    return stack.minds.online(ref);
+                });
+        for (var ref : priorMinds) if (!minds.contains(ref)) stack.minds.offline(ref);
+        for (var e:known) {
+            if (!live(e)) continue;
             String type=species(e);
-            if (type.equals("spore:vigil") && domain(e)) towers++;
-            if (type.equals("spore:cradle") && authorizedNode(e)!=null) {
-                String ref=ref(e);
+            if (type.equals("spore:vigil") && (domain(e) || minds.stream().anyMatch(n->inZone(n,e)))) towers++;
+            if (type.equals("spore:cradle") && HookCheck.ready("cradle","natural_child") && eligibleNode(e)
+                    && (domain(e) || minds.stream().anyMatch(n->inZone(n,e)))) {
+                authorizedNodes.add(e.getUUID());
+                String ref=authorizedNode(e);
+                if (ref==null) { authorizedNodes.remove(e.getUUID()); continue; }
                 cradles.add(ref);
                 stack.production.cradle(ref,true);
-            } else if (type.equals("spore:proto")) {
-                var sample=accounts.read(e,IncomeSource.MIND);
-                if (sample==null || sample.points()<0) continue;
-                String ref=sample.ref();
-                minds.add(ref);
-                stack.minds.sample(new MindNetworkManager.Sample(ref,ref,dimension(e),block(e.blockPosition()),true,
-                        sample.dormant(),accounts.balance(ref,sample.points()),0,now));
-                if (end && !sample.dormant() && EchoLedgerData.get(server).receive((ServerLevel)e.level(),e.blockPosition(),128))
-                    stack.alert(ref,"unconfirmed_echo",now);
             }
         }
-        for (var ref : priorMinds) if (!minds.contains(ref)) stack.minds.offline(ref);
         for (var ref : priorCradles) if (!cradles.contains(ref)) stack.production.cradle(ref,false);
         priorMinds.clear(); priorMinds.addAll(minds);
         priorCradles.clear(); priorCradles.addAll(cradles);
-        scans.entrySet().removeIf(entry -> now>=entry.getValue().until || !stack.minds.online(entry.getValue().node));
+        scans.entrySet().removeIf(entry -> {
+            var unit=get(entry.getKey());
+            if (unit==null || !spore.linked(unit)) return true;
+            entry.getValue().entrySet().removeIf(edge -> now>=edge.getValue() || !inZone(edge.getKey(),unit));
+            return entry.getValue().isEmpty();
+        });
     }
 
-    private String region(LivingEntity e,String unit,List<String> online) {
-        if (stack.minds.online(unit)) return unit;
-        Link seen=scans.get(unit);
-        if (seen!=null && spore.linked(e)) return seen.node;
-        for (String node : online) {
-            var sample=stack.minds.activeSample(node).orElseThrow();
-            if (MindNetworkManager.inside(sample.pos(),block(e.blockPosition()),128,128)
-                    || spore.authorizedVigil(e,get(node))) return node;
-        }
-        return null;
+    private List<String> regions(LivingEntity e,String unit,List<String> online) {
+        if (stack.minds.online(unit)) return List.of(unit);
+        var nodes=new LinkedHashSet<String>();
+        if (scans.containsKey(unit)) nodes.addAll(scans.get(unit).keySet());
+        for (String node:online) if (inZone(node,e)) nodes.add(node);
+        return List.copyOf(nodes);
     }
+    void forgetEncounter(LivingEntity e) {
+        var old=encounters.remove(e);
+        if (old!=null) {
+            targets.remove(old.ref());
+            if (stack!=null) stack.perception.interruptSight(old.ref());
+        }
+    }
+    private String encounterRef(LivingEntity e) {
+        var entry=encounters.get(e);
+        if (entry==null || !live(e) || e.isSpectator() || !entry.dimension().equals(dimension(e))) return null;
+        return entry.ref();
+    }
+    private String encounter(LivingEntity target,boolean visible,boolean mental) {
+        var old=encounters.get(target);
+        if (!visible && !mental) { forgetEncounter(target); return null; }
+        if (old!=null && (old.visible() && !visible || !old.dimension().equals(dimension(target))
+                || old.mental() && !mental)) forgetEncounter(target);
+        String ref=encounterRef(target);
+        if (ref==null) {
+            do { ref="p"+UUID.randomUUID().toString().replace("-","").substring(0,16); }
+            while (targets.putIfAbsent(ref,target)!=null);
+        }
+        encounters.put(target,new Encounter(ref,dimension(target),visible,mental));
+        return ref;
+    }
+    private boolean sightAllowed(LivingEntity eye,LivingEntity target) {
+        if (eye==target || !live(eye) || !live(target) || target.isInvisible() || target.isSpectator()
+                || eye.level()!=target.level() || eye.distanceToSqr(target)>64*64) return false;
+        return sightBudget.test(eye,target,(source,subject) -> subject instanceof ServerPlayer
+                ? OwnDamageCapture.SIGHT.visible(source,subject) : source.hasLineOfSight(subject));
+    }
+    boolean canSee(Mob eye,LivingEntity target) {
+        return target!=null && eye!=target && !eye.isAlliedTo(target) && !(target instanceof ServerPlayer p && p.isCreative())
+                && !species(target).startsWith("spore:") && sightAllowed(eye,target);
+    }
+    List<LivingEntity> visible(Mob eye) {
+        return visibleTargets.computeIfAbsent(eye,key ->
+                dev.matriarchwill.tactics.IndiscriminateTargetGoal.visible(eye,32,other -> !species(other).startsWith("spore:"),
+                        other -> sightAllowed(eye,other)));
+    }
+    String acquireTarget(LivingEntity e) {
+        if (e instanceof ServerPlayer) {
+            var ref=encounterRef(e);
+            return ref==null && live(e) && !e.isSpectator() ? encounter(e,true,false) : ref;
+        }
+        return encounter(e,true,false);
+    }
+    private void encounterPlayers(List<ServerPlayer> players,Map<ServerPlayer,List<LivingEntity>> sightings,boolean end) {
+        var queen=get("queen");
+        var current=new HashSet<LivingEntity>();
+        for (var p:players) {
+            if (p.connection==null || !p.connection.isAcceptingMessages() || !live(p) || p.isSpectator()) continue;
+            boolean mental=queen!=null && primary().isInMatriarchMentalDomain(queen,p) && !primary().wearsMentalProtectionHelmet(p);
+            var witnesses=sightings.getOrDefault(p,List.of());
+            if (witnesses.isEmpty() && !mental) continue;
+            current.add(p);
+            String target=encounter(p,!witnesses.isEmpty(),mental);
+            for (var eye:witnesses) {
+                String source=ref(eye);
+                stack.perception.sampleSight(source,target,now,true);
+                if (!end || eye.distanceToSqr(p)>32*32) continue;
+                String pair=source+"/"+target;
+                Long prior=lastSight.put(pair,now);
+                if (prior!=null && now-prior<=1) continue;
+                var event=new JsonObject();
+                event.addProperty("target_ref",target);
+                String node=stack.perception.ally(source).map(PerceptionEngine.Unit::region).orElse(null);
+                stack.perception.stage(new EventBusSink.Event("seen"+UUID.randomUUID().toString().replace("-","").substring(0,24),
+                        "enemy",source,node,now,event));
+            }
+        }
+        for (var other:List.copyOf(encounters.keySet())) {
+            if (current.contains(other)) continue;
+            if (!(other instanceof ServerPlayer) && live(other) && observers.stream().anyMatch(o -> o instanceof Mob m
+                    && m.distanceToSqr(other)<=32*32 && canSee(m,other))) continue;
+            forgetEncounter(other);
+        }
+        if (end) lastSight.values().removeIf(t -> now-t>1);
+    }
+
     @Override void refresh(boolean end) {
         requireMainThread();
         if (capture==null || !stack.active()) return;
-        var known=List.copyOf(loaded.values());
+        var known=List.copyOf(byDimension.getOrDefault(auth.dimension(),Set.of()));
         nodes(known,end);
         var online=stack.minds.onlineRefs();
         var allies=new ArrayList<OwnDamageCapture.Ally>();
-        var observers=new ArrayList<LivingEntity>();
         var players=new ArrayList<ServerPlayer>();
+        var subjects=new LinkedHashMap<LivingEntity,List<String>>();
+        observers.clear();
         linked.clear();
-        for (var e : known) {
+        visibleTargets.clear();
+        sightBudget.reset();
+        if (!end) deathRays=128;
+        for (var e:known) {
             if (!live(e)) continue;
             if (e instanceof ServerPlayer p) { if (!p.isSpectator()) players.add(p); continue; }
-            var type=spore.classify(e);
-            if (type.tier()==UnitTier.UNKNOWN || type.multipart() || type.projectile()) continue;
-            String ref=ref(e);
-            boolean owner=managedQueen(e);
+            var type=stack.adapters.classify(e);
+            if (type.tier()==UnitTier.UNKNOWN || type.multipart() || type.projectile() || !friendly(e)) continue;
+            boolean owner=managedQueen(e), mind=type.species().equals("spore:proto");
             if (type.species().equals("spore:matriarch") && !owner) continue;
-            String node=region(e,ref,online);
-            boolean local=domain(e);
-            boolean onlineUnit=owner || (type.species().equals("spore:proto") ? stack.minds.online(ref)
-                    : node!=null || local);
-            if (type.species().equals("spore:proto") && !onlineUnit) continue;
-            if (!onlineUnit && !stack.legion.isDirect(ref) && !stack.legion.isElite(ref)) continue;
-            if (onlineUnit) linked.add(ref);
-            boolean witness=owner || onlineUnit && (type.tier()==UnitTier.HYPER || type.tier()==UnitTier.CALAMITY
-                    || type.species().equals("spore:vigil"));
-            if (witness) observers.add(e);
-            allies.add(new OwnDamageCapture.Ally(ref,e.getId(),dimension(e),node,
-                    stack.legion.teamOf(ref).orElse(null),stack.legion.orderOf(ref),onlineUnit,witness,stack.legion.observing(ref)));
+            if (e.getPersistentData().contains(FACILITY_OWNER)
+                    && !facilityOwner().equals(e.getPersistentData().getString(FACILITY_OWNER))) continue;
+            String ref=ref(e);
+            var zones=regions(e,ref,online);
+            boolean connected=owner || (mind ? stack.minds.online(ref) : !zones.isEmpty() || domain(e));
+            if (mind && !connected || !connected && !stack.legion.isDirect(ref) && !stack.legion.isElite(ref)) {
+                if (e instanceof dev.matriarchwill.evolution.MutationDraw.Host) spore.bindMutation(e,null,null,null,this::tick);
+                continue;
+            }
+            if (connected) linked.add(ref);
+            if (connected && (owner || mind || type.tier()==UnitTier.HYPER || type.tier()==UnitTier.CALAMITY
+                    || type.species().equals("spore:vigil"))) observers.add(e);
+            subjects.put(e,zones);
             if (e instanceof dev.matriarchwill.evolution.MutationDraw.Host) {
-                boolean permitted=node!=null && onlineUnit && stack.evolution.active(node) && HookCheck.verified("mutation");
-                spore.bindMutation(e,permitted ? stack.evolution : null,ref,node,this::tick);
+                String node=zones.stream().filter(n -> stack.evolution.active(n,now)).findFirst().orElse(null);
+                spore.bindMutation(e,node!=null && connected && mutationReady() ? stack.evolution : null,ref,node,this::tick);
             }
         }
-        for (int i=0;i<allies.size();i++) {
-            var a=allies.get(i);
-            if (a.witnessed() || !a.linked() || a.region()!=null) continue;
-            var e=get(a.ref());
-            if (e!=null && observers.stream().anyMatch(o -> o.distanceToSqr(e)<=32*32 && o.hasLineOfSight(e)))
-                allies.set(i,new OwnDamageCapture.Ally(a.ref(),a.incarnation(),a.dimension(),null,a.team(),a.order(),
-                        true,true,a.orderedObservation()));
+        // Give participating players a bounded share before dense friendly formations use the ray budget.
+        var sightings=new IdentityHashMap<ServerPlayer,List<LivingEntity>>();
+        if (!players.isEmpty()) Collections.rotate(players,-(int)(now%players.size()));
+        playerRays: for (var player:players) for (var eye:observers) {
+            if (sightBudget.used()>=256) {
+                sightBudget.truncated();
+                break playerRays;
+            }
+            if (sightAllowed(eye,player)) sightings.computeIfAbsent(player,p -> new ArrayList<>()).add(eye);
         }
-        capture.refresh(allies,spore,stack.legion,stack.minds,false);
-        for (var ally : allies) if (ally.linked() && stack.perception.authorized(ally.ref(),SensoryChannel.SEE_THROUGH)) {
-            var eye=get(ally.ref());
-            if (eye==null) continue;
-            for (var player : players) if (eye.distanceToSqr(player)<=64*64)
-                capture.sampleSight(ally.ref(),ref(player));
+        var subjectsInTurn=new ArrayList<>(subjects.entrySet());
+        if (!subjectsInTurn.isEmpty()) {
+            Collections.rotate(subjectsInTurn,-rotation);
+            if (end) rotation=(rotation+64)%subjectsInTurn.size();
         }
+        for (var row:subjectsInTurn) {
+            var e=row.getKey();
+            String ref=ref(e);
+            boolean connected=linked.contains(ref);
+            var witnessed=new LinkedHashSet<String>();
+            boolean seen=false;
+            if (connected) for (var eye:observers) {
+                if (!sightBudget.room()) break;
+                if (eye==e || eye.distanceToSqr(e)>32*32 || !sightAllowed(eye,e)) continue;
+                seen=true;
+                for (String zone:subjects.get(eye)) if (row.getValue().contains(zone)) witnessed.add(zone);
+                if (witnessed.size()==row.getValue().size()) break;
+            }
+            var zones=seen ? witnessed : new LinkedHashSet<>(row.getValue());
+            if (zones.isEmpty()) zones.add(null);
+            for (String node:zones) allies.add(new OwnDamageCapture.Ally(ref,e.getId(),dimension(e),node,
+                    stack.legion.teamOf(ref).orElse(null),stack.legion.orderOf(ref),connected,seen,stack.legion.observing(ref)));
+        }
+        capture.refresh(allies,primary(),stack.legion,stack.minds,sightBudget.partial());
+        encounterPlayers(players,sightings,end);
+        if (sightBudget.partial()) stack.perception.markPartial();
         if (!end) return;
-        for (var observer : observers) for (var p : players) {
-            if (observer.distanceToSqr(p)>32*32 || !OwnDamageCapture.SIGHT.visible(observer,p)) continue;
-            String source=ref(observer), target=ref(p), pair=source+"/"+target;
-            Long prior=lastSight.put(pair,now);
-            if (prior!=null && now-prior<=1) continue;
-            var event=new JsonObject();
-            event.addProperty("target_ref",target);
-            String node=stack.perception.ally(source).orElseThrow().region();
-            stack.perception.stage(new EventBusSink.Event("seen"+Long.toString(now,36)+"_"
-                    +Integer.toUnsignedString(p.getId(),36)+"_"+Integer.toUnsignedString(observer.getId(),36),
-                    "enemy",source,node,now,event));
-        }
-        lastSight.values().removeIf(t -> now-t>1);
-        tactics.finishContacts();
         capture.tickEnd();
+        tactics.finishContacts();
         reconcileNative();
         births.values().removeIf(t -> t<now);
     }
 
     @Override public Optional<Soldier> unit(String ref) { return tactics.unit(ref); }
+    @Override public boolean connected(String ref) {
+        if (!controlled(ref)) return false;
+        var type=stack.adapters.classify(get(ref));
+        return type.directEligible() || type.species().equals("spore:vigil");
+    }
+    @Override public boolean canDeliver(String ref) { return connected(ref); }
+    @Override public boolean continuesLeg(String ref,String order,int revision) {
+        return revision==stack.legion.revisionOf(ref) && Objects.equals(order,stack.legion.orderOf(ref))
+                && tactics.continuing(ref);
+    }
+    @Override boolean executing(String ref,String order) {
+        return controlled(ref) || Objects.equals(order,stack.legion.orderOf(ref)) && tactics.continuing(ref);
+    }
+    /** An in-progress flight can climb above the ground coverage box, never beyond the current relay footprint. */
+    boolean flightSignal(Mob mob) {
+        if (!stack.active() || !live(mob) || !friendly(mob) || !able(mob)
+                || !dev.matriarchwill.tactics.SegmentNavigation.flying(mob)) return false;
+        var queen=get("queen");
+        if (queen==null) return false;
+        var here=point(mob);
+        if (dev.matriarchwill.tactics.WaypointPlanner.flightLeg(here,point(queen),256)) return true;
+        for (var key:stack.minds.onlineRefs()) {
+            var relay=get(key);
+            if (relay!=null && dev.matriarchwill.tactics.WaypointPlanner.flightLeg(here,point(relay),128)) return true;
+        }
+        return false;
+    }
+    private static boolean able(Mob mob) {
+        return !mob.isNoAi() && !mob.isPassenger() && !mob.isVehicle() && !mob.isDeadOrDying() && !mob.isSleeping();
+    }
     boolean controlled(String ref) {
-        return stack.active() && linked.contains(ref) && get(ref) instanceof Mob mob && !mob.isNoAi()
-                && !mob.isPassenger() && !mob.isVehicle() && !mob.isDeadOrDying() && !mob.isSleeping();
+        return stack.active() && linked.contains(ref) && get(ref) instanceof Mob mob && able(mob);
     }
     @Override public List<String> inArea(Point center,double radius) {
         return linked.stream().filter(ref -> stack.perception.authorized(ref,SensoryChannel.SELF_POS))
@@ -446,17 +735,19 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
     }
     @Override public Execution issue(String ref,Command cmd,boolean permit) { return tactics.issue(ref,cmd,permit); }
     @Override public void clear(String ref) { tactics.clear(ref); }
-    @Override public Optional<BombardmentManager.Mount> inspect(String ref,FireSupport.Point point) {
-        return tactics.inspect(ref,point);
+    @Override public void clear(String ref,String order,int revision) { tactics.clear(ref,order,revision); }
+    @Override public boolean canExpand(String ref) {
+        return controlled(ref) && stack.adapters.classify(get(ref)).tier()==UnitTier.HYPER;
     }
-    @Override public void advance(String ref,FireSupport.Point point,BombardConfig cfg) {
-        if (get(ref) instanceof Mob mob && controlled(ref)) spore.tickWeapon(mob,point,cfg);
+    @Override public Execution expandAt(String ref,Command cmd) {
+        if (cmd.expedition()!=ExpeditionMode.EXPAND || !canExpand(ref) || !(get(ref) instanceof Mob mob))
+            return Execution.UNKNOWN;
+        if (!spore.assignExpansionNest(mob)) return Execution.BLOCKED;
+        tactics.clear(ref,cmd.orderId(),cmd.revision());
+        performed(ref,cmd,true);
+        return Execution.APPLIED;
     }
     @Override void evaluate() { tactics.evaluate(); }
-    @Override void evidence(EventBusSink.Event e) {
-        String order=stack.legion.orderOf(e.sourceRef());
-        if (order!=null) stack.legion.observed(order,e.sourceRef(),now);
-    }
     @Override public void audit(Entity parent,Entity child,HatchHooks.Route route,boolean added,int localCost) {
         if (!added || !stack.active() || !live(child)) return;
         boolean known=managedQueen(parent) || authorizedNode(parent)!=null
@@ -467,9 +758,91 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
             return;
         }
         produced.add(child.getUUID());
-        if (OrganKind.recyclable(species(child)) && managedQueen(parent))
+        if (OrganKind.recyclable(species(child)) && managedQueen(parent)) {
             child.getPersistentData().putString(FACILITY_OWNER,facilityOwner());
+            if (OrganKind.SINKER.id().equals(species(child))) child.getPersistentData().putString(HatchHooks.MINE_OWNER,facilityOwner());
+        }
         if (route==HatchHooks.Route.CONSTRUCTOR && localCost>0) stack.alert(ref(parent),"constructor_paid",now);
+    }
+
+    private static boolean migrationReady() {
+        return HookCheck.ready("knight","split","merge","evolve_add","evolve_discard");
+    }
+    @Override public boolean mutationReady() { return migrationReady() && spore.mutationReady(); }
+    @Override public boolean available(OrganKind kind,String species) {
+        if (!HookCheck.verified("carrier")) return false;
+        return switch (kind) {
+            case PROTO -> HookCheck.ready("proto","income","scan","salvage_proto");
+            case CRADLE -> HookCheck.ready("cradle","natural_child");
+            case SINKER -> HookCheck.verified("sinker");
+            case RECONSTRUCTOR -> HookCheck.ready("womb","salvage_womb");
+            case VERVA -> HookCheck.verified("product");
+            default -> ForgeRegistries.ENTITY_TYPES.containsKey(net.minecraft.resources.ResourceLocation.parse(kind.id()));
+        };
+    }
+    @Override public List<String> nativeCandidates(String pool) {
+        if (!"spore:random".equals(pool) || !HookCheck.verified("product")) return List.of();
+        return spore.verwaCandidates().stream().filter(this::discovered).toList();
+    }
+    @Override public Set<UnitCapability> capabilities(String species) {
+        var result=EnumSet.noneOf(UnitCapability.class);
+        result.addAll(super.capabilities(species));
+        if (stack.adapters.owner(species).orElse(null)!=spore) return result;
+        if (!HookCheck.verified("vibration")) result.remove(UnitCapability.HAS_VIBRATION);
+        if (!HookCheck.ready("native_melee","native_ranged")) result.remove(UnitCapability.CAN_ATTACK);
+        if (!HookCheck.verified("native_ranged") || ("spore:howitzer".equals(species)
+                ? !HookCheck.ready("fire","guidance","vector") : !HookCheck.verified("airship")))
+            result.remove(UnitCapability.HAS_EXPLOSIVE_RANGED);
+        return result;
+    }
+    @Override public Set<SensoryChannel> channels(String species) {
+        var channels=super.channels(species);
+        if (!HookCheck.verified("damage")) {
+            channels.remove(SensoryChannel.SELF_DAMAGE_EVENT);
+            channels.remove(SensoryChannel.NET_HP_LOSS);
+        }
+        return channels;
+    }
+    @Override public boolean shellAllowed(Entity actor,net.minecraft.world.level.Level level,net.minecraft.core.BlockPos pos) {
+        return managedQueen(actor) && HookCheck.verified("carrier") && level==actor.level()
+                && !stack.adapters.isProtectedBlock(level,block(pos),actor);
+    }
+    @Override public void shellReceipt(Entity actor,HatchOrders.ShellReceipt receipt) {
+        if (managedQueen(actor) && receipt.written()>0 && receipt.wombs()==0) review("shell"+now);
+    }
+    @Override public void salvaged(String unit) {
+        if (stack.active()) {
+            if (stack.ledger.recycling().holds(unit)) stack.ledger.recycle(unit,true);
+            stack.legion.retireMember(unit);
+        }
+    }
+    @Override public Optional<GriefMode> sinker(Entity actor,SpawnParams params) {
+        return HookCheck.verified("sinker") && producer(actor,OrganKind.SINKER,params) && stack.production.authorized(params)
+                ? Optional.of(config.current().structureGriefMode()) : Optional.empty();
+    }
+    @Override public boolean detonationAllowed(Entity mine) {
+        return stack.active() && live(mine) && HookCheck.verified("sinker") && mine.level() instanceof ServerLevel l
+                && facilityOwner().equals(mine.getPersistentData().getString(HatchHooks.MINE_OWNER))
+                && spore.safeSinkerImpact(l,mine.blockPosition(),mine,config.current().structureGriefMode());
+    }
+    @Override public ProductionManager.Landing resolveLanding(DeploymentQuoter.Plan plan,int line) {
+        requireMainThread();
+        var actor=get(plan.site().producer());
+        if (actor==null || plan.center()==null || !(actor.level() instanceof ServerLevel level)
+                || !plan.site().dimension().equals(dimension(actor)) || !available(plan.kind(),plan.species())
+                || !managedQueen(actor) && !online(plan.site().producer())) return null;
+        var at=switch(plan.mode()) {
+            case "program" -> programSite(level,actor,plan.center(),plan.kind(),line);
+            case "area" -> spore.findAreaSite(level,nativePos(plan.center()),plan.radius(),actor,plan.kind(),
+                    p -> !stack.adapters.isProtectedBlock(level,block(p),actor)).map(ForgeWorld::block).orElse(null);
+            case "exact" -> plan.pos();
+            default -> null;
+        };
+        if (at==null || !isLoaded(level,at) || !spore.supported(level,nativePos(at),actor)) return null;
+        boolean safe=plan.kind()!=OrganKind.SINKER
+                || spore.safeSinkerImpact(level,nativePos(at),actor,config.current().structureGriefMode());
+        if (!safe) return null;
+        return new ProductionManager.Landing(at,true,stack.adapters.isProtectedBlock(level,at,actor),safe);
     }
 
     @Override BlockPos programSite(Object level,Object producer,BlockPos center,OrganKind kind,int line) {
@@ -507,6 +880,7 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
                 var e=get(receipt.entityRef());
                 if (live(e) && species(e).equals(plan.kind().id()) && OrganKind.recyclable(species(e))) {
                     e.getPersistentData().putString(FACILITY_OWNER,facilityOwner());
+                    if (plan.kind()==OrganKind.SINKER) e.getPersistentData().putString(HatchHooks.MINE_OWNER,facilityOwner());
                     produced.add(e.getUUID());
                 }
             }
@@ -526,7 +900,9 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
             if (directed ? !species(e).equals(OrganKind.RECONSTRUCTOR.id())
                     || !p.species().equals(e.getPersistentData().getString(HatchHooks.DIRECTED_WOMB))
                     : !species(e).equals(OrganKind.VERVA.id())) continue;
-            var receipt=new SpawnReceipt(p.orderId(),p.line(),p.attempt(),true,ref(e),false,List.of(),null);
+            if (directed && !e.getPersistentData().getBoolean(HatchHooks.SHELL_CONFIRMED)) continue;
+            var receipt=new SpawnReceipt(p.orderId(),p.line(),p.attempt(),true,ref(e),directed,
+                    directed ? List.of(ref(e)) : List.of(),null);
             if (stack.production.reconcile(receipt,now)) {
                 if ("awaiting_entity".equals(data.pendingOrders().get(p.orderId()))) data.reconcile(p.orderId(),true);
                 attempts.remove(item.getKey());
@@ -544,18 +920,13 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
 
     @Override public int budget() { return config.current().maxFeedbackPerTick(); }
     @Override public EchoMode mode() { return config.current().mycelialEchoMode(); }
-    private ServerPlayer reader(Entity source) {
-        return server.getPlayerList().getPlayers().stream().filter(p -> p.level()==source.level()
-                && !p.isSpectator() && p.distanceToSqr(source)<=32*32)
-                .min(Comparator.comparingDouble(p -> p.distanceToSqr(source))).orElse(null);
-    }
     @Override public Optional<PlayerCueDispatcher.Proof> death(LivingDropsEvent event) {
         var entity=event.getEntity();
         String ref=ref(entity);
         if (!stack.active() || event.isCanceled() || ref==null || !stack.legion.isDirect(ref)
                 || !entity.isDeadOrDying() || !dimension(entity).equals(auth.dimension())) return Optional.empty();
         return Optional.of(new PlayerCueDispatcher.Proof(new Key(stack.scope.queenEpoch(),ref,Kind.DIRECT_DEATH),
-                Guess.RETREAT,entity,reader(entity)));
+                evidenceFor(ref),entity));
     }
     @Override void settlement(String key,String node) {
         settlements.put(key,node);
@@ -567,7 +938,7 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         if (e==null || tick!=now || !node.equals(settlements.remove(key))
                 || stack.minds.researchNode().filter(node::equals).isEmpty()) return Optional.empty();
         return Optional.of(new PlayerCueDispatcher.Proof(new Key(stack.scope.queenEpoch(),key,Kind.RESEARCH_SETTLED),
-                Guess.WATCH,e,reader(e)));
+                evidenceFor(node),e));
     }
     private record NativeState(Map<UUID,String> aliases, Map<String,Long> fractions, Set<UUID> produced,
                                Map<UUID,SpawnParams> attempts, Map<UUID,ForgeTactics.Proof> ordnance) {}
@@ -582,22 +953,31 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         produced.clear();
         attempts.clear();
         var fractions=new HashMap<String,Long>();
+        var frozen=new HashSet<String>();
+        var audit=previous.has("accountAudit") ? new Gson().fromJson(previous.get("accountAudit"),NativeAccounts.Audit.class)
+                : new NativeAccounts.Audit(Set.of(),List.of());
+        inactive.clear();
         old.aliases.forEach((uuid,key) -> {
             Long carry=old.fractions.get(key);
-            if (carry==null || carry==0) return;
+            if ((carry==null || carry==0) && !audit.frozen().contains(key)) return;
             String ref="m"+UUID.randomUUID().toString().replace("-","").substring(0,14);
             require(identities.putIfAbsent(ref,uuid)==null);
             aliases.put(uuid,ref);
-            fractions.put(ref,carry);
+            if (carry!=null && carry!=0) fractions.put(ref,carry);
+            if (audit.frozen().contains(key)) frozen.add(ref);
         });
         accounts.restore(fractions);
+        accounts.restoreAudit(new Gson().toJsonTree(new NativeAccounts.Audit(frozen,List.of())).getAsJsonObject());
         tactics.restore(old.ordnance);
     }
     @Override void restorePrivate(JsonObject state) {
         var stored=new Gson().fromJson(state,NativeState.class);
         aliases.clear();
         identities.clear();
+        inactive.clear();
         stored.aliases.forEach((uuid,ref) -> {
+            if (ref.startsWith("p")) return; // Strip old player aliases from pre-4B saves.
+            if (!loaded.containsKey(uuid)) inactive.put(uuid,now);
             require(identities.putIfAbsent(id(ref),uuid)==null && !ref.equals("queen"));
             aliases.put(uuid,ref);
         });

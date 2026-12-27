@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, writeFile, readdir, readFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,7 +8,7 @@ import { loadManifest } from '../tools.mjs'
 import { publish, readJson } from '../files.mjs'
 
 export const root = fileURLToPath(new URL('../../', import.meta.url))
-export const work = join(root, 'build-work', 'lane-f')
+export const work = join(root, 'build-work', process.env.MW_TEST_WORK === 'wave4-fix4' ? 'wave4-fix4' : 'lane-f')
 export async function temp() {
   await mkdir(work, { recursive: true })
   return mkdtemp(join(work, 'world-'))
@@ -45,7 +46,7 @@ export async function respond(dir, override = {}) {
   const { request_id, session_epoch, args } = request
   if (args.image_id) await writeFile(join(dir, 'images', args.image_id + '.png'), Buffer.from(png, 'base64'))
   const private_result = args.image_id ? { image_id: args.image_id, image_path_token: args.image_id,
-    width: 1, height: 1, mime: 'image/png' } : { secret: 'PRIVATE_BODY' }
+    width: 1, height: 1, captured_tick: '1', sha256: createHash('sha256').update(Buffer.from(png,'base64')).digest('hex'), mime: 'image/png' } : { secret: 'PRIVATE_BODY' }
   await publish(join(dir, 'outbox', name), { schema: 1, kind: 'tool_result', request_id, session_epoch,
     accepted: true, charged_b: '0', charged_e: args.image_id ? '960000' : '0', public_result: {}, private_result, ...override })
   return request

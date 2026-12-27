@@ -34,15 +34,16 @@ public final class FireSupport {
     private static Double axis(JsonObject a, String key) {
         if (!a.has(key)) return null;
         var p = scalar(a, key);
-        require(p.isNumber());
+        require(p.isNumber() && Double.isFinite(p.getAsDouble()));
         return p.getAsDouble();
     }
     public static BombardAim aim(JsonObject a) {
         only(a, "kind", "x", "y", "z", "range_min", "range_max");
-        var aim = new BombardAim(AimKind.valueOf(string(a, "kind")), axis(a,"x"), axis(a,"y"), axis(a,"z"),
+        AimKind kind = AimKind.valueOf(string(a,"kind"));
+        if (kind == AimKind.XYZ) require(!a.has("range_min") && !a.has("range_max"));
+        else require(a.has("range_min") && a.has("range_max") && axis(a,"range_min") < axis(a,"range_max"));
+        var aim = new BombardAim(kind, axis(a,"x"), axis(a,"y"), axis(a,"z"),
                 axis(a,"range_min"), axis(a,"range_max"));
-        if (aim.kind() == AimKind.XYZ) require(aim.rangeMin() == null && aim.rangeMax() == null);
-        else require(aim.rangeMin() != null && aim.rangeMax() != null && aim.rangeMin() < aim.rangeMax());
         return aim;
     }
     /** Uniform subinterval centers, independent of terrain, living entities and sight. */
@@ -77,6 +78,18 @@ public final class FireSupport {
         } finally { ACTIVE.remove(); }
     }
 
+    /** A separate shot scope per native projectile, with one receipt for the whole volley. */
+    public static Boolean volley(java.util.function.IntPredicate more,java.util.function.Supplier<Boolean> shot) {
+        boolean fired = false, unknown = false;
+        for (int i=0;more.test(i);i++) {
+            Boolean added = shot.get();
+            if (added == null) { unknown = true; break; }
+            fired |= added;
+        }
+        if (fired) return true;
+        return unknown ? null : Boolean.FALSE;
+    }
+
     public static Point currentPoint() {
         Shot s = ACTIVE.get();
         return s == null ? null : s.point;
@@ -89,6 +102,9 @@ public final class FireSupport {
     public static Shot begin(Object shooter, Object marker, double height) {
         Shot s = ACTIVE.get();
         return s != null && s.actor == shooter && marker == null ? s : null;
+    }
+    public static boolean active(Shot shot,Object actor,Point point) {
+        return shot!=null && shot==ACTIVE.get() && shot.actor==actor && shot.point.equals(point);
     }
     public static void capture(Shot s, Object bomb) {
         if (s == ACTIVE.get() && bomb instanceof Guidance g) {

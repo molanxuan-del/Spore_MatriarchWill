@@ -22,24 +22,21 @@ function paint(data,label){
 }
 function replay(){paint(frames[slider.value],'回放 '+(+slider.value+1)+' / '+frames.length)}
 slider.oninput=replay
+function loadFrames(rows) {
+  let current={}
+  frames=rows.slice(-256).map(row=>current=mergeFrame(current,row))
+  slider.hidden=frames.length<2
+  slider.max=frames.length-1
+  slider.value=slider.max
+}
 document.querySelector('#file').onchange=async e=>{
   const f=e.target.files[0]
   if(!f||!/^.+\.jsonl$/i.test(f.name)||f.size>8388608)return
-  offline=true
   try{
-    let current={}
-    frames=(await f.text()).split(/\r?\n/).filter(Boolean).map(line=>{
-      const next=project(JSON.parse(line))
-      if(next.op){
-        const tools=Array.isArray(current.tools)?current.tools:[]
-        current={...current,tick:next.tick??current.tick,tools:[...tools.slice(-199),next]}
-      }else current=next
-      return current
-    })
-    if(!frames.length)throw Error()
-    slider.hidden=false
-    slider.max=frames.length-1
-    slider.value=slider.max
+    const lines=(await f.text()).split(/\r?\n/).filter(Boolean).slice(-256)
+    if(!lines.length)throw Error()
+    loadFrames(lines.map(JSON.parse))
+    offline=true
     replay()
   }catch{paint({},'回放无效')}
 }
@@ -49,8 +46,11 @@ async function refresh(){
     const response=await fetch('/public',{cache:'no-store'})
     if(!response.ok)throw Error()
     const data=await response.json()
-    if(!offline)paint(data,'本地只读')
-  }catch{if(!offline)paint({},'等待存档发布')}
+    if(!offline && (slider.hidden || slider.value===slider.max)){
+      loadFrames([...(data.history??[]),data.current])
+      paint(frames.at(-1),'本地只读')
+    }
+  }catch{if(!offline && !frames.length)paint({},'等待存档发布')}
   setTimeout(refresh,1500)
 }
 paint({},'导入公开 JSONL 回放')

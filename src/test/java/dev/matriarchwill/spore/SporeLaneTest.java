@@ -51,7 +51,13 @@ public final class SporeLaneTest {
         assert SporeCapabilityCatalog.classify("spore:vigil").capabilities().contains(HAS_EYE_VIEW);
         assert SporeCapabilityCatalog.classify("spore:inf_contruct").directEligible();
         assert !SporeCapabilityCatalog.classify("spore:inf_construct").directEligible();
-        assert parts == 9 && missiles == 28 && explode == 7 && breaks == 14 && ranged == 4;
+        assert parts == 9 && missiles == 28 && explode == 2 && breaks == 6 && ranged == 2;
+        var mine = SporeCapabilityCatalog.classify("spore:sinker");
+        assert mine.organoid() && mine.tier()==UnitTier.ORGANOID && mine.capabilities().contains(CAN_EXPLODE)
+                && !mine.directEligible() && !mine.capabilities().contains(CAN_MOVE);
+        assert SporeCapabilityCatalog.classify("spore:spitter").capabilities().contains(HAS_RANGED);
+        assert !SporeCapabilityCatalog.classify("spore:sieger").capabilities().contains(HAS_EXPLOSIVE_RANGED);
+        assert !SporeCapabilityCatalog.classify("spore:bloater").capabilities().contains(CAN_EXPLODE);
         assert counts.get(UnitTier.CALAMITY) == 9 && counts.get(UnitTier.EVOLVED) == 32 && counts.get(UnitTier.NORMAL) == 11;
         System.out.println("Catalog 129 OK " + counts);
     }
@@ -88,6 +94,10 @@ public final class SporeLaneTest {
             assert c.action("close",i,cfg).orElseThrow().closeReadyTick() == 100L;
         }
         assert q.heat == 0;
+        c.pause();
+        assert !c.tick(100,cfg) && q.forced && c.save().remaining()==1;
+        assert c.action("close",100,cfg).isEmpty();
+        assert c.resumeBody(q) && c.save().remaining()==1 && q.forced;
         q.active = false;
         assert !c.tick(100,cfg) && q.forced;
         q.active = true;
@@ -104,6 +114,15 @@ public final class SporeLaneTest {
         assert c.state() == State.OPEN;
         c.close();
         assert !q.forced;
+        c.action("open",105,cfg);
+        c.action("close",105,cfg);
+        c.pause();
+        var next = new Queen();
+        assert c.resumeBody(next) && next.forced;
+        for (int i=0;i<79;i++) assert c.tick(500+i,cfg) && next.forced;
+        assert c.tick(579,cfg) && !next.forced;
+        c.closeOnReignEnd();
+        assert c.state()==State.CLOSED && c.save().remaining()==0;
         System.out.println("Cooling 20 active ticks, passive 25, native >50, damaged tendrils, 80 active ticks OK");
     }
 

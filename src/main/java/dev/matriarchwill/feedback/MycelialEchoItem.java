@@ -1,6 +1,7 @@
 package dev.matriarchwill.feedback;
 
 import dev.matriarchwill.core.EchoMode;
+import java.nio.file.Path;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
@@ -20,6 +21,9 @@ public final class MycelialEchoItem extends Item {
     public static final RegistryObject<Item> ECHO = ITEMS.register("mycelial_echo", MycelialEchoItem::new);
     public static void register(IEventBus bus, EchoMode startupMode) {
         if (startupMode == EchoMode.ITEM) ITEMS.register(bus);
+    }
+    public static EchoMode startupMode(Path file, EchoMode fallback) {
+        return EchoStartup.read(file, fallback);
     }
     private MycelialEchoItem() { super(new Properties().stacksTo(1)); }
     static ItemStack create(String token) {

@@ -7,7 +7,7 @@ import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generati
 import { OPENAI_MODELS } from '@earendil-works/pi-ai/providers/openai.models'
 import { ANTHROPIC_MODELS } from '@earendil-works/pi-ai/providers/anthropic.models'
 import { GOOGLE_MODELS } from '@earendil-works/pi-ai/providers/google.models'
-import { check, publish, readJson } from './files.mjs'
+import { check, exclusive, publish, readJson } from './files.mjs'
 
 export const defaults = { maxToolCallsPerTurn: 12, maxApiCallsPerHour: 120, dailyCostUsdCap: 2, requestTimeoutMs: 45000 }
 const go = 'opencode-go'
@@ -72,26 +72,36 @@ export class Meter {
     }
     check(this.limits.requestTimeoutMs > 0 && this.limits.requestTimeoutMs <= 2147483647)
   }
+  async transaction(update) {
+    const run = async () => {
+      const old = this.file ? await readJson(this.file, true) : this.record
+      const record = update(old)
+      if (record && this.file) await publish(this.file, record)
+      this.record = record ?? old
+    }
+    return this.file ? exclusive(this.file, run) : run()
+  }
   async reserve(model, context) {
-    const now = Date.now(), day = new Date(now).toISOString().slice(0, 10)
-    const old = this.file ? await readJson(this.file, true) : this.record
-    const calls = (old?.calls ?? []).filter(t => t > now - 3600000)
-    const spent = old?.day === day ? old.usd : 0
-    check(Number.isFinite(spent) && spent >= 0)
     const { cost, contextWindow, maxTokens } = model
     const inputs = context ? Math.min(contextWindow, 2048 + 2 * Buffer.byteLength(JSON.stringify(context))) : contextWindow
     const hold = (inputs * Math.max(cost.input, cost.cacheRead, cost.cacheWrite) + maxTokens * cost.output) / 1e6
-    check(calls.length < this.limits.maxApiCallsPerHour, 'hour_limit')
-    check(spent + hold <= this.limits.dailyCostUsdCap, 'daily_limit')
-    calls.push(now)
-    const save = async usd => {
-      this.record = { day, calls, usd }
-      if (this.file) await publish(this.file, this.record)
-    }
-    await save(spent + hold)
+    let day, settled = false
+    await this.transaction(old => {
+      const now = Date.now()
+      day = new Date(now).toISOString().slice(0, 10)
+      const calls = (old?.calls ?? []).filter(t => t > now - 3600000)
+      const spent = old?.day === day ? old.usd : 0
+      check(Number.isFinite(spent) && spent >= 0)
+      check(calls.length < this.limits.maxApiCallsPerHour, 'hour_limit')
+      check(spent + hold <= this.limits.dailyCostUsdCap, 'daily_limit')
+      return { day, calls: [...calls,now], usd: spent + hold }
+    })
     return async usage => {
       const total = usage?.cost?.total
-      if (usage?.totalTokens > 0 && Number.isFinite(total) && total > 0) await save(spent + total)
+      if (settled || !(usage?.totalTokens > 0 && Number.isFinite(total) && total > 0)) return
+      settled = true
+      await this.transaction(old => old?.day === day
+        ? { ...old, usd: Math.max(0, old.usd - hold) + total } : undefined)
     }
   }
 }

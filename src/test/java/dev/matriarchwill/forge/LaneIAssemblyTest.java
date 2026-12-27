@@ -55,7 +55,7 @@ public final class LaneIAssemblyTest {
     }
     private static void allTools() {
         try (var a=assemble()) {
-            assert a.tools.listSpecs().size()==30;
+            assert a.tools.listSpecs().size()==31;
             for (var spec:a.tools.listSpecs()) {
                 var handler=a.tools.find(spec.op());
                 if (spec.layer().equals(ToolSpec.JAVA_BRIDGE)) assert handler.orElseThrow().spec()==spec;

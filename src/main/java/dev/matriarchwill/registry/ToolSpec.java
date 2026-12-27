@@ -16,11 +16,13 @@ public record ToolSpec(String op, ToolGroup group, String layer, String descript
                        boolean requiresRenderer, double defaultCostE, double defaultCostB,
                        String pricingMode, List<String> mergedLegacyOps, Set<PublicError> publicErrors) {
     public static final String JAVA_BRIDGE = "java_bridge";
+    public static final String NODE_LOCAL = "node_local";
     public static final String NODE_LOCAL_DOCS = "node_local_docs";
 
     public ToolSpec {
         id(op);
-        require(group != null && (group == ToolGroup.DOCS ? NODE_LOCAL_DOCS : JAVA_BRIDGE).equals(layer));
+        require(group != null && (group == ToolGroup.DOCS
+                ? NODE_LOCAL_DOCS.equals(layer) || NODE_LOCAL.equals(layer) : JAVA_BRIDGE.equals(layer)));
         require(description != null && !description.isBlank() && pricingMode != null && !pricingMode.isBlank());
         require(Double.isFinite(defaultCostE) && defaultCostE >= 0 && Double.isFinite(defaultCostB) && defaultCostB >= 0);
         require(group != ToolGroup.DOCS || (defaultCostE == 0 && defaultCostB == 0));

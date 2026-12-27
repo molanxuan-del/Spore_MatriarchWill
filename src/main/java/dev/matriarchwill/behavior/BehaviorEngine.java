@@ -7,6 +7,7 @@ import dev.matriarchwill.core.*;
 import dev.matriarchwill.registry.*;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import static dev.matriarchwill.behavior.DefaultBehaviorBlocks.*;
 import static dev.matriarchwill.core.Protocol.*;
 import static dev.matriarchwill.tactics.MilitaryToolHandlers.*;
@@ -17,7 +18,21 @@ public final class BehaviorEngine implements BehaviorService {
         boolean directOrTrial(String ref);
         boolean connected(String ref);
         String species(String ref);
+        UnitTier tier(String species);
         Set<UnitCapability> capabilities(String species);
+        default Set<SensoryChannel> channels(String species) {
+            var caps = capabilities(species);
+            var result = EnumSet.of(SensoryChannel.SELF_POS, SensoryChannel.SELF_HP, SensoryChannel.VISIBLE_TARGET,
+                    SensoryChannel.RULE_STATE, SensoryChannel.SQUAD_LEDGER, SensoryChannel.MIND_SIGNAL);
+            if (caps.contains(UnitCapability.HAS_UPLINK)) result.addAll(EnumSet.of(SensoryChannel.SELF_STATE,
+                    SensoryChannel.NET_HP_LOSS, SensoryChannel.SELF_DAMAGE_EVENT));
+            if (!Collections.disjoint(caps, EnumSet.of(UnitCapability.CAN_BREAK_BLOCK, UnitCapability.CAN_EXPLODE,
+                    UnitCapability.HAS_RANGED, UnitCapability.HAS_EXPLOSIVE_RANGED))) result.add(SensoryChannel.BLOCK_CONTACT);
+            return result;
+        }
+        default boolean abilityReadable(String species) {
+            return "spore:howitzer".equals(species) || "spore:hindenburg".equals(species);
+        }
         /** Only authorized, delivered sample and control records. */
         JsonObject comparison(JsonObject filter);
         boolean eligibleNewborn(String unit, String species);
@@ -30,6 +45,12 @@ public final class BehaviorEngine implements BehaviorService {
     final Map<String, Integer> latest = new HashMap<>();
     final Map<Version, Integer> reserves = new HashMap<>();
     final Map<String, Version> bindings = new HashMap<>();
+    private record ProductionLock(Version key, int count, int left) {}
+    private final Map<String,ProductionLock> production = new HashMap<>();
+    private Predicate<String> speciesDiscovered = species -> true;
+    boolean known(String species) { return speciesDiscovered.test(species); }
+    public void speciesDiscovered(Predicate<String> predicate) { speciesDiscovered = Objects.requireNonNull(predicate); }
+
     final Access access;
     private final StructureGriefGuard guard;
     private final PerceptionService perception;
@@ -61,14 +82,61 @@ public final class BehaviorEngine implements BehaviorService {
         return new PriorityRule.Block(canonical(b.id()), p);
     }
 
+    // One active version per unit. Replacing a trial/binding or revoking authority drops its whole history.
+    private static final class History {
+        final List<PriorityRule> version;
+        final long since;
+        final Map<String,Long> lastSeenTick = new HashMap<>();
+        final Map<PriorityRule,Map<String,Long>> lastFiredTick = new IdentityHashMap<>();
+        String targetKey() { return target == null ? "" : target; }
+        final Map<PriorityRule,Map<String,Long>> nextAction = new IdentityHashMap<>();
+        String target;
+        Set<SensoryChannel> channels = Set.of();
+        boolean visible;
+        PriorityRule selected;
+        History(List<PriorityRule> version, long since) { this.version = version; this.since = since; }
+    }
+    private final Map<String,History> histories = new HashMap<>();
+
+    private RuleEvalContext observe(RuleEvalContext c, History h) {
+        var e = c.evidence();
+        e.remove("unseen_ticks");
+        h.channels = c.channels();
+        h.visible = false;
+        if (c.channels().contains(SensoryChannel.VISIBLE_TARGET)) {
+            if (e.has("target_ref")) h.target = string(e,"target_ref");
+            boolean visible = e.has("visible") && flag(e,"visible");
+            h.visible = visible;
+            if (visible && !e.has("target_ref")) h.target = "";
+            if (visible) h.lastSeenTick.put(h.target,c.nowTick());
+            Long seen = h.lastSeenTick.get(h.target);
+            e.addProperty("ever_seen",seen != null);
+            if (seen != null && !visible) e.addProperty("unseen_ticks",c.nowTick()-seen);
+        } else {
+            h.lastSeenTick.clear();
+            h.target = null;
+        }
+        return new RuleEvalContext(c.unitRef(),c.nowTick(),c.channels(),c.capabilities(),c.governance(),e);
+    }
+
     @Override public List<TacticalDirective> evaluate(RuleEvalContext c, List<PriorityRule> rules) {
+        return evaluate(c,rules,null);
+    }
+    private List<TacticalDirective> evaluate(RuleEvalContext c, List<PriorityRule> rules, History h) {
+        if (h != null) h.selected = null;
         for (var rule : rules.stream().sorted(Comparator.comparingInt(PriorityRule::priority)).toList()) {
             try {
+                RuleEvalContext ctx = c;
+                if (h != null) {
+                    var facts = c.evidence();
+                    facts.addProperty("elapsed_ticks",c.nowTick()-h.lastFiredTick.getOrDefault(rule,Map.of()).getOrDefault(h.targetKey(),h.since));
+                    ctx = new RuleEvalContext(c.unitRef(),c.nowTick(),c.channels(),c.capabilities(),c.governance(),facts);
+                }
                 boolean ok = true;
                 for (var raw : rule.conditions()) {
                     var b = normalized(raw);
                     var cond = blocks.findCondition(b.id()).orElseThrow(Protocol::invalid);
-                    if (!c.channels().containsAll(cond.requiredChannels()) || !cond.evaluate(c, b.params())) {
+                    if (!c.channels().containsAll(cond.requiredChannels()) || !cond.evaluate(ctx, b.params())) {
                         ok = false;
                         break;
                     }
@@ -82,6 +150,7 @@ public final class BehaviorEngine implements BehaviorService {
                     tags.addAll(action.conflictTags());
                     compiled.add(action.compile(c, b.params()));
                 }
+                if (h != null) h.selected = rule;
                 return List.copyOf(compiled);
             } catch (IllegalArgumentException | IllegalStateException invalid) { return List.of(); }
         }
@@ -95,7 +164,9 @@ public final class BehaviorEngine implements BehaviorService {
         Template bound = templates.get(bindings.get(unit));
         return bound == null || bound.withdrawn || !bound.species.equals(access.species(unit)) ? List.of() : bound.rules;
     }
-    void invalidate(String unit) {
+    public void invalidate(String unit) {
+        histories.remove(unit);
+        attempts.keySet().removeIf(key -> key.ref.equals(unit));
         slots.remove(unit);
         nextEval.remove(unit);
     }
@@ -103,20 +174,60 @@ public final class BehaviorEngine implements BehaviorService {
         String unit = c.unitRef();
         List<PriorityRule> active = rules(unit);
         if (active.isEmpty()) { invalidate(unit); return List.of(); }
-        if (urgent || c.nowTick() >= nextEval.getOrDefault(unit,0L)) {
-            slots.put(unit,evaluate(c,active));
+        History h = histories.get(unit);
+        if (h == null || h.version != active) {
+            invalidate(unit);
+            histories.put(unit,h = new History(active,c.nowTick()));
+        }
+        String previous = h.target;
+        boolean wasVisible = h.visible;
+        if (!h.channels.equals(c.channels())) urgent = true;
+        c = observe(c,h);
+        if (urgent || wasVisible != h.visible || !Objects.equals(previous,h.target) || c.nowTick() >= nextEval.getOrDefault(unit,0L)) {
+            PriorityRule prior = h.selected;
+            slots.put(unit,evaluate(c,active,h));
+            if (prior != null && h.selected != prior) attempts.keySet().removeIf(k ->
+                    k.ref.equals(unit) && k.task.isEmpty() && k.rule==prior);
             nextEval.put(unit,c.nowTick() + c.governance().ruleEvalIntervalTicks());
         }
         var current = slots.getOrDefault(unit,List.of());
         for (var d : current) {
             if (c.nowTick() >= d.expiresTick() || !blocks.findAction(d.actionId()).orElseThrow().supports(c.capabilities())
                     || priority(d.params()) && c.governance().structureGriefMode() != GriefMode.HARDCORE) {
-                invalidate(unit);
+                slots.remove(unit);
+                nextEval.remove(unit);
                 return List.of();
             }
         }
         return current;
     }
+    public boolean ready(TacticalDirective d,long now) {
+        History h = histories.get(d.unitRef());
+        return h != null && h.version == rules(d.unitRef()) && h.selected != null && now < d.expiresTick()
+                && slots.getOrDefault(d.unitRef(),List.of()).stream().anyMatch(slot -> slot == d)
+                && now >= h.nextAction.getOrDefault(h.selected,Map.of()).getOrDefault(d.actionId(),0L);
+    }
+    /** Execution acknowledgement, never called by a quote, mere match or denied path. */
+    public boolean executed(TacticalDirective d,long now) {
+        if (!ready(d,now)) return false;
+        History h = histories.get(d.unitRef());
+        h.lastFiredTick.computeIfAbsent(h.selected,key -> new HashMap<>()).put(h.targetKey(),now);
+        if (d.params().has("cooldown_ticks")) h.nextAction.computeIfAbsent(h.selected,k -> new HashMap<>())
+                .put(d.actionId(),now + integer(d.params(),"cooldown_ticks"));
+        if (h.selected.conditions().stream().anyMatch(b -> b.id().equals("cooldown_elapsed"))) nextEval.put(d.unitRef(),now+1);
+        return true;
+    }
+
+    @FunctionalInterface public interface AlertSink {
+        boolean deliver(String node,String unit,String tag,long tick);
+    }
+    public boolean emitAlert(TacticalDirective d,String owningNode,long tick,AlertSink sink) {
+        if (!"emit_alert".equals(d.actionId()) || !ready(d,tick) || owningNode==null
+                || !perception.authorized(d.unitRef(),SensoryChannel.MIND_SIGNAL)) return false;
+        if (!sink.deliver(owningNode,d.unitRef(),DefaultBehaviorBlocks.alertTag(d),tick)) return false;
+        return executed(d,tick);
+    }
+
     @Override public boolean templateAvailable(String id, int rev) {
         var template = templates.get(new Version(id,rev));
         return template != null && !template.withdrawn;
@@ -124,11 +235,11 @@ public final class BehaviorEngine implements BehaviorService {
 
     private record Saved(Map<String,Trial> trials, Map<Version,Template> templates, Map<String,Integer> latest,
                          Map<Version,Integer> reserves, Map<String,Version> bindings,
-                         Map<String,BehaviorToolHandler.Installment> installments) {}
+                         Map<String,BehaviorToolHandler.Installment> installments, Map<String,ProductionLock> production) {}
     private static final Gson STORAGE = new GsonBuilder().enableComplexMapKeySerialization().create();
 
     public JsonObject snapshot() {
-        return STORAGE.toJsonTree(new Saved(trials, templates, latest, reserves, bindings, handler.installments)).getAsJsonObject();
+        return STORAGE.toJsonTree(new Saved(trials, templates, latest, reserves, bindings, handler.installments, production)).getAsJsonObject();
     }
     public void restore(JsonObject tree) {
         require(trials.isEmpty() && templates.isEmpty());
@@ -142,6 +253,10 @@ public final class BehaviorEngine implements BehaviorService {
         reserves.putAll(saved.reserves);
         bindings.putAll(saved.bindings);
         handler.installments.putAll(saved.installments);
+        if (saved.production != null) saved.production.forEach((order,lock) -> {
+            require(templates.containsKey(lock.key) && lock.left >= 0 && lock.left <= lock.count);
+            production.put(id(order),lock);
+        });
     }
     public Set<String> managed() {
         var refs = new LinkedHashSet<>(trials.keySet());
@@ -155,11 +270,52 @@ public final class BehaviorEngine implements BehaviorService {
         return t != null && !t.withdrawn && t.species.equals(species);
     }
     public boolean inherit(String unit, String id) {
-        int rev = latest.getOrDefault(id,0);
+        return inherit(unit,id,latest.getOrDefault(id,0));
+    }
+    public boolean inherit(String unit,String id,int rev) {
         String species = access.species(unit);
         if (!finalized(species,id,rev) || !access.eligibleNewborn(unit,species) || bindings.containsKey(unit)) return false;
         bindings.put(unit, new Version(id,rev));
         invalidate(unit);
+        return true;
+    }
+
+    public int reservedCount(String templateId,int rev) {
+        return reserves.getOrDefault(new Version(templateId,rev),0);
+    }
+    public boolean lockForProduction(String orderId,String templateId,int version,int count) {
+        var key = new Version(id(templateId),version);
+        var prior = production.get(id(orderId));
+        if (prior != null) return prior.key.equals(key) && prior.count == count && prior.left > 0
+                && templateAvailable(templateId,version);
+        int available = reserves.getOrDefault(key,0);
+        if (count <= 0 || available < count || !templateAvailable(templateId,version)
+                || latest.getOrDefault(templateId,0) != version) return false;
+        reserves.put(key,available-count);
+        production.put(orderId,new ProductionLock(key,count,count));
+        return true;
+    }
+    public boolean releaseProductionLock(String orderId) {
+        var lock = production.get(orderId);
+        return lock != null && releaseProductionLock(orderId,lock.left);
+    }
+    public boolean releaseProductionLock(String orderId,int failedLines) {
+        var lock = production.get(orderId);
+        if (lock == null || failedLines<=0 || failedLines>lock.left) return false;
+        if (templateAvailable(lock.key.id,lock.key.rev)) reserves.merge(lock.key,failedLines,Math::addExact);
+        production.put(orderId,new ProductionLock(lock.key,lock.count,lock.left-failedLines));
+        return true;
+    }
+    public boolean lockedFor(String order,String species,String template,int version) {
+        var lock=production.get(order);
+        return lock!=null && lock.left>0 && lock.key.equals(new Version(template,version))
+                && finalized(species,template,version);
+    }
+    public boolean consumeProductionLock(String orderId,String unitRef,String species) {
+        var lock = production.get(orderId);
+        if (lock == null || lock.left <= 0 || !finalized(species,lock.key.id,lock.key.rev)
+                || !species.equals(access.species(unitRef)) || !inherit(unitRef,lock.key.id,lock.key.rev)) return false;
+        production.put(orderId,new ProductionLock(lock.key,lock.count,lock.left-1));
         return true;
     }
 
@@ -188,12 +344,22 @@ public final class BehaviorEngine implements BehaviorService {
     private ContactReporter reporter;
     public void contactReporter(ContactReporter value) { reporter = Objects.requireNonNull(value); }
     @FunctionalInterface public interface NativeAttempt { void perform(Consumer<Result> onContact); }
-    private record AttemptKey(String ref, String action, BlockPos pos) {}
+    private record AttemptKey(String ref, String task, PriorityRule rule, String action, BlockPos pos) {}
     private final Map<AttemptKey, Integer> attempts = new HashMap<>();
+
+    @FunctionalInterface public interface ConfirmedAttempt { boolean perform(Consumer<Result> onContact); }
 
     /** Called only for a physical surface. An in-flight launch alone does not count as contact. */
     public boolean attempt(TacticalDirective d, RuleEvalContext c, Contact surface, NativeAttempt nativeAction) {
+        return attemptConfirmed(d,c,"",surface,report -> {
+            boolean[] touched = {false};
+            nativeAction.perform(result -> { touched[0] = result != null; report.accept(result); });
+            return touched[0];
+        });
+    }
+    public boolean attemptConfirmed(TacticalDirective d, RuleEvalContext c, String task, Contact surface, ConfirmedAttempt nativeAction) {
         String unit = d.unitRef();
+        task = task == null ? "" : task;
         boolean wall = d.actionId().equals("bombard_wall");
         if (!unit.equals(c.unitRef()) || !update(c,false).contains(d) || c.nowTick() >= d.expiresTick()
                 || !wall && !d.actionId().equals("breach_path") || !c.channels().contains(SensoryChannel.BLOCK_CONTACT)
@@ -203,30 +369,36 @@ public final class BehaviorEngine implements BehaviorService {
                 : "break".equals(surface.method) && caps.contains(UnitCapability.CAN_BREAK_BLOCK)
                 || "explosion".equals(surface.method) && caps.contains(UnitCapability.CAN_EXPLODE);
         if (!method) return false;
-        var key = new AttemptKey(unit,d.actionId(),surface.pos);
+        if (!ready(d,c.nowTick())) return false;
+        var key = new AttemptKey(unit,task,histories.get(unit).selected,d.actionId(),surface.pos);
         String field = wall ? "max_salvos" : "max_attempts";
         int limit = d.params().has(field) ? integer(d.params(),field) : 1;
         if (attempts.getOrDefault(key,0) >= limit) return false;
-        attempts.merge(key,1,Integer::sum);
-        if (!guard.permits(surface.level, surface.pos, surface.actor, surface.radius, priority(d.params()),
-                false, c.governance().structureGriefMode())) {
-            feedback(unit, surface, new Result(ContactOutcome.PROTECTED,c.nowTick()));
-            return false;
-        }
+        if (!guard.permitsAction(surface.level,surface.pos,surface.actor,surface.radius,d.params(),
+                c.governance().structureGriefMode())) return false;
+        var history = histories.get(unit);
         var done = new boolean[1];
-        nativeAction.perform(result -> {
-            if (done[0] || result == null || result.tick < c.nowTick()) return;
+        attempts.merge(key,1,Integer::sum);
+        boolean launched = nativeAction.perform(result -> {
+            if (done[0] || result == null || result.outcome == null || result.tick < c.nowTick()) return;
             done[0] = true;
-            if (result.outcome == ContactOutcome.BROKEN) attempts.remove(key);
+            if (result.outcome == ContactOutcome.BROKEN && histories.get(unit)==history) attempts.remove(key);
             feedback(unit,surface,result);
         });
+        if (!launched && !done[0]) {
+            done[0] = true;
+            attempts.computeIfPresent(key,(k,n) -> n <= 1 ? null : n-1);
+            return false;
+        }
+        executed(d,c.nowTick());
         return true;
     }
 
     private void feedback(String unit, Contact contact, Result result) {
         if (!perception.authorized(unit,SensoryChannel.BLOCK_CONTACT)) return;
-        if (reporter != null && !contact.method.equals("projectile")) {
-            reporter.record(unit,contact,result);
+        if (reporter != null) {
+            // The projectile observer is the authoritative physical contact. Do not publish it a second time.
+            if (!contact.method.equals("projectile")) reporter.record(unit,contact,result);
             return;
         }
         var data = new JsonObject();
@@ -255,7 +427,10 @@ public final class BehaviorEngine implements BehaviorService {
             entry.add("channels",strings(c.requiredChannels().stream().map(SensoryChannel::wire).sorted().toList()));
             conditions.add(entry);
         }
+        boolean hidden = species != null && !speciesDiscovered.test(species);
         for (var a : blocks.listActions()) {
+            if (hidden && !Set.of(UnitCapability.CAN_MOVE,UnitCapability.CAN_ATTACK,UnitCapability.CAN_TARGET)
+                    .containsAll(a.requiredCapabilities())) continue;
             var entry = new JsonObject();
             entry.addProperty("id",a.id());
             entry.add("params",a.paramSchema());
@@ -263,7 +438,7 @@ public final class BehaviorEngine implements BehaviorService {
             entry.add("conflicts",strings(a.conflictTags()));
             entry.add(a.id().equals("breach_path") ? "any_of" : "all_of",
                     strings(a.requiredCapabilities().stream().map(UnitCapability::wire).sorted().toList()));
-            if (species != null) entry.addProperty("supported",a.supports(access.capabilities(species)));
+            if (species != null && !hidden) entry.addProperty("supported",a.supports(access.capabilities(species)));
             if (a.griefSensitive()) entry.addProperty("allow_visible_priority", mode == GriefMode.HARDCORE);
             actions.add(entry);
         }

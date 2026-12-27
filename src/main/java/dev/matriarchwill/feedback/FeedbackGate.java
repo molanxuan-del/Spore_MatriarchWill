@@ -32,6 +32,11 @@ public final class FeedbackGate<A, P> {
         last.remove(anchor);
     }
 
+    public java.util.Optional<P> nearest(A anchor, Predicate<P> eligible, java.util.function.ToDoubleFunction<P> distance) {
+        var players = tracking.get(anchor);
+        return players == null ? java.util.Optional.empty()
+                : players.stream().filter(eligible).min(java.util.Comparator.comparingDouble(distance));
+    }
     public List<P> recipients(A anchor, long tick, Predicate<P> eligible) {
         return recipients(anchor,tick,eligible,16);
     }

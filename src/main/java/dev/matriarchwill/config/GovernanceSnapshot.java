@@ -162,7 +162,8 @@ public record GovernanceSnapshot(
         int ruleEvalIntervalTicks,
         int inboundCapacity,
         int outboundCapacity,
-        int mindInboxCapacity) {
+        int mindInboxCapacity,
+        boolean blindSpeciesDiscovery, int costOrganSinker, int costOrganSinkerE) {
     private static final Gson GSON = new GsonBuilder()
             .setFieldNamingPolicy(FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES).create();
 
@@ -180,7 +181,14 @@ public record GovernanceSnapshot(
             1, 4, 15, 6, 2, 1, 1, 2, 3,
             4, 12, 8, 8, 8, 12, 12, 12,
             6, 3, 12, 6, 20, 10, 4, 20, 0.5, 6, 2,
-            0.5, 1.0, 6.0, 1.5, 10.0, 80, 8, 12, 16, 5, 64, 128, 128);
+            0.5, 1.0, 6.0, 1.5, 10.0, 80, 8, 12, 16, 5, 64, 128, 128, false, 25, 2);
+
+    // One multiplier can be applied to as many as Integer.MAX_VALUE live sources.
+    static final int MAX_PER_SOURCE = (int)(Long.MAX_VALUE / Protocol.FIXED_SCALE / Integer.MAX_VALUE) - 1;
+    public int directSlots(int minds, int towers) {
+        require(minds>=0 && towers>=0);
+        return (int)Math.min(Integer.MAX_VALUE, directBaseSlots+(long)minds*directPerMindSlots+(long)towers*directPerTowerSlots);
+    }
 
     public GovernanceSnapshot {
         require(structureGriefMode != null && rendererMode != null && mycelialEchoMode != null);
@@ -235,6 +243,10 @@ public record GovernanceSnapshot(
                 outboundCapacity, mindInboxCapacity);
         require(mindCoolingPerSec <= Float.MAX_VALUE / (2.0 * Integer.MAX_VALUE)
                 && chestOpenBonusCoolingPerSec <= Float.MAX_VALUE / 2.0);
+        nonNegative(costOrganSinker,costOrganSinkerE);
+        for (int value : new int[]{directPerMindSlots,directPerTowerSlots,vaultPerMindCapB,
+                energyPerMindCap,hatchSlotsPerMind,hatchSlotsPerCradle}) require(value<=MAX_PER_SOURCE);
+        require(energyPerMindRegenPerSec<=MAX_PER_SOURCE && energyBaseRegenPerSec<=Integer.MAX_VALUE);
         require(vaultInitialB <= vaultBaseCapB && energyInitial <= energyBaseCap);
         require(costUnitCalamityMin <= costUnitCalamityMax);
         require(batchMaxItems >= 1 && batchMaxItems <= 20);
@@ -290,10 +302,46 @@ public record GovernanceSnapshot(
 
     public static GovernanceSnapshot fromJson(String json) { return fromJson(Protocol.parse(json)); }
 
-    /** Full snapshots only. Reject extra fields, omitted prices and Gson's scalar coercions. */
+    /** Only complete historical key sets qualify. Never fill arbitrary holes in a current revision. */
+    private static JsonObject migrate(JsonObject input) {
+        if (input.size()==132) return input;
+        JsonObject tree=input.deepCopy(), defaults=DEFAULTS.toJson();
+        if ((tree.size()==109 || tree.size()==112) && tree.has("hatch_base_rate")) {
+            for (String key : java.util.List.of("cradle_tribute_b_per_min","hatch_base_rate","hatch_per_cradle",
+                    "hatch_max_cradles","hatch_normal","hatch_evolved","hatch_hyper","hatch_calamity")) {
+                require(Protocol.integer(tree,key)>=0);
+                tree.remove(key);
+            }
+            for (String key : defaults.keySet()) {
+                if (key.startsWith("hatch_") || key.startsWith("cradle_") || key.equals("cost_organ_cradle_e")
+                        || input.size()==109 && java.util.Set.of("mind_cooling_per_sec","chest_open_bonus_cooling_per_sec",
+                                "chest_close_delay_ticks").contains(key)) {
+                    require(!tree.has(key));
+                    tree.add(key,defaults.get(key));
+                }
+            }
+            require(tree.size()==119);
+        }
+        if (tree.size()==119) {
+            for (String key : defaults.keySet()) {
+                if (key.startsWith("supply_") || key.startsWith("relay_") || key.startsWith("transfer_")) {
+                    require(!tree.has(key));
+                    tree.add(key,defaults.get(key));
+                }
+            }
+        }
+        require(tree.size()==129);
+        for (String key : java.util.List.of("blind_species_discovery","cost_organ_sinker","cost_organ_sinker_e")) {
+            require(!tree.has(key));
+            tree.add(key,defaults.get(key));
+        }
+        return tree;
+    }
+
     public static GovernanceSnapshot fromJson(JsonObject json) {
         require(json != null);
         try {
+            json=migrate(json);
             GovernanceSnapshot snapshot = GSON.fromJson(json, GovernanceSnapshot.class);
             require(snapshot != null && json.equals(snapshot.toJson()));
             return snapshot;

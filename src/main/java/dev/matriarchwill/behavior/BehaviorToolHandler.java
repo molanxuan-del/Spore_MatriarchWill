@@ -20,7 +20,11 @@ public final class BehaviorToolHandler extends MilitaryToolHandlers {
         this.engine = engine;
     }
 
-    private List<Block> parse(JsonObject row, String key, Set<UnitCapability> caps, GriefMode mode) {
+    public void speciesDiscovered(java.util.function.Predicate<String> predicate) {
+        engine.speciesDiscovered(predicate);
+    }
+
+    private List<Block> parse(JsonObject row, String key, String species, Set<UnitCapability> caps, GriefMode mode) {
         require(row.has(key) && row.get(key).isJsonArray());
         var result = new ArrayList<Block>();
         var tags = new HashSet<String>();
@@ -33,14 +37,21 @@ public final class BehaviorToolHandler extends MilitaryToolHandlers {
                 block = BehaviorEngine.normalized(block);
                 var test = engine.blocks.findCondition(block.id()).orElseThrow(Protocol::invalid);
                 DefaultBehaviorBlocks.validate(test.paramSchema(),block.params());
+                check(engine.access.channels(species).containsAll(test.requiredChannels()),PublicError.CAPABILITY_UNAVAILABLE);
+                if (block.id().equals("self_state_is") && string(block.params(),"flag").equals("ability_ready"))
+                    check(engine.access.abilityReadable(species),PublicError.CAPABILITY_UNAVAILABLE);
             } else {
                 var action = engine.blocks.findAction(block.id()).orElseThrow(Protocol::invalid);
+                if (action.griefSensitive()) DefaultBehaviorBlocks.validateTarget(block.params());
                 DefaultBehaviorBlocks.validate(action.paramSchema(),block.params());
                 check(action.supports(caps),PublicError.CAPABILITY_UNAVAILABLE);
                 require(Collections.disjoint(tags,action.conflictTags()));
                 tags.addAll(action.conflictTags());
                 check(!DefaultBehaviorBlocks.priority(block.params()) || mode == GriefMode.HARDCORE,PublicError.PROTECTED_TARGET);
-                if (action.id().equals("toggle_native_attack")) require(block.params().size() > 0);
+                if (action.id().equals("toggle_native_attack")) {
+                    require(block.params().size() > 0);
+                    check(!block.params().has("ranged") || caps.contains(UnitCapability.HAS_RANGED),PublicError.CAPABILITY_UNAVAILABLE);
+                }
             }
             result.add(block);
         }
@@ -50,13 +61,16 @@ public final class BehaviorToolHandler extends MilitaryToolHandlers {
     private List<PriorityRule> rules(JsonObject a, String species, GriefMode mode) {
         require(a.has("rules") && a.get("rules").isJsonArray());
         var rules = new ArrayList<PriorityRule>();
+        check(engine.known(species),PublicError.NOT_AVAILABLE);
         var caps = engine.access.capabilities(species);
+        var tier=engine.access.tier(species);
+        check(tier!=UnitTier.ORGANOID && tier!=UnitTier.UNKNOWN,PublicError.CAPABILITY_UNAVAILABLE);
         for (JsonElement item : a.getAsJsonArray("rules")) {
             require(item.isJsonObject());
             var row = item.getAsJsonObject();
             only(row,"priority","conditions","actions");
-            rules.add(new PriorityRule(integer(row,"priority"),parse(row,"conditions",caps,mode),
-                    parse(row,"actions",caps,mode)));
+            rules.add(new PriorityRule(integer(row,"priority"),parse(row,"conditions",species,caps,mode),
+                    parse(row,"actions",species,caps,mode)));
         }
         require(!rules.isEmpty() && rules.size() <= 32);
         return rules.stream().sorted(Comparator.comparingInt(PriorityRule::priority)).toList();
@@ -124,20 +138,26 @@ public final class BehaviorToolHandler extends MilitaryToolHandlers {
         Version current = new Version(name,rev);
         Template old = engine.templates.get(current);
         if (action.equals("template_withdraw")) {
+            check(!old.withdrawn(),PublicError.STALE_ORDER);
+            int stopped = Math.addExact(rev,1);
             return new Plan(0,0,t -> {
-                engine.templates.put(current,new Template(old.species(),rev,old.rules(),true));
-                engine.reserves.remove(current);
+                engine.templates.replaceAll((key,value) -> key.id().equals(name)
+                        ? new Template(value.species(),key.rev(),value.rules(),true) : value);
+                engine.reserves.keySet().removeIf(key -> key.id().equals(name));
+                engine.latest.put(name,stopped);
+                engine.templates.put(new Version(name,stopped),new Template(old.species(),stopped,old.rules(),true));
+                engine.bindings.forEach((unit,key) -> { if (key.id().equals(name)) engine.invalidate(unit); });
                 installments.remove(name);
-                return result(name,rev,0);
+                return result(name,stopped,0);
             });
         }
         check(engine.access.researchOnline(),PublicError.NOT_AVAILABLE);
         if (action.equals("template_reserve")) {
-            check(engine.templateAvailable(name,rev),PublicError.NOT_AVAILABLE);
+            check(engine.known(old.species()) && engine.templateAvailable(name,rev),PublicError.NOT_AVAILABLE);
             require(species == null || species.equals(old.species()));
             return new Plan(0,0,t -> {
                 var out = result(name,rev,0);
-                out.addProperty("available",engine.reserves.merge(current,1,Math::addExact));
+                out.addProperty("reserved_count",engine.reserves.merge(current,1,Math::addExact));
                 return out;
             });
         }
@@ -151,7 +171,7 @@ public final class BehaviorToolHandler extends MilitaryToolHandlers {
         check(pending == null || pending.base == rev && pending.species.equals(kind) && same(next,pending.rules),
                 PublicError.STALE_ORDER);
         var prior = old == null ? List.<PriorityRule>of() : old.rules();
-        if (same(prior,next)) return new Plan(0,0,t -> result(name,rev,0));
+        if (old != null && !old.withdrawn() && same(prior,next)) return new Plan(0,0,t -> result(name,rev,0));
         Price base = price(prior,next,g);
         var credit = engine.trials.entrySet().stream().filter(entry -> !a.has("unit_ref")
                         || id(a,"unit_ref").equals(entry.getKey()))

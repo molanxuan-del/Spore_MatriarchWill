@@ -46,7 +46,9 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
     final HeatPosting heat;
     final QueenCore core;
     private final DeskProjection desk;
-    private final Map<String,Long> received = new HashMap<>();
+    private final Map<String,Deque<Event>> contactBursts = new HashMap<>();
+    private int publicationErrors;
+    int publicationErrors() { return publicationErrors; }
     private final Set<String> listed = new HashSet<>();
     private final Map<String,Deque<Event>> recent = new HashMap<>();
     private final Set<String> priorOnline = new HashSet<>();
@@ -76,18 +78,24 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
                 new ExternalRendererBridge(world.root,System::currentTimeMillis,5000),world.root,1200,this::active);
         sight = new SeeThroughEvaluator(world.sight());
         perception = new PerceptionEngine(scope,tools,config,this,
-                new MentalDomainScanner(world.adapter(),"queen",world.inventory()),
+                new MentalDomainScanner(world.primary(),"queen",world.inventory()),
                 sight,vision::rendererAvailable);
         fire = new BombardmentManager(tools,world,guard,world,config);
         legion = new LegionManager(tools,world,config,fire);
         behavior = new BehaviorEngine(tools,blocks,world,guard,perception);
+        perception.directSeats(legion::isDirect);
+        perception.contactReceivers(minds::online);
+        perception.blindSpeciesDiscovery(config.current().blindSpeciesDiscovery());
+        vision.onCaptured(perception::observedEye);
+        behavior.speciesDiscovered(perception::discovered);
+        minds.rules().generation(scope.queenEpoch(),0);
         minds.trialFree(world::trialFree);
         evolution = new EvolutionLab(tools,world,legion,new Random());
         cooling = world.controller(minds::onlineCount);
         heat = new HeatPosting(this);
         ledger.telemetry(production::queueLength,
-                () -> world.entity("queen").flatMap(world.adapter()::readMatriarchHeat).orElse(null),
-                () -> status().map(s -> s.sample().heatOpening()).orElse(false));
+                () -> status().map(s -> s.sample().heat()).orElse(null),
+                () -> status().orElseThrow().sample().heatOpening());
         ledger.cooling(this::coolingJson);
         ledger.incomeRoute((ref,g) -> minds.toVault(world.supplyPosition(ref),g));
         var services = new QueenCore.Services(ledger,minds,production,perception,vision,legion,fire,behavior,
@@ -98,10 +106,7 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
         state.restore(this);
         if (active()) {
             world.install();
-            if (suspended != null) {
-                cooling.restore(suspended);
-                suspended = null;
-            }
+            restoreCooling();
         }
     }
 
@@ -111,6 +116,13 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
     }
     JsonObject coolingJson() {
         var out = status().map(VentHeatToolHandler::status).orElseGet(JsonObject::new);
+        out.addProperty("heat_readable",out.has("heat"));
+        out.add("active_vent_state",out.get("vent_state"));
+        out.add("cooling_per_sec",out.has("cooling_breakdown") ? object(out,"cooling_breakdown").get("total_per_sec") : null);
+        if (!out.has("heat")) {
+            out.add("heat",JsonNull.INSTANCE);
+            out.add("heat_opening",JsonNull.INSTANCE);
+        }
         out.addProperty("research_online",minds.researchNode().isPresent());
         return out;
     }
@@ -119,7 +131,13 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
     }
     SporeCoolingController.Saved saveVent() { return suspended == null ? cooling.save() : suspended; }
 
-    /** Keep private state on a transport rotation. A new reign receives only the world ledger. */
+    private void restoreCooling() {
+        if (suspended==null) return;
+        cooling.pause();
+        if (world.resumeCooling(cooling) && cooling.restore(suspended)) suspended=null;
+        else cooling.pause();
+    }
+    /** Keep private state on a transport rotation. A new reign starts with its own funds. */
     QueenAssembly current() {
         if (scope.equals(world.auth.scopes())) return this;
         var plan = core.overview().savePlan();
@@ -141,7 +159,9 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
         if (!active()) return;
         var origin=world.queenSite();
         if (origin!=null) minds.queen(origin.dimension(),origin.center());
+        perception.blindSpeciesDiscovery(config.current().blindSpeciesDiscovery());
         world.refresh(false);
+        restoreCooling();
         ledger.towers(world.towers());
         legion.beginPaths(tick);
         cooling.tick(tick,SporeCoolingController.Settings.from(config.current()));
@@ -156,10 +176,17 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
         priorOnline.clear();
         priorOnline.addAll(minds.onlineRefs());
         recent.entrySet().removeIf(entry -> perception.ally(entry.getKey()).isEmpty());
-        world.evaluate();
+        contactBursts.keySet().removeIf(node -> !minds.online(node));
+    }
+    @Override public void evaluate(long tick) {
+        if (active()) {
+            evolution.expire(tick);
+            world.evaluate();
+        }
     }
     @Override public void receipts(long tick) {
         if (!active()) return;
+        world.confirmActions();
         syncCatalog(tick);
         for (String order : production.pendingReview()) world.review(order);
         for (String order : fire.ids()) if (fire.unknown(order)) world.review(order);
@@ -170,7 +197,9 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
         production.revoke();
         if (world.auth.owner()==null || !old.queenEpoch().equals(world.auth.scopes().queenEpoch())) minds.reignChanged();
         else minds.connected(false);
-        cooling.close();
+        if (world.auth.owner()==null || world.auth.requiresSetup()
+                || !scope.queenEpoch().equals(world.auth.scopes().queenEpoch())) cooling.closeOnReignEnd();
+        else cooling.pause();
         vision.close();
         listed.forEach(core.overview()::revoke);
         listed.clear();
@@ -180,25 +209,39 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
         if (closed) return;
         closed = true;
         world.uninstall();
-        cooling.close();
+        if (world.auth.owner()==null || world.auth.requiresSetup()
+                || !scope.queenEpoch().equals(world.auth.scopes().queenEpoch())) cooling.closeOnReignEnd();
+        else cooling.pause();
         vision.close();
     }
 
     @Override public boolean offer(Event e) {
         world.requireMainThread();
-        if (!active() || e.seenTick() > world.now || perception.ally(e.sourceRef()).isEmpty()) return false;
-        received.put(e.eventId(),world.now);
-        String node = e.nodeRef();
-        if (node != null && minds.online(node)) {
-            var facts = e.payload();
+        if (!active() || e.seenTick()>world.now || perception.ally(e.sourceRef()).isEmpty()
+                && !perception.confirmedContact(e)) return false;
+        String node=e.nodeRef();
+        if (node!=null) {
+            if (!minds.online(node)) return false;
+            var facts=e.payload();
             facts.addProperty("unit_ref",e.sourceRef());
             facts.addProperty("kind",e.kind());
-            minds.rules().signal(node,e.eventId(),facts);
+            facts.addProperty("channel",switch(e.kind()) {
+                case "damage" -> facts.has("net_hp_loss") ? "net_hp_loss" : "self_damage_event";
+                case "enemy" -> "visible_target";
+                default -> e.kind();
+            });
+            if (e.kind().equals("damage")) facts.addProperty("hit",true);
+            minds.rules().signal(node,e.eventId(),facts,e.seenTick());
+            if (e.kind().equals("block_contact") || e.kind().equals("vibration")) {
+                var signals=contactBursts.computeIfAbsent(node,k->new ArrayDeque<>());
+                while (signals.size()>=256) signals.removeFirst();
+                signals.addLast(e);
+            }
+            feedback.firstReceipt(node,world.now);
         }
         var queue = recent.computeIfAbsent(e.sourceRef(), key -> new ArrayDeque<>());
         while (queue.size() >= Math.min(128,config.current().mindInboxCapacity())) queue.removeFirst();
         queue.addLast(e);
-        world.evidence(e);
         return true;
     }
     List<Event> recent(String ref) {
@@ -237,6 +280,23 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
         facts.add("hits",hits);
         facts.add("losses",losses);
         facts.add("contacts",contacts);
+        if (channels.contains(SensoryChannel.MIND_SIGNAL)) {
+            var signals=new JsonArray();
+            var ids=new HashSet<String>();
+            for (String node:contactBursts.keySet()) {
+                if (!minds.online(node) || !perception.inRegion(ref,node)) continue;
+                for (var event:contactBursts.get(node)) {
+                    long age=world.now-event.seenTick();
+                    if (age<0 || age>=200 || !ids.add(event.eventId())) continue;
+                    var row=new JsonObject();
+                    row.addProperty("event_id",event.eventId());
+                    row.addProperty("kind",event.kind());
+                    row.addProperty("age",age);
+                    signals.add(row);
+                }
+            }
+            facts.add("mind_contacts",signals);
+        }
         if (channels.contains(SensoryChannel.SQUAD_LEDGER))
             legion.confirmedLossRatio(ref).ifPresent(value -> facts.addProperty("loss_ratio",value));
         var ally = perception.ally(ref).orElse(null);
@@ -266,13 +326,26 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
         out.add("samples",rows);
         return out;
     }
+    boolean behaviorAlert(String node,String unit,String tag,long tick) {
+        if (tick!=world.now || !minds.online(node) || !perception.inRegion(unit,node)) return false;
+        String key="alert"+ ++alertSeq;
+        core.overview().deliver(new Entry(key,"alert",node,tick,tick,tick+1200,0,false),capacity());
+        var signal=new JsonObject();
+        signal.addProperty("kind","alert");
+        signal.addProperty("channel","mind_signal");
+        signal.addProperty("unit_ref",unit);
+        signal.addProperty("tag",tag);
+        minds.rules().signal(node,key,signal,tick);
+        minds.behaviorAlert(node,signal,tick);
+        return true;
+    }
     void alert(String ref, String kind, long now) {
         String key = "alert" + ++alertSeq;
         core.overview().deliver(new Entry(key,"alert",id(ref),now,now,now+1200,0,false),capacity());
         if (minds.online(ref)) {
             var facts = new JsonObject();
             facts.addProperty("kind",id(kind));
-            minds.rules().signal(ref,key,facts);
+            minds.rules().signal(ref,key,facts,now);
         }
     }
 
@@ -282,11 +355,9 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
     private void syncCatalog(long now) {
         Set<String> valid = new HashSet<>();
         var index = core.overview();
-        for (var row : perception.catalog()) {
-            Long arrival = received.get(row.ref());
-            if (arrival == null || now >= arrival + 1200) continue;
+        for (var row : perception.catalog(now)) {
             valid.add(row.ref());
-            index.deliver(new Entry(row.ref(),"event",row.source(),row.seen(),arrival,arrival+1200,
+            index.deliver(new Entry(row.ref(),"event",row.source(),row.seen(),row.receivedTick(),row.expiresTick(),
                     row.read() ? 0 : toFixed(config.current().costReadIntelBatchE()),row.read()),capacity());
         }
         for (var frame : vision.catalog(now)) {
@@ -299,29 +370,28 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
         for (String old : listed) if (!valid.contains(old)) index.revoke(old);
         listed.clear();
         listed.addAll(valid);
-        received.keySet().retainAll(valid);
         if (perception.gap()) index.markGap();
     }
     boolean canReplayCatalog(JsonObject page) { return core.overview().current(page); }
 
     @Override public void committed(ToolRequest request, ToolResult result, long tick) {
         if (!active()) return;
-        desk.record(request,result,tick);
-        if (!result.accepted() || result.replay()) return;
-        var data = result.privateResult();
-        boolean intel = request.op().equals("read_intel") || request.op().equals("support_mind")
-                && "observe_pulse".equals(string(request.args(),"ability"));
-        if (intel) {
-            var rows = data.getAsJsonArray(data.has("block_contacts") ? "block_contacts" : "events");
-            if (rows != null) for (var raw : rows) {
-                var row = raw.getAsJsonObject();
-                if (!core.overview().unread(id(row,"event_id"))) continue;
-                feedback.cue(FeedbackService.Cue.FIRST_RECEIPT,id(row,"unit_ref"),tick);
-                break;
-            }
+        try {
+            desk.record(request,result,tick);
+            if (result.accepted() && !result.replay()) publish(request,result,tick);
+        } catch (RuntimeException | LinkageError invalidEvidence) {
+            // The command already has a durable receipt. Never make the bridge repeat a native effect.
+            publicationErrors++;
         }
-        if (request.op().equals("edit_behavior") && data.has("available") && flag(data,"available")
-                && (result.chargedE() > 0 || result.chargedB() > 0)) {
+    }
+    private void publish(ToolRequest request,ToolResult result,long tick) {
+        var data=result.privateResult();
+        boolean intel=request.op().equals("read_intel") || request.op().equals("support_mind")
+                && "observe_pulse".equals(string(request.args(),"ability"));
+        if (request.op().equals("edit_behavior") && Set.of("template_create","template_update")
+                .contains(string(request.args(),"action")) && data.has("available")
+                && data.get("available").isJsonPrimitive() && data.getAsJsonPrimitive("available").isBoolean()
+                && flag(data,"available") && (result.chargedE()>0 || result.chargedB()>0)) {
             minds.researchNode().ifPresent(ref -> world.settlement(request.requestId(),ref));
         }
         if (request.orderId() != null && Set.of("order_force","bombard_point").contains(request.op()))

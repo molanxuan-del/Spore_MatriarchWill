@@ -99,7 +99,15 @@ public final class LaneISupplyTest {
             a.minds.lost("m2");
             for(int i=2;i<=201;i++) { a.core.start(i);a.core.end(); }
             assert a.core.balance().reservedB()==0;
-            assert a.ledger.biomass()==before+200L*2000-10*S-4*S*109/100;
+            // The network changed during incubation. Do not spawn against an obsolete 9% quote.
+            assert a.ledger.biomass()==before+200L*2000 && a.production.deliveries().failedCount()==2;
+            a.core.start(202);
+            var renewed=ok(a,DEPLOY,"renewed","{'action':'produce','species':'spore:inf_human','count':2,"
+                    +"'placement':{'mode':'exact','pos':{'x':1000,'y':64,'z':0}}}");
+            assert amount(object(renewed,"quote"),"distance_surcharge_b")==4*S*24/100;
+            a.core.end();
+            for(int i=203;i<=402;i++) { a.core.start(i); a.core.end(); }
+            assert a.ledger.biomass()==before+401L*2000-10*S-4*S*124/100;
         }
     }
     private static final class Store implements ProtoIncome.Access {
@@ -231,7 +239,8 @@ public final class LaneISupplyTest {
             a.core.start(500);
             assert a.minds.transfers().save().pending().isEmpty();
             assert a.minds.transfers().save().recent().isEmpty();
-            assert a.ledger.biomass()==1000*S+3*2000-AMOUNT;
+            assert a.ledger.biomass()==1000*S+2000 && a.core.balance().reservedB()==0;
+            assert a.ledger.energy()==a.config.current().energyInitial()*S+1800;
             a.core.end();
         } finally { a.close(); }
     }

@@ -15,7 +15,7 @@ import net.minecraft.world.level.block.state.BlockState;
 @Mixin(targets = "com.Harbinger.Spore.Sentities.Matriarch.Matriarch", remap = false)
 abstract class MatriarchMixin {
     @Unique private BlockPos mw$site;
-    @Unique private boolean mw$shellPaid;
+    @Unique private boolean mw$shellStaged;
     @Unique private boolean mw$building;
 
     @Inject(method = "summonWombs(Lnet/minecraft/server/level/ServerLevel;)V", at = @At("HEAD"),
@@ -24,18 +24,22 @@ abstract class MatriarchMixin {
         mw$building = false;
         if (!HatchHooks.can(this,Route.WOMB,null)) { ci.cancel(); return; }
         mw$building = true;
-        mw$shellPaid = false;
+        HatchHooks.beginShell(this);
+        mw$shellStaged = false;
     }
 
     @Inject(method = "summonWombs(Lnet/minecraft/server/level/ServerLevel;)V", at = @At("RETURN"),
             remap = false, require = 0)
-    private void mw$endBuild(CallbackInfo ci) { mw$building = false; }
+    private void mw$endBuild(CallbackInfo ci) {
+        mw$building = false;
+        HatchHooks.endShell(this);
+    }
 
     @Inject(method = "summonWomb(Ljava/util/List;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/BlockPos;I)V",
             at = @At("HEAD"), cancellable = true, remap = false, require = 0)
     private void mw$beforeWomb(CallbackInfo ci) {
         if (!HatchHooks.can(this,Route.WOMB,"spore:reconstructor")
-                || mw$building && !mw$shellPaid && HatchHooks.managed(this)) ci.cancel();
+                || mw$building && !mw$shellStaged && HatchHooks.managed(this)) ci.cancel();
     }
 
     @Inject(method = "summonCradle()V", at = @At("HEAD"), cancellable = true, remap = false, require = 0)
@@ -73,7 +77,7 @@ abstract class MatriarchMixin {
     @Inject(method = "generateProtectiveWomb(Lnet/minecraft/core/BlockPos;)V", at = @At("HEAD"),
             cancellable = true, remap = false, require = 0)
     private void mw$beforeShell(CallbackInfo ci) {
-        mw$shellPaid = false;
+        mw$shellStaged = false;
         if (!HatchHooks.can(this,Route.WOMB,null)) ci.cancel();
     }
 
@@ -81,18 +85,16 @@ abstract class MatriarchMixin {
             at = @At(value = "INVOKE", remap = false,
                     target = "Lnet/minecraft/world/level/Level;m_7731_(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;I)Z"))
     private boolean mw$membrane0(Level level, BlockPos pos, BlockState state, int flags) {
-        if (mw$shellPaid) return level.setBlock(pos,state,flags);
-        mw$shellPaid = HatchHooks.shell(this,level,pos,state,flags);
-        return mw$shellPaid;
+        mw$shellStaged = HatchHooks.shell(this,level,pos,state,flags);
+        return mw$shellStaged;
     }
 
     @Redirect(method = "generateProtectiveWomb(Lnet/minecraft/core/BlockPos;)V", remap = false, require = 0,
             at = @At(value = "INVOKE", remap = false,
                     target = "Lnet/minecraft/world/level/Level;setBlock(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;I)Z"))
     private boolean mw$membrane1(Level level, BlockPos pos, BlockState state, int flags) {
-        if (mw$shellPaid) return level.setBlock(pos,state,flags);
-        mw$shellPaid = HatchHooks.shell(this,level,pos,state,flags);
-        return mw$shellPaid;
+        mw$shellStaged = HatchHooks.shell(this,level,pos,state,flags);
+        return mw$shellStaged;
     }
 
     @Redirect(method = "summonVerva(Ljava/lang/String;ILnet/minecraft/server/level/ServerLevel;IILnet/minecraft/core/BlockPos;)V", remap = false, require = 0,

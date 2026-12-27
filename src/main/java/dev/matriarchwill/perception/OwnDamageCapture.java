@@ -43,6 +43,14 @@ public final class OwnDamageCapture implements AutoCloseable {
         this.adapters = adapters;
         this.clock = clock;
         this.contacts = new ContactFeedbackTracker(engine);
+        engine.domainPlayers(() -> {
+            if (!(world.entity("queen").orElse(null) instanceof LivingEntity queen)
+                    || !(queen.level() instanceof ServerLevel level)) return List.of();
+            return level.players().stream().filter(OwnDamageCapture::participant)
+                    .filter(p -> Math.abs(p.getX() - queen.getX()) <= 256 && Math.abs(p.getY() - queen.getY()) <= 64
+                            && Math.abs(p.getZ() - queen.getZ()) <= 256)
+                    .flatMap(p -> world.knownRef(p).stream()).toList();
+        }, OwnDamageCapture::participant);
     }
 
     public void install() {
@@ -69,19 +77,21 @@ public final class OwnDamageCapture implements AutoCloseable {
     public void refresh(Iterable<Ally> allies, ModAdapter adapter, LegionService legion,
                         MindNetworkService minds, boolean truncated) {
         world.requireMainThread();
+        engine.directSeats(legion::isDirect);
+        engine.contactReceivers(minds::online);
         List<PerceptionEngine.Unit> rows = new ArrayList<>();
         if (adapter.isAvailable()) for (Ally ally : allies) {
             if (!(world.entity(ally.ref()).orElse(null) instanceof LivingEntity mob) || !mob.isAlive()
                     || world.level(ally.dimension()).orElse(null) != mob.level()
                     || !world.knownRef(mob).filter(ally.ref()::equals).isPresent()) continue;
-            var type = adapter.classify(mob);
+            var type = adapters.classify(mob);
             if (type.projectile() || type.multipart() || type.tier() == dev.matriarchwill.core.UnitTier.UNKNOWN) continue;
-            var pos = mob.blockPosition();
-            boolean covered = minds.covers(ally.dimension(), new WorldBridgePort.BlockPos(pos.getX(), pos.getY(), pos.getZ()));
+            boolean visible = type.tier() != dev.matriarchwill.core.UnitTier.NORMAL || ally.witnessed();
             rows.add(new PerceptionEngine.Unit(ally.ref(), ally.incarnation(), type, ally.region(),
                     legion.isDirect(ally.ref()), legion.isElite(ally.ref()), ally.team(), ally.order(),
-                    ally.linked() || covered, ally.witnessed() || covered, ally.orderedObservation(),
-                    mob.getX(), mob.getY(), mob.getZ(), mob.getHealth(), mob.getMaxHealth()));
+                    ally.linked(), ally.witnessed(), ally.orderedObservation(),
+                    visible ? mob.getX() : 0, visible ? mob.getY() : 0, visible ? mob.getZ() : 0,
+                    visible ? mob.getHealth() : 0, visible ? mob.getMaxHealth() : 0));
         }
         engine.refresh(rows, clock.getAsLong(), truncated);
     }
@@ -112,7 +122,8 @@ public final class OwnDamageCapture implements AutoCloseable {
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void damage(LivingDamageEvent event) {
         LivingEntity victim = event.getEntity();
-        if (ACTIVE.get() != this || !(victim.level() instanceof ServerLevel)) return;
+        if (ACTIVE.get() != this || !(victim.level() instanceof ServerLevel)
+                || !dev.matriarchwill.forge.HookCheck.verified("damage")) return;
         String ref = world.knownRef(victim).orElse(null);
         if (ref == null) return;
         engine.sight.interrupt(ref);
@@ -131,7 +142,8 @@ public final class OwnDamageCapture implements AutoCloseable {
 
     public static void vibration(LivingEntity receiver, float distance) {
         OwnDamageCapture capture = ACTIVE.get();
-        if (capture == null || !(receiver.level() instanceof ServerLevel)) return;
+        if (capture == null || !(receiver.level() instanceof ServerLevel)
+                || !dev.matriarchwill.forge.HookCheck.verified("vibration")) return;
         capture.world.knownRef(receiver).ifPresent(ref ->
                 VibrationRelay.receive(capture.engine, ref, distance, capture.clock.getAsLong()));
     }
@@ -155,12 +167,14 @@ public final class OwnDamageCapture implements AutoCloseable {
         boolean protectedBlock = adapters.isProtectedBlock(level, block, owner);
         var projectileType = ForgeRegistries.ENTITY_TYPES.getKey(shot.getType());
         if (projectileType == null) return;
+        dev.matriarchwill.compat.PassiveCompat.observeBlockContact(level.getBlockEntity(pos),null);
         contacts.projectile(shot, ref, projectileType.toString(),
                 block, hit.getDirection().getName(), strength, clock.getAsLong(),
-                () -> !event.isCanceled() && world.entity(ref).orElse(null) == owner && world.isLoaded(level, block)
-                        && event.getImpactResult() != ProjectileImpactEvent.ImpactResult.STOP_AT_CURRENT_NO_DAMAGE,
-                () -> protectedBlock ? ContactOutcome.PROTECTED : blocks.getBlockState(pos).isAir()
-                        ? ContactOutcome.BROKEN : ContactOutcome.RESISTED);
+                () -> !event.isCanceled() && switch (event.getImpactResult()) {
+                    case DEFAULT, STOP_AT_CURRENT, STOP_AT_CURRENT_NO_DAMAGE -> true;
+                    case SKIP_ENTITY -> false;
+                },
+                () -> protectedBlock ? ContactOutcome.PROTECTED : ContactOutcome.RESISTED);
     }
 
     /** Flush native evidence before QueenCore performs the sole perception delivery pass. */
@@ -178,6 +192,11 @@ public final class OwnDamageCapture implements AutoCloseable {
     }
 
     private static String item(ItemStack stack) { return String.valueOf(ForgeRegistries.ITEMS.getKey(stack.getItem())); }
+
+    private static boolean participant(Object entity) {
+        return entity instanceof ServerPlayer p && p.isAlive() && !p.isRemoved() && !p.isSpectator()
+                && p.connection != null && p.connection.isAcceptingMessages();
+    }
 
     public static MentalDomainScanner.Sample inventory(Object entity) {
         if (!(entity instanceof ServerPlayer player) || !player.isAlive() || player.isSpectator()) return null;

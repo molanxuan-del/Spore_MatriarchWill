@@ -1,6 +1,7 @@
 package dev.matriarchwill.fire.mixin;
 
 import dev.matriarchwill.fire.FireSupport;
+import dev.matriarchwill.forge.OrdnanceHooks;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.projectile.Projectile;
 import org.spongepowered.asm.mixin.Mixin;
@@ -24,7 +25,9 @@ import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
 abstract class HowitzerMixin implements FireSupport.Weapon {
     @Override public Boolean matriarchwill$fire(FireSupport.Point point, float nativePower) {
         LivingEntity actor = (LivingEntity)(Object)this;
-        if (actor.level().isClientSide || !actor.isAlive() || !(actor instanceof RangedAttackMob weapon)) return false;
+        if (!(actor instanceof net.minecraft.world.entity.Mob mob)
+                || !dev.matriarchwill.behavior.MatriarchTacticalGoal.rangedAllowed(mob)
+                || actor.level().isClientSide || !actor.isAlive() || !(actor instanceof RangedAttackMob weapon)) return false;
         return FireSupport.invoke(this, point, () -> weapon.performRangedAttack(null, nativePower));
     }
 
@@ -130,6 +133,6 @@ abstract class HowitzerMixin implements FireSupport.Weapon {
             remap = false, require = 0, allow = 1)
     private boolean matriarchwill$joined(Level level, Entity bomb, LivingEntity target, float nativeValue) {
         var shot = FireSupport.begin(this, target, 0);
-        return FireSupport.after(shot, FireSupport.permitLaunch(shot, bomb, true) && level.addFreshEntity(bomb));
+        return FireSupport.after(shot, FireSupport.permitLaunch(shot, bomb, true) && OrdnanceHooks.add(shot,level,bomb));
     }
 }

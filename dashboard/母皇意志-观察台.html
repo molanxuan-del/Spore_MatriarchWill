@@ -5,19 +5,21 @@
 *{box-sizing:border-box}body{margin:auto;padding:clamp(16px,4vw,64px);max-width:1340px;background:radial-gradient(ellipse at 15% 0,#203f39,transparent 52%),#0b1418;color:#e1efe8;font:15px/1.65 system-ui;font-variant-numeric:tabular-nums}header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:18px;margin-bottom:28px}h1{font-size:clamp(25px,4vw,45px);letter-spacing:.08em;margin:5px 0}small,b{color:#96ceb5;letter-spacing:.1em}label{border:1px solid #80c9ad;padding:10px 20px;border-radius:24px;cursor:pointer}label:hover{background:#235049}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:16px}section{background:#142326ed;border:1px solid #314644;border-radius:18px;padding:22px;overflow-wrap:anywhere;max-height:380px;overflow:auto}h2{font-size:18px;margin:0 0 16px;color:#a8ecd1}section:nth-child(2) h2{color:#ffbe92}p{margin:6px 0;white-space:pre-wrap;border-top:1px solid #ffffff0d;padding-top:5px}progress,input{width:100%;accent-color:#ef9869}#time{margin:0 0 22px}
 </style><header><div><b>B3.1　 /　 只读观察台</b><h1>母皇意志</h1><small></small></div><label>导入公开回放<input hidden type=file id=file accept=".jsonl"></label></header>
 <input hidden id=time type=range min=0 aria-label="回放帧"><main></main><script>
-const browserOps=["catalog","balance","schedule_wakeup","vent_heat","doc_list","doc_read","doc_write","doc_search","doc_organize","doc_archive","get_units","query_units","read_intel","observe_unit","capture_image","list_images","read_image","query_minds","transfer_biomass","set_mind_rule","assign_research","support_mind","manage_direct","manage_force","order_force","bombard_point","order_status","deploy_and_produce","edit_behavior","tune_mutation"]
+const browserOps=["catalog","balance","schedule_wakeup","vent_heat","doc_list","doc_read","doc_write","doc_search","doc_organize","doc_archive","math_sandbox","get_units","query_units","read_intel","observe_unit","capture_image","list_images","read_image","query_minds","transfer_biomass","set_mind_rule","assign_research","support_mind","manage_direct","manage_force","order_force","bombard_point","order_status","deploy_and_produce","edit_behavior","tune_mutation"]
 const publicOps=new Set(typeof module==='undefined'?browserOps:require('../shared/tools-manifest.json').tools.map(x=>x.op))
 function project(row) {
-  const numeric = new Set(('tick heat heat_cap vault_b vault_reserved_b vault_cap_b energy energy_cap energy_reserved energy_regen_per_sec surviving_tendril_groups close_ready_tick native_per_sec mind_bonus_per_sec chest_open_bonus_per_sec total_per_sec balance_b reserved_b available_b amount_b vault_delta_b mind_delta_b direct_used direct_cap direct_free count tier rev version frozen_members accepted_count delivered_count applied_count observed_count unknown_count online_minds active_hatch_slots max_hatch_slots hatch_queue_len active_cradles suspended_cradles cradle_energy_upkeep_per_min refunded_b freed_energy_upkeep_per_min in_transit_count transfer_review_count in_transit_b relay_transfer_count vault_inbound_b distance_blocks path_blocks loss_ratio relay_hops start_tick arrive_tick origin_debited_b distance_loss_b net_deliver_b destination_credited_b abort_loss_b refund_b origin_refunded_b local_debited_b vault_credited_b').split(' '))
+  const numeric = new Set(('tick rounds_fired blocked_count arrived_count in_position_count heat heat_cap cooling_per_sec vault_b vault_reserved_b vault_cap_b energy energy_cap energy_reserved energy_regen_per_sec surviving_tendril_groups close_ready_tick native_per_sec mind_bonus_per_sec chest_open_bonus_per_sec total_per_sec balance_b reserved_b available_b amount_b vault_delta_b mind_delta_b direct_used direct_cap direct_free count tier rev version frozen_members accepted_count delivered_count applied_count observed_count unknown_count online_minds active_hatch_slots max_hatch_slots hatch_queue_len active_cradles suspended_cradles cradle_energy_upkeep_per_min refunded_b freed_energy_upkeep_per_min in_transit_count transfer_review_count in_transit_b relay_transfer_count vault_inbound_b distance_blocks path_blocks loss_ratio relay_hops start_tick arrive_tick origin_debited_b distance_loss_b net_deliver_b destination_credited_b abort_loss_b refund_b origin_refunded_b pending_refund_b pending_refund_count local_debited_b vault_credited_b').split(' '))
   const groups = new Set('balance production last_tribute cooling_breakdown minds transfers forces tiers orders templates blocks registries tools vent_heat tendrils'.split(' '))
-  const flags = new Set('online is_research research_online dormant heat_opening alive accepted delivered applied observed unknown ok total_conserved'.split(' '))
+  const flags = new Set('online is_research research_online dormant heat_opening heat_readable alive accepted delivered applied observed unknown ok total_conserved'.split(' '))
   const enums = {
     tier:'normal evolved hyper special calamity organoid unknown',
-    vent_state:'closed open closing', structure_grief_mode:'standard hardcore safe_base',
+    active_vent_state:'closed open closing', vent_state:'closed open closing', structure_grief_mode:'standard hardcore safe_base',
     renderer_status:'local_client external unavailable', reign_mode:'active waiting_matriarch waiting_setup paused',
     order_type:'march attack_move attack_area focus_targets guard retreat expedition bombard_point',
     direction:'to_mind to_vault vault_to_mind mind_to_vault mind_to_mind', route_mode:'direct relay',
-    stage:'accepted delivered applied observed unknown in_transit', status:'ready disabled unavailable active pending failed in_transit arrived aborted pending_review',
+    event:'tool_limit hour_limit daily_limit request_timeout provider_error session_changed pending_review',
+    state:'team snapshot accepted delivered applied observed unknown in_transit blocked arrived in_position stopped expired cancelled superseded pending_review',
+    stage:'accepted delivered applied observed unknown in_transit blocked arrived in_position stopped expired cancelled superseded pending_review', status:'ready disabled unavailable active pending failed in_transit arrived aborted pending_refund pending_review',
     registry:'ToolRegistry BehaviorBlockRegistry AdapterRegistry GovernanceRegistry'
   }
   const mindRef=v=>typeof v==='string' && /^(?:m[0-9a-f]{1,14}|n[0-9]{1,12})$/i.test(v)
@@ -34,12 +36,40 @@ function project(row) {
       if((k==='from'||k==='to') && (v==='vault'||mindRef(v))) out[k]=v
       if(k==='transfer_id' && /^t[0-9a-z]{1,13}$/.test(v)) out[k]=v
       if(k==='op' && publicOps.has(v) && /^[a-z][a-z_]{0,31}$/.test(v) && !/key|auth|private|session|skill|secret|token|bearer|uuid|^sk_/i.test(v)) out[k]=v
-      if(/^(node_ref|team_ref|order_id|template_ref|block_ref|snapshot_id)$/.test(k) &&
-        /^[a-z][\w-]{0,30}$/i.test(v) && !/key|auth|private|session|skill|secret|token|bearer|uuid|images|^sk[-_]|[a-f0-9]{20}/i.test(v)) out[k]=v
+      if(k==='node_ref' && mindRef(v)) out[k]=v
+      if(/^(team_ref|order_id|template_ref|snapshot_id)$/.test(k) && /^(?:team|order|template|snapshot|snap|[stov])_?\d{1,14}$/i.test(v)) out[k]=v
+      if(k==='snapshot_id' && /^r[a-f0-9]{30}$/.test(v)) out[k]='snap'+BigInt('0x'+v.slice(1,11)).toString()
+      if(k==='block_ref' && /^[a-z][a-z0-9_]{0,30}$/.test(v) && !/key|auth|private|session|skill|secret|token|bearer|uuid|images|^sk_|[a-f0-9]{20}/i.test(v)) out[k]=v
     }
     return out
   }
   return {...clean(row),...clean(row?.panels)}
+}
+// Desk snapshots own the Java timeline. Interleave local events without projecting their payloads.
+function mergeFrame(previous,row) {
+  const next=project(row)
+  const snapshot=!!row?.panels || ['balance','orders','forces','production','registries','minds','reign_mode'].some(k=>Object.hasOwn(next,k))
+  const prior=Array.isArray(previous.tools)?previous.tools:[]
+  const tools=Array.isArray(next.tools)?[...next.tools]:[]
+  // Retain events missing from a later Java window. Match occurrences, including same-tick duplicates.
+  const key=x=>[x.tick,x.op,x.ok].join('/')
+  const remaining=new Map()
+  for(const item of tools) remaining.set(key(item),(remaining.get(key(item))??0)+1)
+  for(const item of prior){
+    const count=remaining.get(key(item))??0
+    if(count) remaining.set(key(item),count-1)
+    else tools.push(item)
+  }
+  if(next.op || next.event){
+    const {tick,op,stage,ok,event}=next
+    // A synchronous Java result may already be represented by the same desk snapshot.
+    if(!next.tools?.some?.(x=>key(x)===key(next)))
+      tools.push({tick,op,stage,ok,event})
+  }
+  const byTick=x=>/^\d{1,19}$/.test(x.tick)?BigInt(x.tick):0n
+  tools.sort((a,b)=>Number(byTick(a)-byTick(b)))
+  const base=snapshot?next:{...previous,tick:next.tick??previous.tick}
+  return {...base,tools:tools.slice(-200)}
 }
 function describe(input) {
   const p=project(input), b={...p,...p.balance,...p.production,...p.vent_heat}, c=b.cooling_breakdown||{}
@@ -59,12 +89,14 @@ function describe(input) {
     const check=t.status==='pending_review'?'待复核':!valid?'待核对':values.slice(1).reduce((s,v)=>s+BigInt(v),0n)===BigInt(values[0])?'守恒':'差额异常'
     const endpoint=v=>v==='vault'?'总仓':show(v)
     const relay=t.route_mode==='relay'?'中继 '+show(t.relay_hops)+' 座 '+(t.relay_node_refs??[]).join(' → '):'直连'
-    const state=({in_transit:'在途',arrived:'已抵达',aborted:'已截断',pending_review:'待复核'})[t.status]??'待核对'
+    const state=({in_transit:'在途',arrived:'已抵达',aborted:'已截断',pending_refund:'待退回',pending_review:'待复核'})[t.status]??'待核对'
     return show(t.transfer_id)+'  '+endpoint(t.from)+' → '+endpoint(t.to)+'  '+state+'  '+relay+
       '\n直距 '+show(t.distance_blocks)+' 格  预计抵达刻 '+show(t.arrive_tick)+'  '+check+
       '\n发出 '+points(t.origin_debited_b)+'  路损 '+points(t.distance_loss_b)+'  在途 '+points(t.in_transit_b)+
-      '\n到账 '+points(t.destination_credited_b)+'  截损 '+points(t.abort_loss_b)+'  退回 '+points(t.refund_b)
+      '\n到账 '+points(t.destination_credited_b)+'  截损 '+points(t.abort_loss_b)+'  退回 '+points(t.origin_refunded_b??t.refund_b)+
+      (t.status==='pending_refund'?'  尚欠 '+points(t.pending_refund_b):'')
   }
+  const thermal=value=>b.heat_readable===false?'未知':show(value)
   const tribute=b.last_tribute
   const stages=['accepted','delivered','applied','observed','unknown']
   return [
@@ -74,20 +106,23 @@ function describe(input) {
      '摇篮生效 '+show(b.active_cradles)+'    休眠 '+show(b.suspended_cradles)+'    维护 '+points(b.cradle_energy_upkeep_per_min)+' 精力/分',
      '最近回收  返还 '+points(b.refunded_b)+' 质    释放 '+points(b.freed_energy_upkeep_per_min)+' 精力/分',
      '保护 '+show(b.structure_grief_mode)+'   渲染 '+show(b.renderer_status)],
-    ['胸腔超频','热量 '+show(b.heat)+'    胸腔 '+show(b.vent_state)+'    弱点暴露 '+show(b.heat_opening),
+    ['胸腔超频','热量 '+thermal(b.heat)+'    胸腔 '+thermal(b.active_vent_state??b.vent_state)+'    弱点暴露 '+thermal(b.heat_opening),
      '存活 '+show(b.surviving_tendril_groups)+' / 4    '+[0,1,2,3].map(i=>'组'+(i+1)+' '+show(b.tendrils?.[i]?.alive)).join('  '),
-     '散热 / 秒    原版 '+show(c.native_per_sec)+' + 心智 '+show(c.mind_bonus_per_sec)+' + 开胸 '+show(c.chest_open_bonus_per_sec)+' = '+show(c.total_per_sec)],
+     '散热 / 秒    原版 '+thermal(c.native_per_sec)+' + 心智 '+thermal(c.mind_bonus_per_sec)+' + 开胸 '+thermal(c.chest_open_bonus_per_sec)+' = '+thermal(b.cooling_per_sec??c.total_per_sec)],
     ['心智网络',...rows(p.minds,m=>show(m.node_ref)+'  在线 '+show(m.online)+'  研究 '+show(m.is_research)+'  余额 '+points(m.balance_b)+'  预留 '+points(m.reserved_b)+'  可用 '+points(m.available_b))],
     ['双向调配','在途 '+show(b.in_transit_count)+' 笔  净额 '+points(b.in_transit_b)+'  其中中继 '+show(b.relay_transfer_count)+' 笔  待复核 '+show(b.transfer_review_count)+' 笔',
+     ...(Number(b.pending_refund_count)>0?['待退回 '+show(b.pending_refund_count)+' 笔  尚欠 '+points(b.pending_refund_b)+' 质']:[]),
      ...(tribute?['最近上交  扣 '+points(tribute.local_debited_b)+'  路损 '+points(tribute.distance_loss_b)+'  入仓 '+points(tribute.vault_credited_b)]:[]),
      ...rows(p.transfers??b.transfers,transferLine)],
-    ['兵力与直属','直属席 '+show(b.direct_used)+' / '+show(b.direct_cap),...rows(p.tiers,x=>'等级 '+show(x.tier)+' × '+show(x.count)),...rows(p.forces,x=>show(x.team_ref)+'  快照 '+show(x.snapshot_id)+'  成员 '+show(x.frozen_members))],
-    ['军令与空点轰炸',...rows(p.orders,x=>show(x.tick)+'  '+show(x.order_id)+'  '+show(x.order_type)+'  '+stages.map(s=>s+' '+show(x[s+'_count']??x[s]??(x.stage===s?true:undefined))).join(' → '))],
+    ['兵力与直属','直属席 '+show(b.direct_used)+' / '+show(b.direct_cap),...rows(p.tiers,x=>'等级 '+show(x.tier)+' × '+show(x.count)),...rows(p.forces,x=>(x.state==='snapshot'?'冻结选区':show(x.team_ref))+'  快照 '+show(x.snapshot_id)+'  成员 '+show(x.frozen_members))],
+    ['军令与空点轰炸',...rows(p.orders,x=>show(x.tick)+'  '+show(x.order_id)+'  '+show(x.order_type)+'  快照 '+show(x.snapshot_id)+'  阶段 '+(x.state??x.stage??'未知')+
+       '  阻塞 '+show(x.blocked_count)+'  到位 '+show(x.arrived_count??x.in_position_count)+
+       (x.order_type==='bombard_point'?'  已发轮次 '+(x.rounds_fired??'未知'):'')+'  '+stages.map(s=>s+' '+show(x[s+'_count']??x[s]??(x.stage===s?true:undefined))).join(' → '))],
     ['演化与注册表',...['ToolRegistry','BehaviorBlockRegistry','AdapterRegistry','GovernanceRegistry'].map(k=>k+'  '+show(Array.isArray(p.registries)?p.registries.find(x=>x.registry===k)?.status:undefined)),...rows(p.blocks,x=>'积木 '+show(x.block_ref)+' v'+show(x.version)),...rows(p.templates,x=>'模板 '+show(x.template_ref)+' v'+show(x.rev))],
-    ['工具时间线',...rows(p.tools??(p.op?[p]:[]),x=>show(x.tick)+'  '+show(x.op)+'  '+show(x.stage)+'  成功 '+show(x.ok))]
+    ['工具时间线',...rows(p.tools??(p.op?[p]:[]),x=>show(x.tick)+'  '+show(x.op??x.event)+'  '+show(x.stage)+'  成功 '+show(x.ok))]
   ]
 }
-if(typeof module!=='undefined') module.exports={project,describe}
+if(typeof module!=='undefined') module.exports={project,describe,mergeFrame}
 const statusLine=document.querySelector('small'), grid=document.querySelector('main'), slider=document.querySelector('#time')
 let frames=[],offline=location.protocol==='file:'
 function paint(data,label){
@@ -112,24 +147,21 @@ function paint(data,label){
 }
 function replay(){paint(frames[slider.value],'回放 '+(+slider.value+1)+' / '+frames.length)}
 slider.oninput=replay
+function loadFrames(rows) {
+  let current={}
+  frames=rows.slice(-256).map(row=>current=mergeFrame(current,row))
+  slider.hidden=frames.length<2
+  slider.max=frames.length-1
+  slider.value=slider.max
+}
 document.querySelector('#file').onchange=async e=>{
   const f=e.target.files[0]
   if(!f||!/^.+\.jsonl$/i.test(f.name)||f.size>8388608)return
-  offline=true
   try{
-    let current={}
-    frames=(await f.text()).split(/\r?\n/).filter(Boolean).map(line=>{
-      const next=project(JSON.parse(line))
-      if(next.op){
-        const tools=Array.isArray(current.tools)?current.tools:[]
-        current={...current,tick:next.tick??current.tick,tools:[...tools.slice(-199),next]}
-      }else current=next
-      return current
-    })
-    if(!frames.length)throw Error()
-    slider.hidden=false
-    slider.max=frames.length-1
-    slider.value=slider.max
+    const lines=(await f.text()).split(/\r?\n/).filter(Boolean).slice(-256)
+    if(!lines.length)throw Error()
+    loadFrames(lines.map(JSON.parse))
+    offline=true
     replay()
   }catch{paint({},'回放无效')}
 }
@@ -139,10 +171,12 @@ async function refresh(){
     const response=await fetch('/public',{cache:'no-store'})
     if(!response.ok)throw Error()
     const data=await response.json()
-    if(!offline)paint(data,'本地只读')
-  }catch{if(!offline)paint({},'等待存档发布')}
+    if(!offline && (slider.hidden || slider.value===slider.max)){
+      loadFrames([...(data.history??[]),data.current])
+      paint(frames.at(-1),'本地只读')
+    }
+  }catch{if(!offline && !frames.length)paint({},'等待存档发布')}
   setTimeout(refresh,1500)
 }
 paint({},'导入公开 JSONL 回放')
-refresh()
-</script></html>
+refresh()</script></html>

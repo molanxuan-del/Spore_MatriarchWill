@@ -75,7 +75,8 @@ final class DeskProjection {
         var forces = stack.legion.teamPanel();
         for (var raw : forces) {
             var row = raw.getAsJsonObject();
-            row.addProperty("team_ref",displayId("team",id(row,"team_ref")));
+            if ("snapshot".equals(row.has("state") ? string(row,"state") : "")) row.remove("team_ref");
+            else if (row.has("team_ref")) row.addProperty("team_ref",displayId("team",id(row,"team_ref")));
         }
         out.add("forces",forces);
         var orders = stack.legion.orderPanel();
@@ -107,7 +108,10 @@ final class DeskProjection {
         var registry = new JsonArray();
         registry.add(registry("ToolRegistry",stack.tools.listSpecs().stream()
                 .filter(t -> ToolSpec.JAVA_BRIDGE.equals(t.layer())).allMatch(t -> stack.tools.find(t.op()).isPresent())));
-        registry.add(registry("BehaviorBlockRegistry",ids.size() == 28));
+        registry.add(registry("BehaviorBlockRegistry",!stack.blocks.listActions().isEmpty()
+                && !stack.blocks.listConditions().isEmpty() && stack.blocks.listConditions().stream().allMatch(
+                        b -> stack.blocks.findCondition(b.id()).orElse(null)==b)
+                && stack.blocks.listActions().stream().allMatch(b -> stack.blocks.findAction(b.id()).orElse(null)==b)));
         registry.add(registry("AdapterRegistry",stack.adapters.list().stream().anyMatch(a -> a.isAvailable())));
         registry.add(registry("GovernanceRegistry",stack.config.current() != null));
         out.add("registries",registry);

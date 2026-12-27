@@ -11,6 +11,7 @@ import dev.matriarchwill.core.UnitTier;
 import dev.matriarchwill.registry.*;
 import java.util.*;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import static dev.matriarchwill.core.Protocol.*;
 import static dev.matriarchwill.core.UnitCapability.*;
 import static dev.matriarchwill.core.SensoryChannel.*;
@@ -24,6 +25,10 @@ public final class PerceptionEngine implements PerceptionService {
         public Unit {
             id(ref);
             if (region != null) id(region);
+            if (type.tier() == UnitTier.NORMAL && !observed) {
+                x = y = z = 0;
+                hp = max = 0;
+            }
             if (team != null) id(team);
             if (order != null) id(order);
             require(Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z)
@@ -49,12 +54,22 @@ public final class PerceptionEngine implements PerceptionService {
     }
 
     private record Sample(double x, double y, double z, float hp, float max, long tick) {}
-    private record Pending(Event event, long incarnation, BooleanSupplier valid) {}
+    private record Pending(Event event, long incarnation, BooleanSupplier valid, String species, boolean witnessedContact) {}
     static final class Delivered {
         final Event event;
         final long incarnation;
+        final long receivedTick, expiresTick;
+        final boolean witnessedContact;
+        final String species;
         boolean read;
-        Delivered(Pending p) { event = p.event; incarnation = p.incarnation; }
+        Delivered(Pending p, long now) {
+            event = p.event;
+            incarnation = p.incarnation;
+            receivedTick = now;
+            expiresTick = now > Long.MAX_VALUE - 1200 ? Long.MAX_VALUE : now + 1200;
+            witnessedContact = p.witnessedContact;
+            species = p.species;
+        }
     }
 
     final ReignScopes scopes;
@@ -68,12 +83,122 @@ public final class PerceptionEngine implements PerceptionService {
     private final Map<String, Set<String>> regions = new HashMap<>();
     private final Map<String, Sample> samples = new HashMap<>();
     private final List<Pending> staged = new ArrayList<>();
+    private Event offeringContact;
+
+    /** Only the exact event currently crossing the synchronous sink may outlive its attacker. */
+    public boolean confirmedContact(Event event) { return event != null && event == offeringContact; }
+
+    private boolean offer(Pending pending) {
+        offeringContact = pending.witnessedContact ? pending.event : null;
+        try { return sink.offer(pending.event); }
+        finally { offeringContact = null; }
+    }
     private final Map<String, Deque<Delivered>> inboxes = new LinkedHashMap<>();
     private final Set<String> gaps = new HashSet<>();
     private final Set<String> freshReads = new HashSet<>();
     private long lastReadTick = -1;
     private long sequence;
     private boolean partial;
+    private long snapshotRev, currentTick;
+    private Predicate<String> directSeats;
+    private Predicate<String> contactReceivers = node -> true;
+    private Set<String> listedSeats = Set.of();
+    private boolean blind;
+    private final Map<String, String> aliases = new LinkedHashMap<>();
+    private final Set<String> discovered = new HashSet<>(), newly = new HashSet<>();
+
+    public void domainPlayers(java.util.function.Supplier<List<String>> online, Predicate<Object> liveNonSpectator) {
+        domain.players(online, liveNonSpectator);
+    }
+    public void directSeats(Predicate<String> current) { directSeats = Objects.requireNonNull(current); }
+    public void interruptSight(String ref) { sight.interrupt(ref); }
+    public void sampleSight(String observer,String target,long now,boolean visible) {
+        sight.sample(observer,target,now,visible && authorized(observer,SEE_THROUGH));
+    }
+    public void contactReceivers(Predicate<String> online) { contactReceivers = Objects.requireNonNull(online); }
+    public void blindSpeciesDiscovery(boolean enabled) {
+        if (blind != enabled) {
+            blind = enabled;
+            snapshotRev++;
+        }
+    }
+    public record DiscoverySnapshot(String queenEpoch, Map<String,String> aliases,
+                                    Set<String> discovered, Set<String> newly) {
+        public DiscoverySnapshot {
+            aliases = Map.copyOf(aliases);
+            discovered = Set.copyOf(discovered);
+            newly = Set.copyOf(newly);
+        }
+    }
+    public DiscoverySnapshot snapshot() {
+        return new DiscoverySnapshot(scopes.queenEpoch(), aliases, discovered, newly);
+    }
+    public void restore(DiscoverySnapshot saved) { restore(saved, false); }
+    public void restore(DiscoverySnapshot saved, boolean inherit) {
+        boolean same = saved != null && scopes.queenEpoch().equals(saved.queenEpoch());
+        if (same) {
+            require(saved.discovered().containsAll(saved.newly()));
+            var codes = new HashSet<>(saved.aliases().values());
+            for (int i = 1; i <= saved.aliases().size(); i++) require(codes.contains(code(i)));
+        }
+        aliases.clear();
+        discovered.clear();
+        newly.clear();
+        if (same) {
+            aliases.putAll(saved.aliases());
+            newly.addAll(saved.newly());
+        }
+        if (saved != null && (same || inherit)) discovered.addAll(saved.discovered());
+        snapshotRev++;
+    }
+    public boolean recordObservedSpecies(String speciesId) {
+        if (!blind || speciesId == null || speciesId.isBlank() || !discovered.add(speciesId)) return false;
+        newly.add(speciesId);
+        snapshotRev++;
+        return true;
+    }
+    public void observedEye(String ref) {
+        if (authorized(ref, EYE_VIEW)) recordObservedSpecies(units.get(ref).type.species());
+    }
+    private static String code(int n) { return String.format(Locale.ROOT, "unknown_sample_%02d", n); }
+    public boolean discovered(String species) { return !blind || discovered.contains(species); }
+    public boolean inRegion(String ref,String node) {
+        var unit=units.get(ref);
+        return unit!=null && (node.equals(unit.region) || regions.getOrDefault(ref,Set.of()).contains(node));
+    }
+    public Set<String> regions(String ref) { return Set.copyOf(regions.getOrDefault(ref,Set.of())); }
+    public boolean newlySeen(String ref) {
+        var unit=units.get(ref);
+        return unit!=null && unit.observed();
+    }
+    private boolean masked(Unit u) { return blind && !discovered.contains(u.type.species()); }
+    public String displayedSpecies(String name) {
+        return discovered(name) ? name : aliases.computeIfAbsent(name, ignored -> code(aliases.size()+1));
+    }
+    private String species(Unit u) {
+        return displayedSpecies(u.type.species());
+    }
+    private void speciesFields(JsonObject row, Unit u) {
+        row.addProperty("species", species(u));
+        if (blind && newly.contains(u.type.species())) row.addProperty("newly_discovered", true);
+    }
+    void discoveryReceipt(Delivered hit, JsonObject row) {
+        if (blind && newly.contains(hit.species)) {
+            row.addProperty("species", hit.species);
+            row.addProperty("newly_discovered", true);
+        }
+    }
+    void acknowledge(JsonObject result) {
+        if (!blind || newly.isEmpty()) return;
+        if (result.has("newly_discovered")) newly.remove(string(result, "species"));
+        for (String field : List.of("units", "events", "block_contacts")) {
+            if (!result.has(field)) continue;
+            for (var raw : result.getAsJsonArray(field)) {
+                var row = raw.getAsJsonObject();
+                if (row.has("newly_discovered")) newly.remove(string(row, "species"));
+            }
+        }
+    }
 
     public PerceptionEngine(ReignScopes scopes, ToolRegistry registry, GovernanceProvider governance,
                             EventBusSink sink, MentalDomainScanner domain, SeeThroughEvaluator sight,
@@ -90,19 +215,24 @@ public final class PerceptionEngine implements PerceptionService {
     @Override public List<QueenToolHandler> handlers() { return PerceptionToolHandlers.create(this, registry); }
 
     /** Supply loaded allies only, with the same short ref across overlapping regions.
-     * observed means legal mind/Vigil/high-tier coverage. A direct seat alone never implies coverage. */
+     * observed means an actual legal sighting, independent of command or economic coverage. A direct seat alone never implies coverage. */
     public void refresh(Collection<Unit> allies, long now, boolean truncated) {
         Map<String, Unit> previous = new HashMap<>(units);
         units.clear();
         regions.clear();
+        currentTick = now;
+        snapshotRev++;
         partial = truncated;
         for (Unit u : allies) {
             SpeciesClassification type = u.type;
             if (type.multipart() || type.projectile() || type.tier() == UnitTier.UNKNOWN) continue;
             Unit first = units.putIfAbsent(u.ref, u);
-            if (first != null && first.incarnation != u.incarnation) continue;
-            if (u.region != null) regions.computeIfAbsent(u.ref, k -> new LinkedHashSet<>()).add(u.region);
-            if (first != null && !first.located() && u.located()) units.put(u.ref, u);
+            if (first != null && (first.incarnation != u.incarnation || !first.type.equals(type))) {
+                partial = true;
+                continue;
+            }
+            if (u.region != null && u.located()) regions.computeIfAbsent(u.ref, k -> new LinkedHashSet<>()).add(u.region);
+            if (first != null && (!first.located() && u.located() || !first.observed && u.observed)) units.put(u.ref, u);
         }
         previous.forEach((ref, old) -> {
             Unit unit = units.get(ref);
@@ -112,12 +242,17 @@ public final class PerceptionEngine implements PerceptionService {
             } else if (!authorized(ref, SEE_THROUGH)) sight.interrupt(ref);
         });
         for (Unit u : units.values()) {
+            if (u.observed) recordObservedSpecies(u.type.species());
             if (u.located()) samples.put(u.ref, new Sample(u.x, u.y, u.z, u.hp, u.max, now));
             else if (u.type.tier() == UnitTier.NORMAL) samples.remove(u.ref);
         }
+        if (blind) units.values().stream().filter(u -> u.located() || u.online() && u.type.tier() != UnitTier.NORMAL).filter(this::masked)
+                .map(u -> u.type.species()).distinct().sorted().forEach(name ->
+                        aliases.computeIfAbsent(name, ignored -> code(aliases.size()+1)));
         sight.expire(now);
     }
 
+    public void markPartial() { partial=true; }
     public List<String> eyes() {
         return units.keySet().stream().filter(ref -> authorized(ref, EYE_VIEW)).toList();
     }
@@ -126,7 +261,12 @@ public final class PerceptionEngine implements PerceptionService {
                 u -> u.type.tier(), () -> new EnumMap<>(UnitTier.class), java.util.stream.Collectors.counting()));
     }
     public Optional<Unit> ally(String ref) { return Optional.ofNullable(units.get(ref)); }
-    boolean direct(String ref) { return units.containsKey(ref) && units.get(ref).seated(); }
+    boolean direct(String ref) {
+        Unit unit = units.get(ref);
+        return directSeats == null ? unit != null && unit.seated()
+                : (unit == null || unit.eligible()) && directSeats.test(ref);
+    }
+    boolean hasSample(String ref) { return units.containsKey(ref) && samples.containsKey(ref); }
 
     @Override public boolean authorized(String ref, SensoryChannel channel) {
         Unit u = units.get(ref);
@@ -160,9 +300,11 @@ public final class PerceptionEngine implements PerceptionService {
 
     JsonObject observe(String ref) {
         Unit u = units.get(ref);
-        if (u == null || !u.located() && !u.online()) return null;
+        if (u == null || !u.located() && (u.type.tier() == UnitTier.NORMAL || !u.online())) return null;
         JsonObject out = new JsonObject();
         out.addProperty("unit_ref", ref);
+        if (blind) speciesFields(out, u);
+        if (masked(u)) return out;
         out.addProperty("is_vigil_exempt", u.vigil());
         out.addProperty("has_eye_view", authorized(ref, EYE_VIEW));
         out.addProperty("has_vibration", authorized(ref, VIBRATION));
@@ -174,11 +316,11 @@ public final class PerceptionEngine implements PerceptionService {
     private JsonObject identity(Unit unit) {
         JsonObject row = new JsonObject();
         row.addProperty("unit_ref", unit.ref);
-        row.addProperty("species", unit.type.species());
+        speciesFields(row, unit);
         row.addProperty("tier", unit.type.tier().wire());
-        row.addProperty("direct", unit.seated());
+        row.addProperty("direct", direct(unit.ref));
         row.addProperty("elite", unit.elite);
-        row.addProperty("direct_eligible", unit.eligible());
+        if (!masked(unit)) row.addProperty("direct_eligible", unit.eligible());
         if (unit.team != null) row.addProperty("team_ref", unit.team);
         return row;
     }
@@ -204,7 +346,7 @@ public final class PerceptionEngine implements PerceptionService {
             if (u.order != null) row.addProperty("order_id", u.order);
             JsonArray sensors = new JsonArray();
             for (SensoryChannel c : SensoryChannel.values()) if (authorized(ref, c)) sensors.add(c.wire());
-            row.add("sensors", sensors);
+            if (!masked(u)) row.add("sensors", sensors);
             rows.add(row);
         }
         JsonObject result = new JsonObject();
@@ -216,8 +358,24 @@ public final class PerceptionEngine implements PerceptionService {
         counts.addProperty(key, counts.has(key) ? integer(counts, key) + 1 : 1);
     }
 
+    private boolean matchesSpecies(Unit u, String filter) {
+        String name = species(u);
+        return name.equals(filter) || masked(u) && ("matriarchwill:" + name).equals(filter);
+    }
+
     JsonObject list(JsonObject args) {
-        int offset = args.has("cursor") ? Math.toIntExact(decodeLong(string(args, "cursor"))) : 0;
+        Set<String> seats = new HashSet<>();
+        for (Unit unit : units.values()) if (unit.located() && direct(unit.ref)) seats.add(unit.ref);
+        if (!seats.equals(listedSeats)) {
+            listedSeats = seats;
+            snapshotRev++;
+        }
+        int offset = 0;
+        if (args.has("cursor")) {
+            String[] parts = string(args, "cursor").split(":", -1);
+            require(parts.length == 2 && decodeLong(parts[0]) == snapshotRev);
+            offset = Math.toIntExact(decodeLong(parts[1]));
+        }
         int limit = args.has("limit") ? integer(args, "limit") : 50;
         require(limit >= 1 && limit <= 50);
         JsonObject result = new JsonObject(), summary = new JsonObject();
@@ -229,17 +387,24 @@ public final class PerceptionEngine implements PerceptionService {
             total++;
             Set<String> zones = regions.getOrDefault(u.ref, Set.of());
             if (args.has("tier") && !u.type.tier().wire().equals(string(args, "tier"))
-                    || args.has("species") && !u.type.species().equals(string(args, "species"))
+                    || args.has("species") && !matchesSpecies(u, string(args, "species"))
                     || args.has("region_ref") && !zones.contains(id(args, "region_ref"))
-                    || args.has("direct_only") && flag(args, "direct_only") && !u.seated()
-                    || args.has("direct_eligible") && flag(args, "direct_eligible") != u.eligible()) continue;
+                    || args.has("direct_only") && flag(args, "direct_only") && !seats.contains(u.ref)
+                    || args.has("direct_eligible") && (masked(u) || flag(args, "direct_eligible") != u.eligible())) continue;
             increment(tiers, u.type.tier().wire());
-            increment(species, u.type.species());
+            increment(species, species(u));
             for (String region : zones) increment(byRegion, region);
-            if (u.eligible()) eligible++;
+            if (!masked(u) && u.eligible()) eligible++;
             if (matched++ < offset || rows.size() >= limit) continue;
             JsonObject row = identity(u);
-            if (u.region != null) row.addProperty("region_ref", args.has("region_ref") ? id(args, "region_ref") : u.region);
+            if (!zones.isEmpty()) {
+                row.addProperty("region_ref", args.has("region_ref") ? id(args, "region_ref") : zones.iterator().next());
+                if (zones.size() > 1) {
+                    JsonArray refs = new JsonArray();
+                    zones.forEach(refs::add);
+                    row.add("region_refs", refs);
+                }
+            }
             row.addProperty("last_seen_tick", encodeTick(samples.get(u.ref).tick));
             rows.add(row);
         }
@@ -247,13 +412,14 @@ public final class PerceptionEngine implements PerceptionService {
         summary.addProperty("matched", matched);
         summary.addProperty("direct_eligible_count", eligible);
         summary.addProperty("truncated", partial);
+        summary.addProperty("partial", partial);
         summary.addProperty("lower_bound", partial);
         summary.add("by_species", species);
         summary.add("by_tier", tiers);
         summary.add("by_region", byRegion);
         result.add("summary", summary);
         result.add("units", rows);
-        if (matched > (long) offset + limit) result.addProperty("next_cursor", Integer.toString(offset + limit));
+        if (matched > (long) offset + limit) result.addProperty("next_cursor", snapshotRev + ":" + (offset + limit));
         return result;
     }
 
@@ -274,7 +440,15 @@ public final class PerceptionEngine implements PerceptionService {
         };
     }
 
-    private void stage(Event e, BooleanSupplier valid) {
+    void witnessedContact(String ref, long now, JsonObject raw, BooleanSupplier valid) {
+        Unit u = units.get(ref);
+        if (u != null && (u.region == null || contactReceivers.test(u.region)))
+            stage(new Event("ev" + ++sequence, "block_contact", ref, u.region, now, raw), valid, true);
+    }
+
+    private void stage(Event e, BooleanSupplier valid) { stage(e, valid, false); }
+
+    private void stage(Event e, BooleanSupplier valid, boolean contact) {
         SensoryChannel channel = channel(e.kind());
         if (channel == null || !authorized(e.sourceRef(), channel)) return;
         JsonObject data = new JsonObject(), raw = e.payload();
@@ -298,7 +472,7 @@ public final class PerceptionEngine implements PerceptionService {
             return;
         }
         staged.add(new Pending(new Event(e.eventId(), e.kind(), e.sourceRef(), e.nodeRef(), e.seenTick(), data),
-                units.get(e.sourceRef()).incarnation, valid));
+                units.get(e.sourceRef()).incarnation, valid, units.get(e.sourceRef()).type.species(), contact));
     }
 
     static final class OwnKinds {
@@ -313,19 +487,36 @@ public final class PerceptionEngine implements PerceptionService {
     private boolean stillValid(Event e, long incarnation) {
         Unit u = units.get(e.sourceRef());
         return u != null && u.incarnation == incarnation && authorized(u.ref, channel(e.kind()))
-                && (e.nodeRef() == null || regions.getOrDefault(u.ref, Set.of()).contains(e.nodeRef()));
+                && (e.nodeRef() == null || e.nodeRef().equals(u.region)
+                    || regions.getOrDefault(u.ref, Set.of()).contains(e.nodeRef()));
+    }
+
+    private boolean valid(Event e, long incarnation, boolean witnessedContact) {
+        if (!witnessedContact) return stillValid(e, incarnation);
+        Unit current = units.get(e.sourceRef());
+        return (current == null || current.incarnation == incarnation)
+                && (e.nodeRef() == null || contactReceivers.test(e.nodeRef()));
+    }
+
+    private boolean readable(Delivered d, long now) {
+        return d.receivedTick <= now && now < d.expiresTick && valid(d.event, d.incarnation, d.witnessedContact);
     }
 
     @Override public void tickEnd(long now) {
+        currentTick = now;
+        inboxes.values().removeIf(queue -> {
+            queue.removeIf(d -> now >= d.expiresTick);
+            return queue.isEmpty();
+        });
         int capacity = Math.min(128, governance.current().mindInboxCapacity());
         List<Pending> pending = List.copyOf(staged);
         staged.clear();
         for (Pending p : pending) {
             Event e = p.event;
-            if (e.seenTick() > now || !stillValid(e, p.incarnation) || !p.valid.getAsBoolean()) continue;
+            if (e.seenTick() > now || !valid(e, p.incarnation, p.witnessedContact) || !p.valid.getAsBoolean()) continue;
             Deque<Delivered> queue = inboxes.computeIfAbsent(e.nodeRef(), k -> new ArrayDeque<>());
             if (queue.stream().anyMatch(d -> d.event.eventId().equals(e.eventId()))) continue;
-            if (capacity < 1 || !sink.offer(e)) {
+            if (capacity < 1 || !offer(p)) {
                 gaps.add(e.nodeRef());
                 continue;
             }
@@ -333,16 +524,19 @@ public final class PerceptionEngine implements PerceptionService {
                 queue.removeFirst();
                 gaps.add(e.nodeRef());
             }
-            queue.addLast(new Delivered(p));
+            queue.addLast(new Delivered(p, now));
+            if (e.kind().equals("damage") && e.payload().has("net_hp_loss") && reading(e.payload(),"net_hp_loss")>0
+                    || e.kind().equals("block_contact") || e.kind().equals("enemy"))
+                recordObservedSpecies(p.species);
         }
     }
 
-    List<Delivered> select(String mode, JsonObject args, List<String> ids, int limit) {
+    List<Delivered> select(String mode, JsonObject args, List<String> ids, int limit, long now) {
         long since = args.has("since_tick") ? tick(args, "since_tick") : 0;
         List<Delivered> matches = new ArrayList<>();
         for (Deque<Delivered> queue : inboxes.values()) for (Delivered d : queue) {
             Event e = d.event;
-            if (e.seenTick() < since || !stillValid(e, d.incarnation)
+            if (e.seenTick() < since || !readable(d, now)
                     || !ids.isEmpty() && !ids.contains(e.eventId())
                     || args.has("region_ref") && !id(args, "region_ref").equals(e.nodeRef())
                     || args.has("observer_ref") && !id(args, "observer_ref").equals(e.sourceRef())
@@ -359,12 +553,14 @@ public final class PerceptionEngine implements PerceptionService {
         return matches.subList(0, Math.min(matches.size(), limit));
     }
 
-    public record EventIndex(String ref, String source, long seen, boolean read) {}
-    public List<EventIndex> catalog() {
+    public record EventIndex(String ref, String source, long seen, boolean read, long receivedTick, long expiresTick) {}
+    public List<EventIndex> catalog() { return catalog(currentTick); }
+    public List<EventIndex> catalog(long now) {
         List<EventIndex> result = new ArrayList<>();
         for (var inbox : inboxes.values()) for (var d : inbox) {
             Event e = d.event;
-            if (stillValid(e, d.incarnation)) result.add(new EventIndex(e.eventId(), e.sourceRef(), e.seenTick(), d.read));
+            if (readable(d, now)) result.add(new EventIndex(e.eventId(), e.sourceRef(), e.seenTick(), d.read,
+                    d.receivedTick, d.expiresTick));
         }
         return result;
     }
@@ -373,7 +569,11 @@ public final class PerceptionEngine implements PerceptionService {
         if (!c.scopes().equals(scopes)) return false;
         var args = c.request().args();
         return switch (c.request().op()) {
-            case "observe_unit" -> observe(id(args,"unit_ref")) != null;
+            case "observe_unit" -> {
+                String ref = id(args, "unit_ref");
+                yield observe(ref) != null && (!masked(units.get(ref)) || result.has("species")
+                        && species(units.get(ref)).equals(string(result,"species")) && !result.has("has_eye_view"));
+            }
             case "get_units", "query_units" -> {
                 var rows = result.getAsJsonArray("units");
                 if (rows == null) yield false;
@@ -381,20 +581,37 @@ public final class PerceptionEngine implements PerceptionService {
                 for (var raw : rows) {
                     var row = raw.getAsJsonObject();
                     if ("unknown".equals(row.has("status") ? string(row,"status") : "")) continue;
-                    if (!authorized(id(row,"unit_ref"), SELF_POS)) { valid = false; break; }
+                    String ref = id(row, "unit_ref");
+                    if (!authorized(ref, SELF_POS) || masked(units.get(ref)) && (!row.has("species")
+                            || !species(units.get(ref)).equals(string(row,"species")))) { valid = false; break; }
                 }
                 yield valid;
             }
-            case "read_intel" -> {
-                String mode = string(args, "mode");
-                if (mode.equals("mental_domain")) yield domain.available(c.world(), id(args,"target_ref"));
+            case "read_intel", "support_mind" -> {
+                boolean pulse = c.request().op().equals("support_mind");
+                if (pulse && !"observe_pulse".equals(string(args,"ability"))) yield false;
+                String mode = pulse ? "region" : string(args, "mode");
+                if (mode.equals("mental_domain")) {
+                    if (args.has("target_ref")) yield domain.available(c.world(), id(args,"target_ref"));
+                    var targets = result.getAsJsonArray("targets");
+                    if (targets == null) yield false;
+                    boolean allowed = true;
+                    for (var raw : targets) if (!domain.available(c.world(), id(raw.getAsJsonObject(),"target_ref")))
+                        allowed = false;
+                    yield allowed;
+                }
                 if (mode.equals("see_through")) yield authorized(id(args,"observer_ref"), SEE_THROUGH)
                         && sight.available(c.world(), id(args,"observer_ref"), id(args,"target_ref"), c.nowTick());
-                var valid = catalog().stream().map(EventIndex::ref).collect(java.util.stream.Collectors.toSet());
+                var valid = new HashMap<String,Long>();
+                for (var index : catalog(c.nowTick())) valid.put(index.ref(), index.receivedTick());
                 var rows = result.getAsJsonArray(mode.equals("block_contacts") ? mode : "events");
                 if (rows == null) yield false;
                 boolean allowed = true;
-                for (var raw : rows) if (!valid.contains(id(raw.getAsJsonObject(),"event_id"))) allowed = false;
+                for (var raw : rows) {
+                    var row = raw.getAsJsonObject();
+                    if (!row.has("received_tick") || !Objects.equals(valid.get(id(row, "event_id")), tick(row,"received_tick")))
+                        allowed = false;
+                }
                 yield allowed;
             }
             default -> false;

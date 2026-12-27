@@ -69,12 +69,13 @@ public final class ForgeRuntime {
         if (data.quarantined()) return;
         try { hash = Wire.digest(Wire.manifest()); }
         catch (IOException missing) { throw new IllegalStateException("Missing tools manifest", missing); }
+        HookCheck.prepare(ForgeRuntime.class.getClassLoader());
         now = server.overworld().getGameTime();
         world = new ForgeWorld(server,data,this::effective,local);
         for (var level : server.getAllLevels()) for (var entity : level.getAllEntities()) {
-            consider(entity);
             world.join(entity,true);
         }
+        world.confirmJoins(this::consider);
         claim();
         try {
             assembly = new QueenAssembly(world,data.ledger(),data.bindDomains());
@@ -106,7 +107,7 @@ public final class ForgeRuntime {
 
     private void claim() {
         var auth = data.auth();
-        if (auth.requiresSetup() || auth.active()) return;
+        if (auth.requiresSetup() || auth.active() || !HookCheck.verified("carrier")) return;
         for (var queen : candidates.values()) {
             if (queen.isAlive() && !queen.isRemoved() && queen.level() instanceof ServerLevel level
                     && level.getEntity(queen.getUUID()) == queen
@@ -122,7 +123,6 @@ public final class ForgeRuntime {
     public void joined(EntityJoinLevelEvent event) {
         if (core != null && event.getLevel() instanceof ServerLevel level && level.getServer() == server
                 && server.isSameThread()) {
-            consider(event.getEntity());
             world.join(event.getEntity(),event.loadedFromDisk());
         }
     }
@@ -143,9 +143,8 @@ public final class ForgeRuntime {
         // LivingDeathEvent is cancellable. Recheck final health after all listeners before sealing.
         var entity = event.getEntity();
         if (core != null && entity.level() instanceof ServerLevel level && level.getServer() == server
-                && entity.getUUID().equals(data.auth().owner())) considerDeathAtEnd = true;
+                && server.isSameThread()) world.witnessDeath(entity);
     }
-    private boolean considerDeathAtEnd;
 
     private void defeat(UUID owner) {
         var prior = data.auth().scopes();
@@ -155,7 +154,13 @@ public final class ForgeRuntime {
         }
     }
 
+    @SubscribeEvent public void changed(net.minecraftforge.event.entity.living.LivingEquipmentChangeEvent event) {
+        if (core!=null && event.getEntity().level() instanceof ServerLevel level
+                && level.getServer()==server && server.isSameThread()) world.forgetEncounter(event.getEntity());
+    }
+
     private void reconcile() {
+        world.confirmJoins(this::consider);
         var owner = data.auth().owner();
         var queen = candidates.get(owner);
         if (queen != null && queen.isDeadOrDying()) {
@@ -165,7 +170,6 @@ public final class ForgeRuntime {
             candidates.remove(owner);
             data.auth().unload(owner);
         }
-        considerDeathAtEnd = false;
         claim();
     }
 
@@ -184,12 +188,13 @@ public final class ForgeRuntime {
             bridge.drainStart(core);
         } else if (started) {
             started = false;
-            if (considerDeathAtEnd || data.auth().owner() != null || !candidates.isEmpty()) reconcile();
+            reconcile();
             boolean rotated = !assembly.scope.equals(data.auth().scopes());
             refreshScope();
             var brief = rotated ? new WakeBriefComposer().compose(data.auth().scopes(),false,now,null,core.overview())
                     : core.end();
             String renderer = assembly.active() ? assembly.vision.rendererStatus() : "unavailable";
+            if (!assembly.active()) world.tactics.finishContacts();
             bridge.flushEnd(Wire.view(core, now, renderer, hash, brief));
             data.setDirty();
         }
@@ -210,7 +215,9 @@ public final class ForgeRuntime {
             case "resume" -> { auth.resume(); claim(); }
             case "revoke" -> { auth.revoke(); core.revoke(prior, now); }
             case "debug" -> {
+                if ("hooks".equals(arg) || arg.isEmpty()) return HookCheck.diagnostic();
                 return "bridge".equals(arg) ? "inbox=" + bridge.waiting() + " io_fault=" + bridge.faulted()
+                        + " publication_errors=" + assembly.publicationErrors()
                         : "receipts=" + data.ledger().size() + " unresolved=" + data.pendingOrders().size();
             }
             case "status" -> { return status(); }
@@ -247,7 +254,6 @@ public final class ForgeRuntime {
         world = null;
         assembly = null;
         lastStart = -1;
-        considerDeathAtEnd = false;
         started = false;
     }
 }

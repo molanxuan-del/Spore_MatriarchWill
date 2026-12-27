@@ -5,6 +5,8 @@ import com.google.gson.JsonObject;
 import dev.matriarchwill.api.WorldBridgePort;
 import dev.matriarchwill.registry.ModAdapter;
 import java.util.List;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import static dev.matriarchwill.core.Protocol.*;
 
 /** Inventory is read lazily, exclusively behind both live native gates. */
@@ -16,6 +18,19 @@ public final class MentalDomainScanner {
     private final ModAdapter adapter;
     private final String queen;
     private final Inventory inventory;
+    private Supplier<List<String>> online = List::of;
+    private Predicate<Object> participant = player -> true;
+
+    /** The source supplies only online short refs. The live predicate also guards single reads and replays. */
+    public void players(Supplier<List<String>> refs, Predicate<Object> liveNonSpectator) {
+        online = java.util.Objects.requireNonNull(refs);
+        participant = java.util.Objects.requireNonNull(liveNonSpectator);
+    }
+
+    public List<String> targets(WorldBridgePort world) {
+        world.requireMainThread();
+        return online.get().stream().distinct().filter(ref -> available(world, ref)).sorted().toList();
+    }
 
     public MentalDomainScanner(ModAdapter adapter, String queen, Inventory inventory) {
         this.adapter = adapter;
@@ -28,7 +43,7 @@ public final class MentalDomainScanner {
         Object owner = world.entity(queen).orElse(null);
         Object player = world.entity(id(target)).orElse(null);
         try {
-            if (owner == null || player == null || !adapter.isAvailable()
+            if (owner == null || player == null || !participant.test(player) || !adapter.isAvailable()
                     || !adapter.isInMatriarchMentalDomain(owner, player)
                     || adapter.wearsMentalProtectionHelmet(player)) return null;
             return player;

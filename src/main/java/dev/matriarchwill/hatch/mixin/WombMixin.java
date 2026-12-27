@@ -30,4 +30,11 @@ abstract class WombMixin {
     private boolean mw$product1(Level level, Entity child) {
         return HatchHooks.product(this,level,child);
     }
+
+    @Redirect(method = "AssimilateNearbyInfected()V", remap = false, require = 0,
+            at = @At(value = "INVOKE", remap = false,
+                    target = "Lcom/Harbinger/Spore/Sentities/BaseEntities/Infected;m_146870_()V"))
+    private void mw$salvage(@Coerce Entity unit) {
+        HatchHooks.salvage(this,unit);
+    }
 }

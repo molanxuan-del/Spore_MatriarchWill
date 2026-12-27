@@ -10,11 +10,16 @@ import static dev.matriarchwill.core.Protocol.*;
 public final class MindRuleEngine {
     public interface Actions {
         void alert(String region, String kind, long now);
+        default boolean captureAvailable(String node) { return false; }
         boolean capture(String node, JsonObject condition, long now);
         long unitCost(String species, GovernanceSnapshot config);
         /** Return the number of confirmed additions, never more than limit. */
         int reinforce(String node, String species, int limit);
         boolean retreat(String node, String unit, String rally);
+        default boolean canRevokeOrder(String node,String unit,String rally) { return false; }
+        default boolean retreat(String node,String unit,String rally,boolean revokeConflictingOrder) {
+            return !revokeConflictingOrder && retreat(node,unit,rally);
+        }
     }
     private static final class Rule {
         final String node, ref;
@@ -44,8 +49,13 @@ public final class MindRuleEngine {
                 require(action != null && uses > 0 && a.has("max_uses") && a.has("budget_cap_b")
                         && a.has("expires_tick") && a.has("cooldown_ticks"));
                 switch (string(action,"kind")) {
-                    case "local_reinforce" -> { string(action,"species"); require(integer(action,"count") > 0); }
-                    case "unit_retreat" -> { id(action,"unit_ref"); id(action,"rally_ref"); }
+                    case "local_reinforce" -> {
+                        only(action,"kind","species","count","carrier_kind");
+                        string(action,"species");
+                        require(integer(action,"count")>=1 && integer(action,"count")<=10);
+                        if (action.has("carrier_kind")) require("spore:verva".equals(string(action,"carrier_kind")));
+                    }
+                    case "unit_retreat" -> { only(action,"kind","unit_ref","rally_ref"); id(action,"unit_ref"); id(action,"rally_ref"); }
                     default -> throw invalid();
                 }
             }
@@ -64,12 +74,47 @@ public final class MindRuleEngine {
     private final MindNetworkManager network;
     private final Actions actions;
     private final Map<String,Rule> rules = new LinkedHashMap<>();
-    private final Map<String,JsonObject> evidence = new HashMap<>();
+    private static final int MAX_WINDOW=1200, MAX_EVENTS=256;
+    private record Evidence(String key,long tick,JsonObject facts) {}
+    public record ActionReceipt(String node,String rule,String event,String action,long tick,
+                                long beforeB,Long afterB,Long debitedB,int confirmed,String status) {
+        JsonObject json() {
+            var result=new JsonObject();
+            result.addProperty("node_ref",node);
+            result.addProperty("rule_id",rule);
+            result.addProperty("event_key",event);
+            result.addProperty("action",action);
+            result.addProperty("tick",encodeTick(tick));
+            result.addProperty("before_b",encodeFixed(beforeB));
+            if (afterB!=null) result.addProperty("after_b",encodeFixed(afterB));
+            if (debitedB!=null) result.addProperty("debited_b",encodeFixed(debitedB));
+            result.addProperty("confirmed",confirmed);
+            result.addProperty("status",status);
+            return result;
+        }
+    }
+    private final Deque<ActionReceipt> receipts=new ArrayDeque<>();
+    public List<ActionReceipt> receipts() { return List.copyOf(receipts); }
+    private final Map<String,Deque<Evidence>> evidence = new HashMap<>();
+    private long generation;
+    private String reign="initial";
+    public void generation(String epoch,long value) {
+        require(value>=0);
+        reign=id(epoch);
+        generation=value;
+        evidence.clear();
+    }
     private final Map<String,Long> alerts = new HashMap<>();
-    private final Set<String> executed = new HashSet<>();
+    private final Set<String> executed = new LinkedHashSet<>();
     MindRuleEngine(MindNetworkManager network, Actions actions) {
         this.network = network;
         this.actions = actions;
+    }
+    void sessionChanged() { generation++; evidence.clear(); }
+    void offline(String ref) { evidence.remove(ref); }
+    void bindReign(String epoch) {
+        if ("initial".equals(reign)) reign=id(epoch);
+        else require(reign.equals(epoch));
     }
     public record SavedRule(String node, String ref, RuleKind kind, JsonObject condition, JsonObject action,
                             int uses, int revision, long remaining, long next, long cooldown, long expiry) {
@@ -80,15 +125,22 @@ public final class MindRuleEngine {
         @Override public JsonObject condition() { return condition.deepCopy(); }
         @Override public JsonObject action() { return action==null ? null : action.deepCopy(); }
     }
-    public record State(List<SavedRule> rules, Set<String> executed, Map<String,Long> alerts) {
-        public State { rules=List.copyOf(rules); executed=Set.copyOf(executed); alerts=Map.copyOf(alerts); }
+    public record State(List<SavedRule> rules, Set<String> executed, Map<String,Long> alerts,
+                        long generation,List<ActionReceipt> receipts) {
+        public State(List<SavedRule> rules,Set<String> executed,Map<String,Long> alerts) {
+            this(rules,executed,alerts,0,List.of());
+        }
+        public State { receipts=receipts==null?List.of():List.copyOf(receipts);
+            rules=List.copyOf(rules); executed=Collections.unmodifiableSet(new LinkedHashSet<>(executed)); alerts=Map.copyOf(alerts); }
     }
     State save() {
         return new State(rules.values().stream().map(r -> new SavedRule(r.node,r.ref,r.kind,r.condition,r.action,
-                r.uses,r.revision,r.remaining,r.next,r.cooldown,r.expiry)).toList(),executed,alerts);
+                r.uses,r.revision,r.remaining,r.next,r.cooldown,r.expiry)).toList(),executed,alerts,generation,receipts());
     }
     void restore(State state) {
         require(rules.isEmpty());
+        generation=Math.incrementExact(state.generation);
+        receipts.addAll(state.receipts);
         alerts.putAll(state.alerts);
         executed.addAll(state.executed);
         for (var s : state.rules) {
@@ -99,9 +151,106 @@ public final class MindRuleEngine {
     }
     public void signal(String node, String eventId, JsonObject facts) {
         if (!network.online(node)) return;
-        JsonObject copy = facts.deepCopy();
-        copy.addProperty("event_id",id(eventId));
-        evidence.put(node,copy);
+        long tick=facts.has("seen_tick") ? dev.matriarchwill.core.Protocol.tick(facts,"seen_tick") : network.node(node).sample.tick();
+        signal(node,eventId,facts,tick);
+    }
+    public void signal(String node,String eventId,JsonObject facts,long seenTick) {
+        if (!network.online(node) || seenTick<0) return;
+        var queue=evidence.computeIfAbsent(node,k->new ArrayDeque<>());
+        String key=reign+"/"+generation+"/"+id(eventId);
+        if (queue.stream().anyMatch(e->e.key.equals(key))) return;
+        while (queue.size()>=MAX_EVENTS) queue.removeFirst();
+        queue.addLast(new Evidence(key,seenTick,facts.deepCopy()));
+    }
+    void validate(JsonObject a,String request,long now,GovernanceSnapshot g) {
+        if (!"upsert".equals(string(a,"action"))) return;
+        String node=id(a,"node_ref");
+        network.active(node);
+        if (actions==null) throw new ProtocolException(PublicError.CAPABILITY_UNAVAILABLE);
+        require(Set.of("alert","auto_capture","low_balance_alert","local_contingency").contains(string(a,"rule_kind")));
+        var rule=new Rule(node,a.has("rule_id")?id(a,"rule_id"):request,a,1);
+        require(rule.expiry>now && rule.uses>0);
+        var c=rule.condition;
+        for (String key:c.keySet()) switch(key) {
+            case "window_ticks" -> require(integer(c,key)>0 && integer(c,key)<=MAX_WINDOW);
+            case "hp_ratio_lt" -> require(reading(c,key)>0 && reading(c,key)<=1);
+            case "net_hp_loss_ge","net_hp_loss_ratio_ge" -> require(reading(c,key)>0 &&
+                    (!key.endsWith("ratio_ge") || reading(c,key)<=1));
+            case "contact_burst_ge" -> require(integer(c,key)>0 && integer(c,key)<=MAX_EVENTS);
+            case "below_b" -> amount(c,key);
+            case "hit" -> flag(c,key);
+            case "unit_ref","target_ref" -> id(c,key);
+            case "channel" -> require(Set.of("self_hp","net_hp_loss","self_damage_event","block_contact",
+                    "visible_target","vibration","mind_signal").contains(string(c,key)));
+            case "kind" -> require(Set.of("damage","block_contact","enemy","vibration","low_balance",
+                    "constructor_paid","hit","alert").contains(string(c,key)));
+            default -> throw invalid();
+        }
+        if (rule.kind==RuleKind.LOW_BALANCE_ALERT) only(c,"below_b");
+        if (rule.kind==RuleKind.AUTO_CAPTURE && (g.rendererMode()==dev.matriarchwill.core.RendererMode.DISABLED
+                || !actions.captureAvailable(node))) throw new ProtocolException(PublicError.CAPABILITY_UNAVAILABLE);
+        if (rule.kind==RuleKind.LOCAL_CONTINGENCY) {
+            if ("local_reinforce".equals(string(rule.action,"kind"))) {
+                String species=string(rule.action,"species");
+                var type=dev.matriarchwill.spore.SporeCapabilityCatalog.classify(species);
+                require(type.directEligible() && type.tier()!=dev.matriarchwill.core.UnitTier.CALAMITY
+                        && actions.unitCost(species,g)>0);
+            } else {
+                var unit=id(rule.action,"unit_ref");
+                if (c.has("unit_ref")) require(id(c,"unit_ref").equals(unit));
+                if (!actions.canRevokeOrder(node,unit,id(rule.action,"rally_ref")))
+                    throw new ProtocolException(PublicError.CAPABILITY_UNAVAILABLE);
+            }
+        } else require(rule.action==null);
+    }
+    private static boolean equalsKey(JsonObject a,JsonObject b,String k) { return Objects.equals(a.get(k),b.get(k)); }
+    private static boolean filter(Rule r,JsonObject f) {
+        for (String key:List.of("hit","kind","unit_ref","target_ref","channel"))
+            if (r.condition.has(key) && !equalsKey(r.condition,f,key)) return false;
+        return r.action==null || !"unit_retreat".equals(string(r.action,"kind")) || equalsKey(r.action,f,"unit_ref");
+    }
+    private Evidence match(Rule r,long now,int interval) {
+        var q=evidence.get(r.node);
+        if (q==null) return null;
+        var c=r.condition;
+        int window=c.has("window_ticks")?integer(c,"window_ticks"):Math.max(1,interval);
+        if (c.has("below_b") && network.active(r.node).free()>=amount(c,"below_b")) return null;
+        var it=q.descendingIterator();
+        while (it.hasNext()) {
+            var e=it.next();
+            var f=e.facts;
+            if (now<e.tick || now-e.tick>=window || !filter(r,f)) continue;
+            try {
+                double max=f.has("hp_max")?reading(f,"hp_max"):0;
+                if (c.has("hp_ratio_lt")) {
+                    double hp=f.has("hp_ratio")?reading(f,"hp_ratio"):max>0?
+                            Math.max(0,reading(f,"hp_at_event")-(f.has("net_hp_loss")?reading(f,"net_hp_loss"):0))/max:Double.NaN;
+                    if (!(hp<reading(c,"hp_ratio_lt"))) continue;
+                }
+                boolean damage=c.has("net_hp_loss_ge") || c.has("net_hp_loss_ratio_ge");
+                boolean contact=c.has("contact_burst_ge");
+                if (damage && !f.has("net_hp_loss") || contact && !f.has("pos")) continue;
+                if (damage || contact) {
+                    double loss=0;
+                    int hits=0;
+                    for (var other:q) {
+                        var item=other.facts;
+                        if (other.tick>e.tick || now-other.tick>=window || !equalsKey(f,item,"unit_ref") || !filter(r,item)) continue;
+                        if (damage && item.has("net_hp_loss")) loss+=reading(item,"net_hp_loss");
+                        if (contact && equalsKey(f,item,"pos") && item.has("kind") && "block_contact".equals(string(item,"kind"))) hits++;
+                    }
+                    if (contact && hits<integer(c,"contact_burst_ge")) continue;
+                    // Same ratio-or-HP convention as self_net_hp_loss_ge.
+                    if (c.has("net_hp_loss_ge")) {
+                        double limit=c.get("net_hp_loss_ge").getAsDouble();
+                        if (limit<=1 ? max<=0 || loss<max*limit : loss<limit) continue;
+                    }
+                    if (c.has("net_hp_loss_ratio_ge") && !(max>0 && loss>=max*c.get("net_hp_loss_ratio_ge").getAsDouble())) continue;
+                }
+                return e;
+            } catch (IllegalArgumentException ignored) { /* Missing or malformed evidence cannot authorize an action. */ }
+        }
+        return null;
     }
     int count(String node) { return (int)rules.values().stream().filter(r -> r.node.equals(node) && r.uses > 0).count(); }
     private void reserve(Rule r) {
@@ -131,6 +280,9 @@ public final class MindRuleEngine {
         alerts.clear();
         evidence.clear();
         executed.clear();
+        generation++;
+        reign="initial";
+        receipts.clear();
     }
     JsonObject manage(JsonObject a, String request, long now) {
         String node = id(a,"node_ref");
@@ -141,6 +293,9 @@ public final class MindRuleEngine {
             JsonArray list = new JsonArray();
             rules.values().stream().filter(r -> r.node.equals(node)).forEach(r -> list.add(r.info()));
             out.add("rules",list);
+            var history=new JsonArray();
+            receipts.stream().filter(row->row.node.equals(node)).forEach(row->history.add(row.json()));
+            out.add("local_receipts",history);
             return out;
         }
         if (actions == null) throw new ProtocolException(PublicError.CAPABILITY_UNAVAILABLE);
@@ -165,21 +320,30 @@ public final class MindRuleEngine {
     private void alert(String region, String kind, long now) {
         String key = region + "/" + kind;
         if (now < alerts.getOrDefault(key,0L)) return;
-        alerts.put(key,now+1200);
+        alerts.put(key,now>Long.MAX_VALUE-1200 ? Long.MAX_VALUE : now+1200);
         actions.alert(region,kind,now);
     }
-    private boolean local(Rule r, String region, long now, GovernanceSnapshot g) {
+    private void record(Rule r,String event,long now,long before,int count,String status) {
+        while (receipts.size()>=64) receipts.removeFirst();
+        long after=network.node(r.node).balance;
+        boolean unknown="pending_review".equals(status);
+        receipts.addLast(new ActionReceipt(r.node,r.ref,event,string(r.action,"kind"),now,before,
+                unknown?null:after,unknown?null:Math.max(0,before-after),count,status));
+    }
+    private int local(Rule r, String region, long now, GovernanceSnapshot g) {
         if (string(r.action,"kind").equals("unit_retreat"))
-            return actions.retreat(r.node,id(r.action,"unit_ref"),id(r.action,"rally_ref"));
+            return actions.retreat(r.node,id(r.action,"unit_ref"),id(r.action,"rally_ref"),true)?1:0;
         String species = string(r.action,"species");
+        var type=dev.matriarchwill.spore.SporeCapabilityCatalog.classify(species);
+        if (!type.directEligible() || type.tier()==dev.matriarchwill.core.UnitTier.CALAMITY || integer(r.action,"count")>10) return 0;
         long price = actions.unitCost(species,g);
-        if (price <= 0) return false;
+        if (price <= 0) return 0;
         var n = network.active(r.node);
         long spendable = Math.min(r.reserved,Math.max(0,n.balance - n.sample.reserved() - (n.earmarked-r.reserved)));
         int requested = integer(r.action,"count");
         int limit = (int)Math.min(Math.min(requested,10),spendable/price);
-        if (limit < requested) alert(region,"low_balance",now);
-        if (limit == 0 || !network.write(Map.of(r.node,n.balance-limit*price),now)) return false;
+        if (limit == 0) alert(region,"low_balance",now);
+        if (limit == 0 || !network.write(Map.of(r.node,n.balance-limit*price),now)) return 0;
         int built = actions.reinforce(r.node,species,limit);
         require(built >= 0 && built <= limit);
         if (built < limit && !network.write(Map.of(r.node,n.balance+(limit-built)*price),now))
@@ -187,7 +351,7 @@ public final class MindRuleEngine {
         n.earmarked -= built*price;
         r.remaining -= built*price;
         r.reserved -= built*price;
-        return built > 0;
+        return built;
     }
     void tick(long now, GovernanceSnapshot g) {
         boolean evaluate = now % g.ruleEvalIntervalTicks() == 0;
@@ -199,32 +363,40 @@ public final class MindRuleEngine {
             var n = network.active(r.node);
             reserve(r);
             String region = n.sample.region();
-            JsonObject facts = evidence.get(r.node);
+            if (actions==null) continue;
             if (r.kind == RuleKind.LOW_BALANCE_ALERT) {
                 if (n.free() >= amount(r.condition,"below_b")) continue;
                 alert(region,"low_balance",now);
             } else {
-                if (facts == null || !facts.entrySet().containsAll(r.condition.entrySet())) continue;
-                if (r.kind == RuleKind.LOCAL_CONTINGENCY) {
-                    String key = region + "/" + id(facts,"event_id");
-                    if (!executed.add(key)) continue;
+                var event=match(r,now,g.ruleEvalIntervalTicks());
+                if (event==null) continue;
+                String key=region+"/"+event.key;
+                if (r.kind!=RuleKind.LOCAL_CONTINGENCY) key+="/"+r.node+"/"+r.ref+"/"+r.revision;
+                if (executed.contains(key)) continue;
+                if (r.kind==RuleKind.LOCAL_CONTINGENCY) {
                     if (served.contains(region)) continue;
+                    long before=n.balance;
+                    executed.add(key);
                     try {
-                        if (!local(r,region,now,g)) { executed.remove(key); continue; }
-                    } catch (ProtocolException uncertain) {
-                        if (uncertain.error()!=PublicError.PENDING_REVIEW) throw uncertain;
+                        int built=local(r,region,now,g);
+                        record(r,event.key,now,before,built,built>0?"applied":"not_applied");
+                        if (built==0) continue;
+                    } catch (RuntimeException | LinkageError uncertain) {
+                        record(r,event.key,now,before,0,"pending_review");
                         disable(r);
                         alert(region,"pending_review",now);
                         continue;
                     }
                     served.add(region);
                 } else if (r.kind == RuleKind.AUTO_CAPTURE) {
-                    if (!actions.capture(r.node,r.condition.deepCopy(),now)) continue;
+                    if (g.rendererMode()==dev.matriarchwill.core.RendererMode.DISABLED || !actions.captureAvailable(r.node) || !actions.capture(r.node,r.condition.deepCopy(),now)) continue;
                 } else alert(region,"alert",now);
+                executed.add(key);
             }
-            r.next = now + r.cooldown;
+            r.next = now>Long.MAX_VALUE-r.cooldown ? Long.MAX_VALUE : now+r.cooldown;
             if (--r.uses == 0) disable(r);
         }
-        if (evaluate) evidence.clear();
+        if (evaluate) evidence.values().forEach(q->q.removeIf(e->now-e.tick>=MAX_WINDOW));
+        while (executed.size()>8192) executed.remove(executed.iterator().next());
     }
 }

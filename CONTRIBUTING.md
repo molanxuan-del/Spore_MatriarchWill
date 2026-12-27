@@ -1,6 +1,6 @@
 # 十分钟扩展练习
 
-以 0.2.0 / B3.1 的 30 项工具（24 个 Java、6 个 Node）、129 项治理配置为起点。先读 [冻结契约](CONTRACT_FREEZE.md)。选下面一个练习，在独立分支上做最小验证。示例使用 Java 17，类和安装方法放在同一个 `Examples` 类内。注册时传入启动装配已有的实例，避免创建孤立的表。十分钟目标是跑通本地契约，正式发布还要同步协议和游戏验证。
+以 0.2.0 / B3.1 的 31 项工具（24 个 Java、7 个 Node）、132 项治理配置为起点。先读 [冻结契约](CONTRACT_FREEZE.md)。选下面一个练习，在独立分支上做最小验证。示例使用 Java 17，类和安装方法放在同一个 `Examples` 类内。注册时传入启动装配已有的实例，避免创建孤立的表。十分钟目标是跑通本地契约，正式发布还要同步协议和游戏验证。
 
 ```java
 import com.google.gson.*;
@@ -12,9 +12,11 @@ import java.util.*;
 import java.util.function.BiPredicate;
 ```
 
+核对 [31 项工具清单](shared/tools-manifest.json) 和 [132 键默认值](docs/matriarchwill-common.toml)。[服主手册](docs/SERVER-ADMIN-GUIDE.md) 的表格按快照顺序逐项校验，包括 `blind_species_discovery`、`cost_organ_sinker` 和 `cost_organ_sinker_e`。变更定向破障时，请同步两个动作的参数、`BehaviorTest`、`Wave4AssemblyTest` 和 Pi 校验，详见[可见表面规则](docs/B3.1-architecture.md#定向破障与轰墙)。
+
 ## 1 · 添加只读工具
 
-把以下对象追加到 `shared/tools-manifest.json` 的 `tools` 数组。这里只回报本次采样刻，模型不填写信封。正式改动需同步审核工具数、允许名称和测试样本，同步 `manifest-check.mjs`、`Wave0ContractTest`、`QueenCore.registerHandlers()`、`LaneIAssemblyTest` 和启动器的数量断言，重新生成观察台内嵌清单。
+把以下对象追加到 `shared/tools-manifest.json` 的 `tools` 数组。这里只回报本次采样刻，模型不填写信封。先批准新清单，再注册匹配的处理器。核心逐项核对已加载声明、层级与处理器，无需修改 `QueenCore` 中的任何数量。发布基线、名称和样本由 `manifest-check.mjs`、`Wave0ContractTest` 和装配测试维护，同步更新启动器、发行检查和观察台内嵌名单。B 组保留 6 个 `node_local_docs` 和独立的 `node_local` 数学解释器，两层均禁止安装 Java 处理器。
 
 ```json
 {
@@ -43,7 +45,7 @@ static void installTool(ToolRegistry tools) {
 }
 ```
 
-在 `QueenAssembly` 的清单加载和处理器完整性检查之间调用。`spec` 提供唯一声明，`find` 验证处理器。只读询价禁止调用消耗性原生能力。执行必须经过管线，重复请求应返回原采样刻，异参同号或已失权请求应拒绝。B 组文档仅在 Node 本地执行。
+在 `QueenAssembly` 的清单加载和处理器完整性检查之间调用。`spec` 提供唯一声明，`find` 验证处理器。只读询价禁止调用消耗性原生能力。执行必须经过管线，重复请求应返回原采样刻，异参同号或已失权请求应拒绝。B 组算法和文档仅在 Node 本地执行。
 
 ## 2 · 添加 IF 和 THEN
 
@@ -78,7 +80,7 @@ static void installBlocks(BehaviorBlockRegistry blocks) {
 }
 ```
 
-同步校验 16 个 IF、12 个 THEN 的基线数量，用 `edit_behavior` 的 `list_blocks` 确认可见，再将以下对象放入 `rules`。优先级数字越小越先运行，条件取交集。只有实际求值恰逢整秒才会触发。测试缺失移动能力、断链和过期。破障另需原生拆块或爆炸能力，轰墙需远程爆炸能力，两者均须通过服规、领地与波及范围复核。
+16 个 IF、12 个 THEN 是测试基线。新增积木核验唯一 ID、权限与执行语义，无需修改核心数量。用 `edit_behavior` 的 `list_blocks` 确认可见，再将以下对象放入 `rules`。优先级数字越小越先运行，条件取交集。只有实际求值恰逢整秒才会触发。测试缺失移动能力、断链和过期。破障另需原生拆块或爆炸能力，轰墙需远程爆炸能力，两者均须通过服规、领地与波及范围复核。
 
 ```json
 {"priority":10,"conditions":[{"id":"on_beat","params":{}}],"actions":[{"id":"brief_hold","params":{}}]}
@@ -116,7 +118,7 @@ static void installGuard(AdapterRegistry adapters, BiPredicate<Object, BlockPos>
 }
 ```
 
-测试时用 `(level, pos) -> true` 模拟保护，确认 `adapters.isProtectedBlock` 拒绝破坏。缺少第三方 Mod 时跳过注册。接入 VS2 或炮塔同理，核心不导入第三方类型。若实际尝试入世或发射后结果未知，保留原订单与射手短号并返回 `PENDING_REVIEW`。
+测试时用 `(level, pos) -> true` 模拟保护，确认 `adapters.isProtectedBlock` 拒绝破坏。缺少第三方 Mod 时跳过注册。注册适配器不需要改核心数量。通过 `ModAdapter.describe` 声明物种归属。实现 `BombardmentManager.WeaponAdapter` 时，`inspectWeapon` 只读当前武器，`advanceWeapon` 在获准后推进准备，`fireEmptyPoint` 以真实入世凭证结算。分类、投放、保护及失权路径都须独立验证。Create、VS2 或炮塔接入见[路线图](docs/ROADMAP.md)，核心不导入第三方类型。若实际尝试入世或发射后结果未知，保留原订单与射手短号并返回 `PENDING_REVIEW`。
 
 ## 4 · 加一个平衡开关
 

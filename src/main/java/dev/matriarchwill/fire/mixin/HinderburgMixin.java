@@ -1,6 +1,7 @@
 package dev.matriarchwill.fire.mixin;
 
 import dev.matriarchwill.fire.FireSupport;
+import dev.matriarchwill.forge.OrdnanceHooks;
 import dev.matriarchwill.registry.BombardConfig;
 import org.spongepowered.asm.mixin.Shadow;
 import net.minecraft.world.entity.Entity;
@@ -31,12 +32,14 @@ abstract class HinderburgMixin implements FireSupport.ArmedWeapon {
             remap = false, require = 0, allow = 1)
     private boolean matriarchwill$nuke(Level level, Entity bomb) {
         var shot = FireSupport.begin(this,null,0);
-        return FireSupport.after(shot,level.addFreshEntity(bomb));
+        return FireSupport.after(shot,OrdnanceHooks.add(shot,level,bomb));
     }
 
     @Override public Boolean matriarchwill$fire(FireSupport.Point point, float nativePower) {
         LivingEntity actor = (LivingEntity)(Object)this;
-        if (isArmed() || actor.level().isClientSide || !actor.isAlive() || !(actor instanceof RangedAttackMob weapon)) return false;
+        if (!(actor instanceof net.minecraft.world.entity.Mob mob)
+                || !dev.matriarchwill.behavior.MatriarchTacticalGoal.rangedAllowed(mob)
+                || isArmed() || actor.level().isClientSide || !actor.isAlive() || !(actor instanceof RangedAttackMob weapon)) return false;
         return FireSupport.invoke(this, point, () -> weapon.performRangedAttack(null, nativePower));
     }
 
@@ -74,6 +77,6 @@ abstract class HinderburgMixin implements FireSupport.ArmedWeapon {
             remap = false, require = 0, allow = 1)
     private boolean matriarchwill$tumor(Level level, Entity projectile, LivingEntity target, float nativePower) {
         var shot = FireSupport.begin(this, target, 0);
-        return FireSupport.after(shot, level.addFreshEntity(projectile));
+        return FireSupport.after(shot, OrdnanceHooks.add(shot,level,projectile));
     }
 }

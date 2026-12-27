@@ -14,6 +14,7 @@ public enum OrganKind {
     @SerializedName("spore:reconstructor") RECONSTRUCTOR("spore:reconstructor"),
     @SerializedName("spore:cradle") CRADLE("spore:cradle"),
     @SerializedName("spore:proto") PROTO("spore:proto"),
+    @SerializedName("spore:sinker") SINKER("spore:sinker"),
     @SerializedName("spore:hivetumor") HIVETUMOR("spore:hivetumor");
 
     private final String id;
@@ -29,7 +30,8 @@ public enum OrganKind {
     }
 
     public static OrganKind fromId(String id) {
-        for (var value : values()) if (value.id.equals(id) || value == CRADLE && "cradle".equals(id)) return value;
+        for (var value : values()) if (value.id.equals(id) || value == CRADLE && "cradle".equals(id)
+                || value == SINKER && "sinker".equals(id)) return value;
         throw Protocol.invalid();
     }
 }

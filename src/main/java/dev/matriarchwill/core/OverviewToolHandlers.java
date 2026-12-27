@@ -49,7 +49,7 @@ public final class OverviewToolHandlers {
             require(Float.isFinite(heat) && heat >= 0 && directUsed >= 0 && directCap >= 0
                     && minds >= 0 && cradles >= 0 && maxHatchSlots >= 0 && queue >= 0);
         }
-        public JsonObject json() {
+        JsonObject summary() {
             var out = new JsonObject();
             out.addProperty("vault_b", encodeFixed(vaultB));
             out.addProperty("vault_reserved_b", encodeFixed(reservedB));
@@ -69,6 +69,16 @@ public final class OverviewToolHandlers {
             out.addProperty("active_cradles", cradles);
             out.addProperty("max_hatch_slots", maxHatchSlots);
             out.addProperty("hatch_queue_len", queue);
+            if (cooling.has("transfers") && cooling.get("transfers").isJsonArray())
+                out.addProperty("transfer_count", cooling.getAsJsonArray("transfers").size());
+            if (cooling.has("heat_readable") && !flag(cooling, "heat_readable")) {
+                out.add("heat", JsonNull.INSTANCE);
+                out.add("heat_opening", JsonNull.INSTANCE);
+            }
+            return out;
+        }
+        public JsonObject json() {
+            var out = summary();
             cooling().entrySet().forEach(e -> out.add(e.getKey(), e.getValue()));
             return out;
         }
@@ -227,7 +237,7 @@ public final class OverviewToolHandlers {
     JsonArray takeNew() {
         var out = new JsonArray();
         for (String ref : fresh) {
-            if (out.size() == 4) break;
+            if (out.size() == WakeBriefComposer.MAX_ENTRIES) break;
             var entry = index.get(ref);
             var row = new JsonObject();
             row.addProperty("ref", ref);

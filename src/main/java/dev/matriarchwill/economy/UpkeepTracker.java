@@ -41,9 +41,27 @@ public final class UpkeepTracker {
         remainder=state.remainder;
     }
 
+    void reset() { roster.clear(); discharged.clear(); remainder=0; }
+
+    private static long preparation(Member member, GovernanceSnapshot cfg) {
+        return java.math.BigDecimal.valueOf(member.rate(cfg)).multiply(java.math.BigDecimal.valueOf(cfg.reenlistPrepRatio()))
+                .setScale(0,java.math.RoundingMode.HALF_UP).longValueExact();
+    }
+    public long quotePreparation(Collection<String> unitRefs, Map<String,UnitTier> tiers, GovernanceSnapshot cfg) {
+        return quotePreparation(unitRefs,Set.of(),tiers,cfg);
+    }
+    public long quotePreparation(Collection<String> unitRefs, Set<String> direct, Map<String,UnitTier> tiers, GovernanceSnapshot cfg) {
+        var union=new LinkedHashSet<>(unitRefs);
+        union.addAll(direct);
+        long sum=0;
+        for (String ref:union) if (discharged.contains(id(ref)))
+            sum=Math.addExact(sum,preparation(new Member(tiers.get(ref),true,direct.contains(ref),0),cfg));
+        return sum;
+    }
+
     boolean enroll(String ref, Member member, GovernanceSnapshot g, LongPredicate pay) {
         id(ref);
-        if (discharged.contains(ref) && !pay.test(Math.round(member.rate(g) * g.reenlistPrepRatio()))) return false;
+        if (discharged.contains(ref) && !pay.test(preparation(member,g))) return false;
         discharged.remove(ref);
         roster.put(ref, member);
         return true;
@@ -62,7 +80,7 @@ public final class UpkeepTracker {
             if (tier == UnitTier.UNKNOWN && old != null) tier = old.tier();
             if (tier == null || tier == UnitTier.UNKNOWN || tier == UnitTier.ORGANOID) return false;
             var m = new Member(tier, army.contains(ref), direct.contains(ref), old == null ? roster.size() : old.priority);
-            if (discharged.contains(ref)) preparation = Math.addExact(preparation, Math.round(m.rate(g) * g.reenlistPrepRatio()));
+            if (discharged.contains(ref)) preparation = Math.addExact(preparation, preparation(m,g));
             next.put(id(ref), m);
         }
         if (!pay.test(preparation)) return false;

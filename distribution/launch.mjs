@@ -64,13 +64,13 @@ async function main(){
     requireOk(existsSync(entry),'缺少 Agent 入口')
     const manifest=read(join(base,'shared/tools-manifest.json'))
     const names=new Set(manifest.tools.map(t=>t.op))
-    requireOk(manifest.version==='0.2.0' && names.size===30 && names.has('vent_heat') && manifest.tools.length===30 &&
+    requireOk(manifest.version==='0.2.0' && names.size===31 && names.has('vent_heat') && manifest.tools.length===31 &&
       manifest.tools.filter(t=>t.layer==='java_bridge').length===24 &&
-      manifest.tools.filter(t=>t.layer==='node_local_docs').length===6,'需要 0.2.0 的 30 项工具清单')
+      manifest.tools.filter(t=>t.layer==='node_local_docs').length===6 && manifest.tools.some(t=>t.op==='math_sandbox'&&t.layer==='node_local'),'需要 0.2.0 的 31 项工具清单')
     if(existsSync(join(here,'runtime/node.exe'))){
       const {createRunner}=await import('./agent/pi-runner.mjs')
       const {createTools}=await import('./agent/tools.mjs')
-      requireOk(typeof createRunner==='function'&&createTools({manifest}).length===30,'便携 Pi 依赖或工具装配不完整')
+      requireOk(typeof createRunner==='function'&&createTools({manifest}).length===31,'便携 Pi 依赖或工具装配不完整')
     }
     console.log('配置、清单与 Agent 入口检查通过，未连接模型。')
     return

@@ -1,4 +1,4 @@
-# Matriarch Will 0.2.0 / B3.1 — 129 COMMON defaults. Forge reads config/matriarchwill-common.toml.
+# Matriarch Will 0.2.0 / B3.1 — 132 COMMON defaults. Forge reads config/matriarchwill-common.toml.
 structure_grief_mode = "standard"
 inherit_memory_on_rebirth = false
 renderer_mode = "auto"
@@ -131,3 +131,6 @@ rule_eval_interval_ticks = 5
 inbound_capacity = 64
 outbound_capacity = 128
 mind_inbox_capacity = 128
+blind_species_discovery = false
+cost_organ_sinker = 25
+cost_organ_sinker_e = 2

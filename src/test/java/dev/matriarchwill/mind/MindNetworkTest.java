@@ -79,7 +79,67 @@ public final class MindNetworkTest {
         f.minds.lost("n1");
         assert f.minds.researchNode().isEmpty();
         rules();
+        windows();
         System.out.println("MindNetworkTest passed");
+    }
+    private static void windows() throws Exception {
+        var f=new Fixture();
+        f.node("n1",20,0,false);
+        String prefix="{'action':'upsert','node_ref':'n1','rule_kind':'auto_capture','condition':";
+        String capture=prefix+"{'window_ticks':20,'net_hp_loss_ge':0.3,'net_hp_loss_ratio_ge':0.3}}";
+        long prior=f.ledger.energy();
+        f.renderer=false;
+        assert f.call("set_mind_rule","noimage",capture).error()==PublicError.CAPABILITY_UNAVAILABLE;
+        f.renderer=true;
+        for (var invalid:java.util.List.of("{'unknown':2}","{'hp_ratio_lt':2}","{'channel':'telepathy'}","{'window_ticks':0}"))
+            assert f.call("set_mind_rule","bad",prefix+invalid+"}").error()==PublicError.INVALID_REQUEST;
+        String contingency="{'action':'upsert','node_ref':'n1','rule_kind':'local_contingency','condition':{'hp_ratio_lt':0.4},"
+                +"'budget_cap_b':'1200000','expires_tick':'1000','max_uses':3,'cooldown_ticks':0,'contingency_action':";
+        for (var bad:java.util.List.of("'spore:sieger','count':1","'unknown','count':1","'spore:knight','count':11",
+                "'spore:knight','count':0","'spore:knight','count':1,'carrier_kind':'spore:reconstructor'"))
+            assert !f.call("set_mind_rule","no",contingency+"{'kind':'local_reinforce','species':"+bad+"}}").accepted();
+        assert prior==f.ledger.energy();
+        assert f.call("set_mind_rule","capture",capture).accepted();
+        var r=f.minds.rules();
+        var damage=parse("{'unit_ref':'u','kind':'damage','hp_max':20,'net_hp_loss':3}".replace((char)39,(char)34));
+        r.signal("n1","a",damage,1);
+        f.minds.tickEnd(5);
+        r.signal("n1","b",damage,19);
+        r.signal("n1","other",new JsonObject(),20);
+        f.minds.tickEnd(20);
+        f.minds.tickEnd(25);
+        assert f.captures==1;
+        r.signal("n1","c",damage,40);
+        f.minds.tickEnd(40);
+        assert f.captures==1;
+        assert f.call("set_mind_rule","contact",prefix+"{'window_ticks':60,'contact_burst_ge':3}}").accepted();
+        var contact=parse("{'unit_ref':'u','kind':'block_contact','pos':{'x':1,'y':2,'z':3}}".replace((char)39,(char)34));
+        r.signal("n1","d",contact,41);
+        r.signal("n1","e",contact,50);
+        r.signal("n1","e",contact,50);
+        contact.getAsJsonObject("pos").addProperty("x",2);
+        r.signal("n1","f",contact,55);
+        f.minds.tickEnd(55);
+        assert f.captures==1;
+        contact.getAsJsonObject("pos").addProperty("x",1);
+        r.signal("n1","g",contact,99);
+        f.minds.tickEnd(100);
+        assert f.captures==2;
+        assert f.call("set_mind_rule","retreat",contingency+"{'kind':'unit_retreat','unit_ref':'u','rally_ref':'r'}}").accepted();
+        var low=parse("{'unit_ref':'u','hp_ratio':0.3}".replace((char)39,(char)34));
+        r.signal("n1","ev1",low,104);
+        f.minds.tickEnd(105);
+        assert f.retreats==1 && f.revoked && f.alerts==0 && r.receipts().get(0).status().equals("applied");
+        f.minds.connected(false);
+        f.minds.tickEnd(110);
+        assert f.retreats==1;
+        var restored=new Fixture();
+        restored.minds.restore("queen",f.minds.save("queen"));
+        restored.now=111;
+        restored.node("n1",20,0,false);
+        restored.minds.rules().signal("n1","ev1",low,111);
+        restored.minds.tickEnd(115);
+        assert restored.retreats==1 && restored.minds.rules().receipts().size()==2;
     }
     private static void rules() throws Exception {
         Fixture f = new Fixture();
@@ -97,8 +157,10 @@ public final class MindNetworkTest {
         long before = f.ledger.biomass();
         long energy = f.ledger.energy();
         f.minds.tickEnd(5);
-        assert f.spawned==2 && f.alerts==1 && f.minds.node("n1").balance==S;
+        assert f.spawned==2 && f.alerts==0 && f.minds.node("n1").balance==S;
         assert f.ledger.biomass()==before && f.ledger.energy()==energy;
+        var receipt=f.minds.rules().receipts().get(0);
+        assert receipt.confirmed()==2 && receipt.debitedB()==4*S && receipt.beforeB()==5*S && receipt.afterB()==S;
         f.minds.rules().signal("n2","raid",signal);
         f.minds.tickEnd(10);
         assert f.spawned==2;
@@ -115,8 +177,8 @@ public final class MindNetworkTest {
             String condition = kind.equals("low_balance_alert") ? "{'below_b':'1000000'}" : "{'hit':true}";
             assert f.call("set_mind_rule",kind,"{'action':'upsert','node_ref':'n1','rule_kind':'"+kind+"','condition':"+condition+"}").accepted();
         }
-        f.minds.rules().signal("n1","raid3",signal);
+        f.minds.rules().signal("n1","raid3",signal,19);
         f.minds.tickEnd(20);
-        assert f.captures==1 && f.alerts==3;
+        assert f.captures==1 && f.alerts==2;
     }
 }

@@ -6,6 +6,8 @@ import static dev.matriarchwill.core.Protocol.*;
 
 /** Coalesces changes into a single wake. Free-form reasons and hypotheses stay behind schedule_wakeup/read. */
 public final class WakeBriefComposer {
+    static final int MAX_BYTES = 2048;
+    static final int MAX_ENTRIES = 4;
     private String lastSession;
     private boolean low, gap;
     private int sequence;
@@ -52,11 +54,23 @@ public final class WakeBriefComposer {
         latest.addProperty("catalog_total", overview.total());
         latest.addProperty("new_count", overview.newCount());
         latest.addProperty("gap", gap);
-        latest.add("new_entries", overview.takeNew());
+        var entries = overview.takeNew();
+        latest.add("new_entries", entries);
+        latest.addProperty("entry_budget", MAX_ENTRIES);
+        latest.addProperty("byte_budget", MAX_BYTES);
         latest.addProperty("low_b", lowB);
         latest.addProperty("low_e", lowE);
-        latest.add("balance", totals.json());
+        latest.add("balance", totals.summary());
         latest.addProperty("summary", "账目为定点整数，120000 单位为一点，余额须扣除预留。目录只列新送达索引，完整分页用 catalog，缺口不代表没有事件。定时原因与待验证假设用 schedule_wakeup 的 read 读取。未确认送达、执行或观察的阶段请勿推断为成功。");
+        int count = integer(latest, "new_count");
+        while (true) {
+            boolean truncated = entries.size() < count;
+            latest.addProperty("truncated", truncated);
+            latest.addProperty("gap", gap || truncated);
+            if (entries.size() <= MAX_ENTRIES && latest.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= MAX_BYTES) break;
+            if (entries.isEmpty()) { latest.remove("summary"); break; }
+            entries.remove(entries.size() - 1);
+        }
         return latest.deepCopy();
     }
 }

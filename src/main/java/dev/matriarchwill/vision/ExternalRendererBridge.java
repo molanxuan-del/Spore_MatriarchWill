@@ -5,7 +5,7 @@ import java.io.IOException;
 import java.nio.file.*;
 import java.util.Optional;
 import java.util.function.LongSupplier;
-import static dev.matriarchwill.core.Protocol.encodeTick;
+import static dev.matriarchwill.core.Protocol.*;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 /** Trusted external renderer. Publish the finished PNG by rename, never write into the private image directory. */
@@ -51,16 +51,27 @@ public final class ExternalRendererBridge implements VisionDesk.Renderer {
         Path result = dir.resolve(job.imageId() + ".png");
         if (!Files.exists(result, NOFOLLOW_LINKS)) return Optional.empty();
         if (!Files.isRegularFile(result, NOFOLLOW_LINKS)) return Optional.of(false);
-        try {
+        Path stamp = dir.resolve(job.imageId() + ".capture.json");
+        if (!Files.isRegularFile(stamp, NOFOLLOW_LINKS)) return Optional.of(false);
+        try (var stream = Files.newInputStream(stamp, NOFOLLOW_LINKS)) {
+            byte[] bytes = stream.readNBytes(513);
+            if (bytes.length > 512) return Optional.of(false);
+            var meta = com.google.gson.JsonParser.parseString(new String(bytes, java.nio.charset.StandardCharsets.UTF_8))
+                    .getAsJsonObject();
+            only(meta, "captured_tick");
+            if (!job.markCaptured(tick(meta,"captured_tick"))) return Optional.of(false);
             Files.move(result, job.output());
-            VisionDesk.cleanup(dir.resolve(job.imageId() + ".json"));
-            return Optional.of(true);
-        } catch (IOException failed) { return Optional.of(false); }
+        } catch (IOException | RuntimeException failed) { return Optional.of(false); }
+        VisionDesk.cleanup(dir.resolve(job.imageId() + ".json"));
+        VisionDesk.cleanup(stamp);
+        return Optional.of(true);
     }
 
     @Override public void cancel(VisionDesk.Job job) {
         if (!Files.isDirectory(dir, NOFOLLOW_LINKS)) return;
         VisionDesk.cleanup(dir.resolve(job.imageId() + ".json"));
         VisionDesk.cleanup(dir.resolve(job.imageId() + ".png"));
+        VisionDesk.cleanup(dir.resolve(job.imageId() + ".capture.json"));
+        VisionDesk.cleanup(dir.resolve(job.imageId() + ".tmp"));
     }
 }

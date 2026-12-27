@@ -12,7 +12,7 @@ const errors = [
 ]
 const groups = {
   A: ['catalog', 'balance', 'schedule_wakeup', 'vent_heat'],
-  B: ['doc_list', 'doc_read', 'doc_write', 'doc_search', 'doc_organize', 'doc_archive'],
+  B: ['doc_list', 'doc_read', 'doc_write', 'doc_search', 'doc_organize', 'doc_archive', 'math_sandbox'],
   C: ['get_units', 'query_units', 'read_intel', 'observe_unit', 'capture_image', 'list_images', 'read_image'],
   D: ['query_minds', 'transfer_biomass', 'set_mind_rule', 'assign_research', 'support_mind'],
   E: ['manage_direct', 'manage_force', 'order_force', 'bombard_point', 'order_status'],
@@ -25,11 +25,11 @@ const object = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 const keywords = new Set([
   'type', 'enum', 'const', 'properties', 'additionalProperties', 'required', 'maxLength', 'minLength',
   'items', 'uniqueItems', 'maxItems', 'minItems', 'minimum', 'maximum', 'exclusiveMinimum', 'pattern',
-  'anyOf', 'allOf', 'oneOf', 'if', 'then', 'not'
+  'anyOf', 'allOf', 'oneOf', 'if', 'then', 'else', 'not', 'maxProperties', 'propertyNames'
 ])
 
 // Reject typos and unconstrained, malformed or contradictory shapes in our Draft 7 subset.
-function checkSchema(s, path, parentKeys) {
+function checkSchema(s, path, parentKeys, parentProps) {
   assert(object(s) && Object.keys(s).length > 0, path)
   for (const k of Object.keys(s)) assert(keywords.has(k), path + '.' + k)
   if ('type' in s) assert(['object', 'array', 'string', 'integer', 'number', 'boolean'].includes(s.type), path)
@@ -50,27 +50,34 @@ function checkSchema(s, path, parentKeys) {
   }
   if ('uniqueItems' in s) assert.equal(typeof s.uniqueItems, 'boolean', path)
   if (s.type === 'array' || 'items' in s) checkSchema(s.items, path + '[]')
-  if ('additionalProperties' in s) assert.equal(typeof s.additionalProperties, 'boolean', path)
-  if (s.type === 'object' && s.additionalProperties !== true) {
+  if (object(s.additionalProperties)) {
+    assert.equal(path, 'math_sandbox.inputs')
+    assert.equal(s.maxProperties, 32)
+    checkSchema(s.propertyNames, path + '.key')
+    checkSchema(s.additionalProperties, path + '.value')
+  } else if ('additionalProperties' in s) assert.equal(typeof s.additionalProperties, 'boolean', path)
+  if (s.type === 'object' && !object(s.additionalProperties) && s.additionalProperties !== true) {
     assert.equal(s.additionalProperties, false, path)
     assert(object(s.properties) && uniqueStrings(s.required), path)
   }
-  const keys = s.type === 'object' && s.properties ? Object.keys(s.properties) : parentKeys
+  const props = s.type === 'object' && s.properties ? s.properties : parentProps
+  const keys = props ? Object.keys(props) : parentKeys
   if ('properties' in s) {
     assert(object(s.properties), path)
     for (const [key, child] of Object.entries(s.properties)) {
       assert(keys?.includes(key), path + '.' + key)
-      checkSchema(child, path + '.' + key)
+      checkSchema(child, path + '.' + key, undefined, props?.[key]?.properties)
     }
   }
   if ('required' in s) assert(uniqueStrings(s.required) && s.required.every(k => keys?.includes(k)), path)
   for (const kind of ['oneOf', 'allOf', 'anyOf']) {
     if (!(kind in s)) continue
     assert(Array.isArray(s[kind]) && s[kind].length, path)
-    for (const child of s[kind]) checkSchema(child, path + '.' + kind, keys)
+    for (const child of s[kind]) checkSchema(child, path + '.' + kind, keys, props)
   }
   assert.equal('if' in s, 'then' in s, path)
-  for (const key of ['if', 'then', 'not']) if (key in s) checkSchema(s[key], path + '.' + key, keys)
+  if ('else' in s) assert('if' in s, path)
+  for (const key of ['if', 'then', 'else', 'not']) if (key in s) checkSchema(s[key], path + '.' + key, keys, props)
 }
 
 assert.equal(manifest.schema, 1)
@@ -81,9 +88,24 @@ assert.equal(text('build.gradle').match(/^version = '([^']+)'/m)?.[1], manifest.
 assert.equal(text('src/main/resources/META-INF/mods.toml').match(/^version="([^"]+)"/m)?.[1], manifest.version)
 const documented = text('docs/B3.1-architecture.md').split(/\r?\n/).filter(line => /^\| [A-F] \| `/.test(line))
 assert.deepEqual(documented.map(line => line.split('`')[1]), manifest.tools.map(t => t.op))
+const settings = text('docs/matriarchwill-common.toml').split(/\r?\n/)
+  .filter(line => line && !line.startsWith('#')).map(line => line.split(' = '))
+const rows = text('docs/SERVER-ADMIN-GUIDE.md').split(/\r?\n/)
+  .filter(line => line.startsWith('| `') && line.includes('` | `'))
+  .map(line => [line.split('`')[1], line.split('`')[3]])
+assert.equal(settings.length,132)
+assert.equal(new Set(settings.map(([name])=>name)).size,132)
+assert.deepEqual(settings,rows,'TOML and admin table differ in keys, order or defaults')
+for (const file of ['README.md','CONTRIBUTING.md']) {
+  const guide = text(file)
+  for (const item of ['31 项工具','132','docs/matriarchwill-common.toml','docs/SERVER-ADMIN-GUIDE.md',
+    'shared/tools-manifest.json','blind_species_discovery','cost_organ_sinker','cost_organ_sinker_e'])
+    assert(guide.includes(item),file+' missing '+item)
+}
+console.log('Governance OK: 132/132 ordered TOML keys and defaults, README and contributor links')
 assert.equal(manifest.fixed_point_scale, 120000)
 assert.deepEqual(manifest.public_errors, errors)
-assert.equal(manifest.tools.length, 30)
+assert.equal(manifest.tools.length, 31)
 assert.equal(manifest.tools.filter(t => t.layer === 'java_bridge').length, 24)
 const vent = manifest.tools.find(t => t.op === 'vent_heat')
 assert(vent.mutates_state && vent.pricing_mode === 'free')
@@ -93,6 +115,17 @@ const deploy = manifest.tools.find(t => t.op === 'deploy_and_produce').parameter
 assert.deepEqual(deploy.required, ['action'])
 assert(deploy.properties.action.enum.includes('recycle_organ') && deploy.properties.unit_ref)
 assert.deepEqual(deploy.properties.count, {type: 'integer', minimum: 1, maximum: 32})
+const action = manifest.tools.find(t => t.op === 'edit_behavior').parameters
+  .properties.rules.items.properties.actions.items
+const filters = action.properties.params
+assert.deepEqual(action.then.properties.id.enum,['breach_path','bombard_wall'])
+assert.deepEqual(filters.properties.target_preference.enum,['blocking_only','visible_containers_or_beds','specific_blocks'])
+assert.deepEqual(filters.properties.target_blocks,{type:'array',maxItems:16,items:{
+  type:'string',maxLength:128,pattern:'^#?[a-z0-9_.-]+:[a-z0-9_./-]+$'}})
+assert.equal(filters.if.properties.target_preference.const,'specific_blocks')
+assert.deepEqual(filters.then.required,['target_blocks'])
+assert.equal(filters.then.properties.target_blocks.minItems,1)
+assert.equal(filters.else.properties.target_blocks.maxItems,0)
 const actual = manifest.tools.map(t => t.op)
 assert(uniqueStrings(actual), 'duplicate or empty op')
 assert.deepEqual(actual.toSorted(), names.toSorted())
@@ -101,7 +134,7 @@ const allErrors = new Set()
 for (const t of manifest.tools) {
   const op = t.op
   assert(groups[t.group]?.includes(op), op)
-  assert.equal(t.layer, t.group === 'B' ? 'node_local_docs' : 'java_bridge', op)
+  assert.equal(t.layer, op === 'math_sandbox' ? 'node_local' : t.group === 'B' ? 'node_local_docs' : 'java_bridge', op)
   assert.equal(t.requires_renderer, ['capture_image', 'read_image'].includes(op), op)
   assert.equal(t.requires_queen, true, op)
   assert.equal(typeof t.mutates_state, 'boolean', op)
@@ -110,7 +143,7 @@ for (const t of manifest.tools) {
     assert(Number.isFinite(cost) && cost >= 0, op)
     if (t.group === 'B' || t.pricing_mode === 'free') assert.equal(cost, 0, op)
   }
-  assert(uniqueStrings(t.merged_legacy_ops) && t.merged_legacy_ops.length, op)
+  assert(uniqueStrings(t.merged_legacy_ops) && (t.merged_legacy_ops.length || op === 'math_sandbox'), op)
   assert(uniqueStrings(t.public_errors) && t.public_errors.includes('invalid_request'), op)
   for (const code of t.public_errors) {
     assert(errors.includes(code), op)
@@ -123,7 +156,7 @@ for (const t of manifest.tools) {
 }
 assert.deepEqual(allErrors, new Set(errors))
 assert.equal(new Set(manifest.tools.flatMap(t => t.merged_legacy_ops)).size, 76, 'legacy coverage')
-console.log('Manifest OK: 30/30 tools, A–F 4/6/7/5/5/3, 24 bridge + 6 local, 9/9 errors')
+console.log('Manifest OK: 31/31 tools, A–F 4/7/7/5/5/3, 24 bridge + 7 local, 9/9 errors')
 
 // Exercise the exact local validator used by Pi, without downloading anything in CI.
 const requireAgent = createRequire(new URL('../../agent/package.json', import.meta.url))
@@ -140,14 +173,14 @@ if (compile) {
     doc_write: {mode: 'create', section: 'S', body: 'text'}, doc_search: {query: 'a'},
     doc_organize: {doc_id: 'd1', expected_rev: 1, tags: []},
     doc_archive: {doc_id: 'd1', expected_rev: 1, action: 'restore'},
-    get_units: {}, query_units: {unit_refs: ['u1']}, read_intel: {mode: 'events'},
+    math_sandbox: {action: 'eval', expression: 'x[0]', inputs: {x:[1]}}, get_units: {}, query_units: {unit_refs: ['u1']}, read_intel: {mode: 'events'},
     observe_unit: {unit_ref: 'u1'}, capture_image: {unit_ref: 'u1'}, list_images: {}, read_image: {image_id: 'i1'},
     query_minds: {}, transfer_biomass: {transfers: [{from: 'vault', to: 'n1', amount_b: '2160000'}]},
     set_mind_rule: {action: 'list', node_ref: 'n1'}, assign_research: {action: 'assign', node_ref: 'n1'},
     support_mind: {node_ref: 'n1', ability: 'observe_pulse', params: {}}, manage_direct: {action: 'list'},
     manage_force: {action: 'set_rally', pos: {x: 1, y: 0, z: 3}},
     order_force: {order_type: 'guard', scope: {team_ref: 't1'}},
-    bombard_point: {shooters: ['u1'], aim: {kind: 'XZ', x: 0, z: -6}, max_rounds: 1},
+    bombard_point: {shooters: ['u1'], aim: {kind: 'XZ', x: 0, z: -6, range_min: -64, range_max: 0}, max_rounds: 1},
     order_status: {action: 'status'}, deploy_and_produce: {action: 'queue_list', placement: {mode: 'program'}},
     edit_behavior: {action: 'list_blocks'},
     tune_mutation: {action: 'quote', node_ref: 'n1', source_species: 'spore:inf_human', target_species: 'spore:knight', level: 5}
@@ -166,6 +199,51 @@ if (compile) {
     assert(!schema.Check({...example, session_epoch: 'e1'}), t.op + ' accepted bridge fields')
     if (invalid[t.op]) assert(!schema.Check({...example, ...invalid[t.op]}), t.op + ' accepted invalid args')
   }
+  const byName = op => compile(manifest.tools.find(t => t.op === op).parameters)
+  for (const [kind, axes] of [['XZ',{x:0,z:2}], ['XY',{x:-2,y:-64}], ['YZ',{y:-8,z:-7}]]) {
+    const valid = aim => byName('bombard_point').Check({...examples.bombard_point, aim:{kind,...axes,...aim}})
+    assert(valid({range_min:-64,range_max:-1}) && !valid({}) && !valid({range_max:1}) && !valid({range_min:0}))
+  }
+  const xyz = {kind:'XYZ',x:0,y:-64,z:0}
+  for (const range of [{range_min:-1},{range_max:1}])
+    assert(!byName('bombard_point').Check({...examples.bombard_point,aim:{...xyz,...range}}))
+  const order = {order_type:'march',scope:{unit_refs:['u']},destination:{rally_ref:'r'}}
+  const command = byName('order_force')
+  assert(!command.Check({order_type:'march',scope:order.scope}))
+  for (const takeover_ticks of [0,1,37,1200,1201,1.5])
+    assert.equal(command.Check({...order,takeover_ticks}), [1,37,1200].includes(takeover_ticks))
+  assert(!command.Check({...order,takeover_ticks:1,delivery_mode:'deliver_only'}))
+  assert(!command.Check({...order,takeover_ticks:1,scope:{unit_refs:['u','v']}}))
+  const force = byName('manage_force')
+  for (const action of ['select_snapshot','create_team']) {
+    const area = {center:{x:-1,y:0,z:0},radius:1}
+    assert(!force.Check({action}) && force.Check({action,area}) && force.Check({action,unit_refs:['u']}))
+    assert(!force.Check({action,area,unit_refs:['u']}))
+  }
+  assert(byName('read_intel').Check({mode:'mental_domain'}))
+  assert(deploy.properties.kind.enum.includes('sinker'))
+  const local = compile(manifest.tools.find(t=>t.op==='set_mind_rule').parameters.properties.contingency_action)
+  for (const count of [0,1,10,11]) assert.equal(local.Check({kind:'local_reinforce',species:'spore:knight',count}), count===1||count===10)
+  const rule = byName('edit_behavior')
+  for (const id of ['breach_path','bombard_wall']) {
+    const valid = params => rule.Check({action:'unit_rule', unit_ref:'u1', rules:[
+      {priority:0,conditions:[{id:'always',params:{}}],actions:[{id,params}]}
+    ]})
+    const blocks = {target_preference:'specific_blocks',target_blocks:['create:andesite_casing','#forge:ores']}
+    assert(valid(blocks) && valid({}) && valid({target_preference:'visible_containers_or_beds'}))
+    assert(!valid({target_preference:'specific_blocks'}) && !valid({target_blocks:['minecraft:iron_ore']}))
+    for (const target_blocks of [[], Array(17).fill('minecraft:iron_ore'), ['#forge:'], ['No:Caps'], ['x:'+ 'a'.repeat(127)]])
+      assert(!valid({...blocks,target_blocks}))
+    assert(valid({...blocks,target_blocks:Array(16).fill('x:'+ 'a'.repeat(126))}))
+    assert(!valid({...blocks,target_preference:'blocking_only'}))
+  }
+  console.log('Specific block filters OK: both actions, IDs, tags, 1–16 and 128 characters')
+  const mutation = byName('tune_mutation')
+  const withdraw = {action:'withdraw',node_ref:'n1',batch_id:'b1'}
+  assert(mutation.Check(withdraw) && !mutation.Check({...withdraw,level:1}))
+  assert(!mutation.Check({...examples.tune_mutation,template_ver:1}))
+  assert(mutation.Check({...examples.tune_mutation,template_id:'t1',template_ver:1}))
+  assert(!mutation.Check({...examples.tune_mutation,batch_id:'b1'}))
   const production = compile(deploy)
   const make = {action:'produce', species:'spore:sieger', placement:{mode:'program'}}
   for (const count of [1,20,32]) assert(production.Check({...make,count}))
@@ -177,7 +255,7 @@ if (compile) {
   }
   assert(!production.Check({action:'recycle_organ'}) && !production.Check({action:'deploy_organ',kind:'cradle'}))
   console.log('Production OK: count 1/20/32, queue and recycle placement rules')
-  console.log('Pi TypeBox OK: 30 valid payloads, 30 unknown fields and 10 invalid variants checked')
+  console.log('Pi TypeBox OK: 31 valid payloads, 31 unknown fields and conditional boundaries checked')
 } else {
   console.log('Pi TypeBox not installed. Only the offline manifest/schema checks ran.')
 }

@@ -22,10 +22,15 @@ public abstract class MilitaryToolHandlers implements QueenToolHandler {
         JsonObject apply(BudgetReservation ticket);
     }
 
-    public record Plan(long biomass, long energy, boolean deferred, Commit commit) {
+    public record Plan(long biomass, long energy, boolean deferred, long preparationFixed, Commit commit) {
+        public Plan(long b,long e,boolean deferred,Commit commit) { this(b,e,deferred,0,commit); }
+        public static Plan roster(long preparationFixed,long energy,Commit commit) {
+            require(preparationFixed >= 0);
+            return new Plan(0,energy,false,preparationFixed,commit);
+        }
         public Plan(long b, long e, Commit commit) { this(b, e, false, commit); }
         ToolQuote price(ToolContext c) {
-            long b = GovernanceSnapshot.toFixed(biomass), e = GovernanceSnapshot.toFixed(energy);
+            long b = Math.addExact(GovernanceSnapshot.toFixed(biomass),preparationFixed), e = GovernanceSnapshot.toFixed(energy);
             return new ToolQuote(b, e, QueenHeat.ordinary(c.governance(), e),
                     c.request().expiresTick(), null, new JsonObject());
         }
@@ -53,7 +58,9 @@ public abstract class MilitaryToolHandlers implements QueenToolHandler {
             check(ticket != null && ticket.requestId().equals(c.request().requestId())
                     && c.nowTick() < ticket.expiresTick() && ticket.reservedB() >= q.costB()
                     && ticket.reservedE() >= q.costE(), PublicError.BUDGET_LIMIT);
+            check(q.costB() <= c.request().capB() && q.costE() <= c.request().capE(),PublicError.BUDGET_LIMIT);
             JsonObject data = p.commit.apply(ticket);
+            if (p.preparationFixed > 0) data.addProperty("preparation_b",encodeFixed(p.preparationFixed));
             Integer rev = data.has("rev") ? integer(data, "rev") : null;
             boolean queued = p.deferred || op().equals("order_force");
             return new ToolOutcome(true, queued ? null : Boolean.TRUE, queued ? null : Boolean.TRUE,

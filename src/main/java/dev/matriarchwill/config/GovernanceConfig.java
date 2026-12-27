@@ -38,6 +38,8 @@ public final class GovernanceConfig implements GovernanceProvider {
                 double maximum = switch (key) {
                     case "supply_loss_per_step","supply_loss_max","relay_hop_loss","relay_loss_max",
                             "transfer_abort_loss_ratio" -> 1.0;
+                    case "energy_per_mind_regen_per_sec" -> GovernanceSnapshot.MAX_PER_SOURCE;
+                    case "energy_base_regen_per_sec" -> Integer.MAX_VALUE;
                     case "cradle_recycle_refund_ratio" -> 0.60;
                     default -> key.startsWith("cradle_tribute_tier") ? 12.0 : Double.MAX_VALUE;
                 };
@@ -46,6 +48,9 @@ public final class GovernanceConfig implements GovernanceProvider {
             } else if (key.equals("supply_free_radius_blocks") || key.equals("supply_loss_step_blocks")
                     || key.equals("transfer_min_delay_ticks")) {
                 binding = builder.defineInRange(key, value.getAsInt(), 1, Integer.MAX_VALUE);
+            } else if (Set.of("direct_per_mind_slots","direct_per_tower_slots","vault_per_mind_cap_b",
+                    "energy_per_mind_cap","hatch_slots_per_mind","hatch_slots_per_cradle").contains(key)) {
+                binding = builder.defineInRange(key, value.getAsInt(), 0, GovernanceSnapshot.MAX_PER_SOURCE);
             } else if (key.startsWith("hatch_time_")) {
                 binding = builder.defineInRange(key, value.getAsInt(), 1, Integer.MAX_VALUE / 20);
             } else binding = builder.defineInRange(key, value.getAsInt(), 0, Integer.MAX_VALUE);

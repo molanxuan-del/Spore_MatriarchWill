@@ -37,17 +37,22 @@ final class DomainState {
     void restore(QueenAssembly a) {
         if (sections.isEmpty()) return;
         var epoch = id(sections.get("vault"),"reign");
+        var research=sections.get("research");
+        var discovery=STORAGE.fromJson(research.get("discovery"),dev.matriarchwill.perception.PerceptionEngine.DiscoverySnapshot.class);
+        if (discovery!=null) require(epoch.equals(discovery.queenEpoch()));
+        a.perception.restore(discovery,"inherit".equals(a.world.auth.memoryPolicy()));
         if (!epoch.equals(a.scope.queenEpoch())) {
-            // Balances and unresolved holds are world-wide. Military authority never crosses a reign.
-            require(a.world.roster(Set.of(),Set.of(),Set.of()));
-            a.ledger.newReign();
-            a.world.newReign(object(sections.get("mind_receipts"),"native"));
+            // Archive unresolved liabilities without inheriting holds or purchasing power.
+            a.ledger.resetForNewReign(a.config.current());
+            var previous=sections.get("mind_receipts");
+            var nativeState=object(previous,"native").deepCopy();
+            if (previous.has("accountAudit")) nativeState.add("accountAudit",previous.get("accountAudit"));
+            a.world.newReign(nativeState);
             return;
         }
         var mind = sections.get("mind_receipts").deepCopy();
         a.world.restorePrivate(object(mind,"native"));
         mind.remove("native");
-        var research = sections.get("research");
         mind.add("research", research.get("node"));
         mind.add("revision", research.get("revision"));
         mind.add("rules", sections.get("local_rules"));
@@ -118,6 +123,7 @@ final class DomainState {
         var mind = STORAGE.toJsonTree(a.minds.save(a.scope.queenEpoch())).getAsJsonObject();
         mind.add("native",a.world.privateState());
         var research = new JsonObject();
+        research.add("discovery",STORAGE.toJsonTree(a.perception.snapshot()));
         research.add("node",mind.remove("research"));
         research.add("revision",mind.remove("revision"));
         saved.put("research",research);

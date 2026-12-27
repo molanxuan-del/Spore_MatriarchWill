@@ -18,13 +18,13 @@ public final class LaneAForgeTest {
         config.spec().acceptConfig(tree);
         assert config.reload();
         assert config.current().equals(GovernanceSnapshot.defaults());
-        assert tree.size() == 129;
+        assert tree.size() == 132;
         var toml=java.nio.file.Path.of("docs",GovernanceConfig.FILE);
         if (java.nio.file.Files.isRegularFile(toml)) {
             try {
                 var parsed=new com.electronwill.nightconfig.toml.TomlParser().parse(java.nio.file.Files.readString(toml));
                 assert parsed.valueMap().equals(tree.valueMap());
-                System.out.println("NightConfig TOML 129/129 defaults equal Forge spec");
+                System.out.println("NightConfig TOML 132/132 defaults equal Forge spec");
             } catch (java.io.IOException e) { throw new AssertionError(e); }
         }
         assert tree.valueMap().keySet().equals(config.current().toJson().keySet());

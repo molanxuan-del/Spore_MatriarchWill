@@ -24,6 +24,24 @@ public final class AdapterRegistry {
 
     public synchronized List<ModAdapter> list() { return List.copyOf(adapters.values()); }
 
+    /** Ordered, explicit ownership. Unknown subjects never cause a second adapter to fire or spawn. */
+    public Optional<ModAdapter> owner(String species) {
+        return list().stream().filter(adapter -> adapter.describe(species).isPresent()).findFirst();
+    }
+    public SpeciesClassification describe(String species) {
+        return owner(species).flatMap(adapter -> adapter.describe(species)).orElseGet(() ->
+                new SpeciesClassification("unknown",dev.matriarchwill.core.UnitTier.UNKNOWN,
+                        java.util.Set.of(),false,false,false,false));
+    }
+    public SpeciesClassification classify(Object actor) {
+        for (var adapter : list()) if (adapter.isAvailable()) {
+            var match=adapter.classify(actor);
+            if (match!=null && (match.tier()!=dev.matriarchwill.core.UnitTier.UNKNOWN
+                    || match.multipart() || match.projectile() || adapter.describe(match.species()).isPresent())) return match;
+        }
+        return describe("unknown");
+    }
+
     /** Veto on any protection, missing active adapters or inability to establish permission. */
     public boolean isProtectedBlock(Object level, BlockPos pos, Object actor) {
         boolean checked = false;

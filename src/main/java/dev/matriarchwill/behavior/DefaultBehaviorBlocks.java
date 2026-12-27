@@ -25,7 +25,7 @@ public final class DefaultBehaviorBlocks {
         condition(r,"visible_target_dist_in",VISIBLE_TARGET,"min?:n max?:n");
         condition(r,"target_unseen_ticks_ge",VISIBLE_TARGET,"ticks:i");
         condition(r,"target_in_focus_list",VISIBLE_TARGET,"");
-        condition(r,"target_outside_zone",SELF_POS,"");
+        r.register(new Condition("target_outside_zone",Set.of(SELF_POS,VISIBLE_TARGET),schema("")));
         condition(r,"path_or_los_blocked",BLOCK_CONTACT,"max_distance?:n");
         condition(r,"last_contact_outcome_is",BLOCK_CONTACT,"outcome:broken|resisted|protected");
         condition(r,"last_contact_hardness_in",BLOCK_CONTACT,"tiers:a");
@@ -40,7 +40,7 @@ public final class DefaultBehaviorBlocks {
         action(r,"hold_position",TWEAK,"move","",CAN_MOVE);
         action(r,"toggle_native_attack",RULE,"attack","melee?:b ranged?:b",CAN_ATTACK);
         action(r,"prioritize_target",RULE,"target","mode:nearest|focus_list|ranged_visible indiscriminate?:b",CAN_TARGET);
-        String pref = "target_preference?:blocking_only|visible_containers_or_beds ";
+        String pref = "target_preference?:blocking_only|visible_containers_or_beds|specific_blocks target_blocks?:blocks ";
         action(r,"breach_path",ADVANCED,"move attack",pref + "max_attempts?:i:1:5",CAN_BREAK_BLOCK,CAN_EXPLODE);
         action(r,"bombard_wall",ADVANCED,"attack",pref + "max_salvos?:i:1:3",HAS_EXPLOSIVE_RANGED);
         action(r,"escort_ally",RULE,"move","ally_ref:s max_dist:n:3:16",CAN_MOVE);
@@ -69,6 +69,18 @@ public final class DefaultBehaviorBlocks {
             require(supports(ctx.capabilities()) && (!priority(p) || ctx.governance().structureGriefMode() == GriefMode.HARDCORE));
             return new TacticalDirective(ctx.unitRef(), id, p, Math.addExact(ctx.nowTick(), ctx.governance().ruleEvalIntervalTicks()));
         }
+    }
+    public static final String BLOCK_PATTERN="^#?[a-z0-9_.-]+:[a-z0-9_./-]+$";
+    public static boolean specific(JsonObject p) {
+        return p.has("target_preference") && "specific_blocks".equals(string(p,"target_preference"));
+    }
+    static void validateTarget(JsonObject p) {
+        int size=0;
+        if (p.has("target_blocks")) {
+            require(p.get("target_blocks").isJsonArray());
+            size=p.getAsJsonArray("target_blocks").size();
+        }
+        require(specific(p) ? size>=1 && size<=16 : size==0);
     }
     static boolean priority(JsonObject p) {
         return p.has("target_preference") && string(p,"target_preference").equals("visible_containers_or_beds");
@@ -110,20 +122,46 @@ public final class DefaultBehaviorBlocks {
                     yield yes(e,"visible") && Double.isFinite(d) && (!p.has("min") || d >= num(p,"min"))
                             && (!p.has("max") || d <= num(p,"max"));
                 }
-                case "target_unseen_ticks_ge" -> num(e,"unseen_ticks") >= num(p,"ticks");
+                case "target_unseen_ticks_ge" -> yes(e,"ever_seen") && !yes(e,"visible") && num(e,"unseen_ticks") >= num(p,"ticks");
                 case "target_in_focus_list" -> yes(e,"visible") && yes(e,"in_focus_list");
                 case "target_outside_zone" -> yes(e,"target_outside_zone");
-                case "path_or_los_blocked" -> yes(e,"blocked")
+                case "path_or_los_blocked" -> (yes(e,"blocked") || yes(e,"los_blocked"))
                         && (!p.has("max_distance") || num(e,"block_distance") <= num(p,"max_distance"));
                 case "last_contact_outcome_is" -> p.get("outcome").equals(e.get("outcome"));
                 case "last_contact_hardness_in" -> p.getAsJsonArray("tiers").contains(
                         e.has("coarse_hardness") ? e.get("coarse_hardness") : e.get("hardness"));
-                case "mind_contact_burst_ge" -> window(e,"contacts",p) >= num(p,"count");
+                case "mind_contact_burst_ge" -> mindCount(e,p) >= num(p,"count");
                 case "squad_confirmed_loss_ratio_ge" -> num(e,"loss_ratio") >= num(p,"ratio");
                 case "cooldown_elapsed" -> num(e,"elapsed_ticks") >= num(p,"ticks");
                 default -> false;
             };
         }
+    }
+
+    public record AttackPolicy(boolean meleeAllowed,boolean rangedAllowed) {
+        public static AttackPolicy from(TacticalDirective directive) {
+            if (directive == null) return new AttackPolicy(true,true);
+            require(directive.actionId().equals("toggle_native_attack"));
+            var p = directive.params();
+            return new AttackPolicy(!p.has("melee") || flag(p,"melee"),!p.has("ranged") || flag(p,"ranged"));
+        }
+    }
+    public static String alertTag(TacticalDirective directive) {
+        require(directive.actionId().equals("emit_alert"));
+        return string(directive.params(),"tag");
+    }
+    // Only the owning node's authorized, deduplicated deliveries, never this unit's raw contacts.
+    private static int mindCount(JsonObject e,JsonObject p) {
+        if (!e.has("mind_contacts")) return 0;
+        var seen = new HashSet<String>();
+        for (var sample : e.getAsJsonArray("mind_contacts")) {
+            var row = sample.getAsJsonObject();
+            int age = integer(row,"age");
+            if (age >= 0 && age < integer(p,"window_ticks")
+                    && Set.of("block_contact","vibration").contains(string(row,"kind")))
+                seen.add(string(row,"event_id"));
+        }
+        return seen.size();
     }
 
     private static JsonObject schema(String description) {
@@ -148,6 +186,15 @@ public final class DefaultBehaviorBlocks {
                     item.addProperty("maxLength",token[1].equals("s") ? 32 : 64);
                     if (token[1].equals("s")) item.addProperty("pattern",ID_PATTERN.pattern());
                 }
+                case "blocks" -> {
+                    item.addProperty("type","array");
+                    item.addProperty("maxItems",16);
+                    var selector=new JsonObject();
+                    selector.addProperty("type","string");
+                    selector.addProperty("maxLength",128);
+                    selector.addProperty("pattern",BLOCK_PATTERN);
+                    item.add("items",selector);
+                }
                 case "a" -> {
                     item.addProperty("type","array");
                     item.addProperty("minItems",1);
@@ -168,6 +215,17 @@ public final class DefaultBehaviorBlocks {
         out.addProperty("additionalProperties",false);
         out.add("properties",props);
         out.add("required",required);
+        if (props.has("target_blocks")) {
+            out.add("if",parse("""
+                    {"required":["target_preference"],"properties":{"target_preference":{"const":"specific_blocks"}}}
+                    """));
+            out.add("then",parse("""
+                    {"required":["target_blocks"],"properties":{"target_blocks":{"minItems":1}}}
+                    """));
+            out.add("else",parse("""
+                    {"properties":{"target_blocks":{"maxItems":0}}}
+                    """));
+        }
         return out;
     }
 
@@ -175,6 +233,7 @@ public final class DefaultBehaviorBlocks {
         JsonObject props = object(schema,"properties");
         if (schema.has("required")) for (var field : schema.getAsJsonArray("required")) require(p.has(field.getAsString()));
         for (String k : p.keySet()) validateValue(object(props,k),p.get(k));
+        if (props.has("target_blocks")) validateTarget(p);
         if (p.has("min") && p.has("max")) require(num(p,"min") <= num(p,"max"));
         if (p.has("min_dist") && p.has("max_dist")) require(num(p,"min_dist") < num(p,"max_dist"));
         if (p.has("value") && yes(p,"ratio")) require(num(p,"value") <= 1);

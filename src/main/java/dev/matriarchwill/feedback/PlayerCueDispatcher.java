@@ -34,7 +34,10 @@ import static net.minecraft.commands.Commands.literal;
 
 /** Register once per server on the Forge bus. All handles stay on its game thread. */
 public final class PlayerCueDispatcher implements FeedbackServiceImpl.Port {
-    public record Proof(Key key, Guess guess, Entity source, ServerPlayer reader) {}
+    public record Proof(Key key, Evidence evidence, Entity source) {
+        /** Legacy hard-coded guesses and caller-selected readers are not evidence. */
+        public Proof(Key key, Guess ignored, Entity source, ServerPlayer reader) { this(key, null, source); }
+    }
     public interface Authority {
         EchoMode mode();
         int budget();
@@ -125,7 +128,9 @@ public final class PlayerCueDispatcher implements FeedbackServiceImpl.Port {
     @SubscribeEvent public void respawn(PlayerEvent.PlayerRespawnEvent event) { clear(event.getEntity()); }
     @SubscribeEvent public void left(EntityLeaveLevelEvent event) {
         if (event.getLevel().isClientSide() || event.getLevel().getServer() != server) return;
-        gate.unload(event.getEntity());
+        if (event.getEntity().getRemovalReason()==Entity.RemovalReason.DISCARDED)
+            recycling(event.getEntity(),server.overworld().getGameTime());
+        else gate.unload(event.getEntity());
         if (event.getEntity() instanceof ServerPlayer p) clear(p);
     }
 
@@ -133,14 +138,18 @@ public final class PlayerCueDispatcher implements FeedbackServiceImpl.Port {
         world.requireMainThread();
         if (!(world.entity(ref).orElse(null) instanceof Entity node)) return;
         switch (cue) {
-            case FIRST_RECEIPT -> emit(node, tick, ParticleTypes.ELECTRIC_SPARK, 3, SoundEvents.EXPERIENCE_ORB_PICKUP);
+            case FIRST_RECEIPT -> {
+                if ("spore:proto".equals(node.getEncodeId()))
+                    emit(node, tick, ParticleTypes.ELECTRIC_SPARK, 3, SoundEvents.EXPERIENCE_ORB_PICKUP);
+            }
             case RELAY_LOST -> emit(node, tick, ParticleTypes.POOF, 4, SoundEvents.IRON_TRAPDOOR_CLOSE);
             case TAKEOVER_STARTED -> emit(node, tick, ParticleTypes.CLOUD, 4, SoundEvents.FIRE_EXTINGUISH);
         }
     }
     public void recycling(Entity organ, long tick) {
         world.requireMainThread();
-        emit(organ, tick, ParticleTypes.POOF, 3, SoundEvents.IRON_TRAPDOOR_CLOSE);
+        // A confirmed discard only releases its tracking and cooldown. It never emits a packet.
+        if (tick>=0 && organ.getRemovalReason()==Entity.RemovalReason.DISCARDED) gate.unload(organ);
     }
     public void vent(Entity queen, long tick) {
         world.requireMainThread();
@@ -182,12 +191,18 @@ public final class PlayerCueDispatcher implements FeedbackServiceImpl.Port {
         var data = EchoLedgerData.get(server);
         long now = server.overworld().getGameTime();
         EchoMode mode = authority.mode();
-        if (mode == EchoMode.RECORD_ONLY && (proof.reader == null || proof.reader.getServer() != server)) return;
+        ServerPlayer reader = mode != EchoMode.RECORD_ONLY ? null : gate.nearest(source, g -> {
+            ServerPlayer p = g.player;
+            return sessions.get(p) == g && g.connection == p.connection && g.connection.isAcceptingMessages()
+                    && !p.isRemoved() && p.isAlive() && !p.isSpectator() && p.level() == source.level()
+                    && p.distanceToSqr(source) <= 32 * 32;
+        }, g -> g.player.distanceToSqr(source)).map(g -> g.player).orElse(null);
+        if (mode == EchoMode.RECORD_ONLY && reader == null) return;
         if (mode == EchoMode.ITEM && !MycelialEchoItem.ECHO.isPresent()) return;
-        data.issue(proof.key, proof.guess, mode, now).ifPresent(entry -> {
+        data.issue(proof.key, Guess.from(proof.evidence), mode, now).ifPresent(entry -> {
             if (mode == EchoMode.RECORD_ONLY) {
-                preferences(proof.reader).putString(RECORD, entry.token());
-                proof.reader.sendSystemMessage(Component.literal("菌丝回声可用，输入 /mwecho 阅读。"));
+                preferences(reader).putString(RECORD, entry.token());
+                reader.sendSystemMessage(Component.literal("菌丝回声可用，输入 /mwecho 阅读。"));
                 return;
             }
             var drop = new ItemEntity(source.level(), source.getX(), source.getY(), source.getZ(),
@@ -206,6 +221,8 @@ public final class PlayerCueDispatcher implements FeedbackServiceImpl.Port {
     }
     @Override public void finish(long tick) {
         world.requireMainThread();
+        long now = server.overworld().getGameTime();
+        if (now % 200 == 0) EchoLedgerData.get(server).expire(now);
         drops.forEach((drop, token) -> {
             if (drop.isAddedToWorld() && !drop.isRemoved() && drop.getServer() == server)
                 EchoLedgerData.get(server).spawned(token, server.overworld().getGameTime());

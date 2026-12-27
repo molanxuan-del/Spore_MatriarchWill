@@ -10,6 +10,7 @@ import dev.matriarchwill.economy.QueenLedger;
 import dev.matriarchwill.evolution.EvolutionLab;
 import dev.matriarchwill.feedback.FeedbackServiceImpl;
 import dev.matriarchwill.fire.BombardmentManager;
+import dev.matriarchwill.fire.FireSupport;
 import dev.matriarchwill.hatch.*;
 import dev.matriarchwill.mind.*;
 import dev.matriarchwill.perception.*;
@@ -62,7 +63,47 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
     abstract void newReign(JsonObject previous);
     abstract void review(String order);
     abstract void settlement(String key, String node);
-    abstract void evidence(dev.matriarchwill.api.EventBusSink.Event event);
+    dev.matriarchwill.feedback.FeedbackServiceImpl.Evidence evidenceFor(String ref) {
+        var recent=stack.recent(ref);
+        for (int i=recent.size()-1;i>=0;i--) {
+            var event=recent.get(i);
+            if ("enemy".equals(event.kind())) return dev.matriarchwill.feedback.FeedbackServiceImpl.Evidence.OBSERVER_SEEN;
+            if ("block_contact".equals(event.kind()) && "broken".equals(string(event.payload(),"outcome")))
+                return dev.matriarchwill.feedback.FeedbackServiceImpl.Evidence.PASSAGE_SEEN;
+        }
+        return null;
+    }
+
+    private record ActionEvidence(String unit,LegionManager.Command command,long tick,boolean expanded) {}
+    private final List<ActionEvidence> performed=new ArrayList<>();
+    void performed(String ref,LegionManager.Command command,boolean expanded) {
+        if (command.orderId()!=null && command.orderId().equals(stack.legion.orderOf(ref)))
+            performed.add(new ActionEvidence(ref,command,now,expanded));
+    }
+    /** Submit only this tick's own action after the legion has recorded the matching execution. */
+    void confirmActions() {
+        for (var row : performed) {
+            var command=row.command();
+            if (row.tick()!=now || !connected(row.unit())) continue;
+            String order=command.orderId();
+            int rev=command.revision();
+            if (row.expanded()) stack.legion.observed(order,rev,row.unit(),"expanded",null,now);
+            else if (command.visibleTarget()!=null) {
+                var seen=unit(row.unit()).orElseThrow().witnesses();
+                if (seen.stream().anyMatch(w -> w.ref().equals(command.visibleTarget())))
+                    stack.legion.observed(order,rev,row.unit(),"engaged",command.visibleTarget(),now);
+            } else if (stack.perception.authorized(row.unit(),SensoryChannel.SELF_POS)) {
+                if (command.type()==OrderType.RETREAT)
+                    stack.legion.observed(order,rev,row.unit(),"retreated",null,now);
+                else if (!stack.legion.observed(order,rev,row.unit(),"arrived",null,now))
+                    stack.legion.observed(order,rev,row.unit(),"entered_area",null,now);
+            }
+        }
+        performed.clear();
+    }
+    boolean resumeCooling(SporeCoolingController controller) {
+        return entity("queen").filter(q -> controller.resume(q)).isPresent();
+    }
 
     @Override public int onlineMinds() { return stack.minds.onlineCount(); }
     @Override public int towers() { return towers; }
@@ -71,18 +112,25 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
     @Override public boolean connected(String ref) {
         return stack.active() && unit(ref).filter(LegionManager.Soldier::connected).isPresent();
     }
+    ModAdapter primary() { return stack.adapters.find(adapter().adapterId()).orElseThrow(); }
     @Override public String species(String ref) {
-        return entity(ref).map(adapter()::classify).map(SpeciesClassification::species).orElse("unknown");
+        return entity(ref).map(stack.adapters::classify).map(SpeciesClassification::species).orElse("unknown");
     }
     @Override public Set<UnitCapability> capabilities(String species) {
-        return SporeCapabilityCatalog.classify(species).capabilities();
+        return stack.adapters.describe(species).capabilities();
     }
-    @Override public UnitTier tier(String species) { return SporeCapabilityCatalog.classify(species).tier(); }
-    @Override public Optional<String> randomContent(String pool, String request) {
-        var tier = tier(pool);
-        if (!SporeCapabilityCatalog.classify(pool).directEligible()) return Optional.empty();
-        var choices = SporeCapabilityCatalog.ids().stream().filter(id -> tier(id) == tier).sorted().toList();
-        return Optional.of(choices.get(Math.floorMod(Objects.hash(auth.scopes().queenEpoch(),pool,request), choices.size())));
+    @Override public UnitTier tier(String species) { return stack.adapters.describe(species).tier(); }
+    @Override public boolean discovered(String species) { return stack.perception.discovered(species); }
+    @Override public String displayedSpecies(String species) { return stack.perception.displayedSpecies(species); }
+    @Override public int templateVersion(String species,String id) {
+        int rev=stack.behavior.versions().getOrDefault(id,0);
+        return finalized(species,id,rev) ? rev : 0;
+    }
+    @Override public boolean templateAvailable(String species,String id,int rev) { return finalized(species,id,rev); }
+    @Override public boolean inherit(String unit,String id,int rev) { return stack.behavior.inherit(unit,id,rev); }
+    @Override public boolean refundUndrawn(String node,String batch,long b,long e) {
+        requireMainThread();
+        return stack.active() && !stack.core.ledger().needsReview(stack.scope,batch) && stack.ledger.refundResearch(b,e);
     }
     @Override public boolean finalized(String species, String template, int version) {
         return stack.behavior.finalized(species,template,version);
@@ -95,7 +143,7 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
     }
     @Override public boolean eligibleNewborn(String unit, String species) {
         return stack.active() && newborn(unit) && species.equals(species(unit))
-                && SporeCapabilityCatalog.classify(species).directEligible();
+                && stack.adapters.describe(species).directEligible();
     }
     @Override public boolean authorized(String source, String node, long tick) {
         return tick == now && online(node) && species(source).equals("spore:inf_human")
@@ -103,7 +151,7 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
     }
     boolean inRegion(String node, String ref) {
         var ally = stack.perception.ally(ref).orElse(null);
-        return ally != null && stack.minds.activeSample(node).filter(s -> s.region().equals(ally.region())).isPresent();
+        return ally != null && stack.minds.activeSample(node).filter(s -> stack.perception.inRegion(ref,s.region())).isPresent();
     }
     boolean trialFree() {
         return stack.behavior.trialUnits().stream().noneMatch(ref -> !stack.legion.isDirect(ref) && connected(ref));
@@ -117,9 +165,26 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
     @Override public JsonObject comparison(JsonObject filter) {
         return stack.comparison(filter);
     }
+    @Override public long quotePreparation(Set<String> army, Set<String> direct, GovernanceSnapshot g) {
+        var tiers=new HashMap<String,UnitTier>();
+        for (var ref:army) tiers.put(ref,tier(species(ref)));
+        for (var ref:direct) tiers.computeIfAbsent(ref,k -> tier(species(k)));
+        return stack.ledger.upkeep().quotePreparation(army,direct,tiers,g);
+    }
     @Override public boolean roster(Set<String> army, Set<String> direct, Set<String> retired) {
+        return rosterFunded(army,direct,retired,0);
+    }
+    @Override public boolean rosterFunded(Set<String> army, Set<String> direct, Set<String> retired,long paid) {
         return stack.ledger.upkeep().replace(army,direct,retired,ref -> tier(species(ref)),config.current(),
-                b -> stack.ledger.spend(b,0));
+                needed -> needed==paid);
+    }
+    @Override public boolean canTakeover(String unit) { return connected(unit); }
+    boolean executing(String unit,String order) { return connected(unit); }
+    @Override public boolean takeoverFits(String unit,String order,long tick,dev.matriarchwill.fire.QueenHeat.Charge cost) {
+        return tick==now && executing(unit,order) && stack.heat.takeoverFits(order,tick,cost);
+    }
+    @Override public boolean postTakeover(String unit,String order,long tick,dev.matriarchwill.fire.QueenHeat.Charge cost) {
+        return tick==now && executing(unit,order) && stack.heat.takeover(order,tick,cost);
     }
     @Override public long normalPreparationTicks(String ref) {
         return config.current().hatchTicks(tier(species(ref)));
@@ -128,6 +193,20 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
     @Override public List<String> expand(String unitOrTeam) { return stack.legion.expand(unitOrTeam); }
     @Override public boolean heatFits(float heat) { return stack.heat.fits(heat); }
     @Override public boolean heat(float delta) { return stack.heat.post(delta); }
+    @Override public final Optional<BombardmentManager.Mount> inspect(String ref,FireSupport.Point point) {
+        requireMainThread();
+        if (!connected(ref)) return Optional.empty();
+        var actor=entity(ref).orElse(null);
+        var owner=stack.adapters.owner(species(ref)).orElse(null);
+        if (actor==null || !(owner instanceof BombardmentManager.WeaponAdapter weapon) || !owner.isAvailable())
+            return Optional.empty();
+        return weapon.inspectWeapon(actor,point).filter(m -> m.actor()==actor && m.adapter()==owner
+                && m.level()!=null && m.level()==level(auth.dimension()).orElse(null));
+    }
+    @Override public final void advance(String ref,FireSupport.Point point,BombardConfig cfg) {
+        inspect(ref,point).filter(BombardmentManager.Mount::intact)
+                .ifPresent(m -> ((BombardmentManager.WeaponAdapter)m.adapter()).advanceWeapon(m.actor(),point,cfg));
+    }
     @Override public void debit(BudgetReservation ticket, long b, long e, float heat) {
         if (b != 0 || e != 0) stack.ledger.debit(ticket,b,e);
         if (!heat(heat)) review(ticket.requestId());
@@ -142,7 +221,7 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
     boolean producer(Object actor, OrganKind kind, SpawnParams p) {
         if (!stack.active() || entity(p.producerRef()).orElse(null) != actor) return false;
         boolean queen = p.producerRef().equals("queen");
-        if (!queen && (!online(p.producerRef()) || kind == OrganKind.RECONSTRUCTOR && p.species()==null)) return false;
+        if (!queen && (!online(p.producerRef()) || kind == OrganKind.RECONSTRUCTOR)) return false;
         return stack.production.authorized(p) || !queen && p.equals(local) && kind == OrganKind.VERVA;
     }
     @Override public SpawnReceipt spawn(DeploymentQuoter.Plan plan, SpawnParams params) {
@@ -150,12 +229,17 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
         Object producer = entity(plan.site().producer()).orElse(null);
         var level = level(plan.site().dimension()).orElse(null);
         BlockPos at = plan.pos();
-        if (producer != null && level != null && "program".equals(string(plan.price().details(),"placement_mode")))
-            at = programSite(level,producer,at,plan.kind(),params.line());
         if (producer == null || level == null || !producer(producer,plan.kind(),params) || at == null
                 || !isLoaded(level,at) || stack.adapters.isProtectedBlock(level,at,producer))
             return new SpawnReceipt(params.orderId(),params.line(),params.attempt(),false,null,false,List.of(),PublicError.NOT_AVAILABLE);
-        return adapter().spawnControlledOrgan(level, plan.kind(), at, params);
+        return stack.adapters.owner(plan.kind().id()).filter(ModAdapter::isAvailable)
+                .map(port -> port.spawnControlledOrgan(level,plan.kind(),at,params))
+                .orElseGet(() -> new SpawnReceipt(params.orderId(),params.line(),params.attempt(),false,null,false,List.of(),
+                        PublicError.CAPABILITY_UNAVAILABLE));
+    }
+    @Override public SpawnReceipt spawnDirectedWomb(DeploymentQuoter.Plan plan,SpawnParams params) {
+        require(plan.directedWomb() && params.count()==1 && params.producerRef().equals("queen"));
+        return spawn(plan,params);
     }
     /** Only program placement may choose another site. Explicit points remain authoritative. */
     abstract BlockPos programSite(Object level, Object producer, BlockPos center, OrganKind kind, int line);
@@ -164,10 +248,23 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
         var at = programSite(level,actor,node.pos(),OrganKind.VERVA,params.line());
         if (at == null || actor == null || stack.adapters.isProtectedBlock(level,at,actor))
             return new SpawnReceipt(params.orderId(),params.line(),params.attempt(),false,null,false,List.of(),PublicError.NOT_AVAILABLE);
-        return adapter().spawnControlledOrgan(level,OrganKind.VERVA,at,params);
+        return stack.adapters.owner(OrganKind.VERVA.id()).orElseThrow().spawnControlledOrgan(level,OrganKind.VERVA,at,params);
     }
-    @Override public boolean bind(String unit, String template, int version) {
-        return stack.behavior.bindReserved(template,version,unit);
+    @Override public boolean lockTemplate(String order,String template,int version,int count) {
+        return stack.behavior.lockForProduction(order,template,version,count);
+    }
+    @Override public boolean templateLocked(String order,String species,String template,int version) {
+        return stack.behavior.lockedFor(order,species,template,version);
+    }
+    @Override public boolean bind(String order,String unit,String species) {
+        return stack.behavior.consumeProductionLock(order,unit,species);
+    }
+    @Override public void releaseTemplate(String order,int count) {
+        stack.behavior.releaseProductionLock(order,count);
+    }
+    @Override public boolean captureAvailable(String node) {
+        return online(node) && stack.vision.rendererAvailable() && stack.perception.eyes().stream()
+                .anyMatch(ref -> inRegion(node,ref) && eye(ref).isPresent());
     }
 
     @Override public void alert(String region, String kind, long tick) { stack.alert(region,kind,tick); }
@@ -178,7 +275,8 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
         return eye != null && inRegion(node,eye) && stack.vision.requestCapture(eye,tick).isPresent();
     }
     @Override public long unitCost(String species, GovernanceSnapshot g) {
-        if (!SporeCapabilityCatalog.classify(species).directEligible()) return 0;
+        if (!discovered(species) || !stack.adapters.describe(species).directEligible() || tier(species)==UnitTier.CALAMITY
+                || !available(OrganKind.VERVA,species)) return 0;
         return GovernanceSnapshot.toFixed(DeploymentQuoter.unitPrice(tier(species),g));
     }
     @Override public int reinforce(String node, String species, int limit) {
@@ -203,11 +301,16 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
         }
         return added;
     }
-    @Override public boolean retreat(String node, String ref, String rally) {
-        var destination = stack.legion.rally(rally).orElse(null);
-        if (destination == null || !online(node) || !connected(ref) || !inRegion(node,ref)) return false;
-        var cmd = new LegionManager.Command(OrderType.RETREAT,null,destination,null,false,false,false);
-        return issue(ref,cmd,stack.legion.pathPermit(now)) == LegionManager.Execution.APPLIED;
+    @Override public boolean canRevokeOrder(String node,String ref,String rally) {
+        return online(node) && connected(ref) && inRegion(node,ref) && stack.legion.rally(rally).isPresent();
+    }
+    @Override public boolean retreat(String node,String ref,String rally) { return retreat(node,ref,rally,true); }
+    @Override public boolean retreat(String node,String ref,String rally,boolean revoke) {
+        if (!canRevokeOrder(node,ref,rally) || !stack.legion.pathPermit(now)) return false;
+        if (revoke) stack.legion.retireOrders(ref);
+        var cmd=new LegionManager.Command(OrderType.RETREAT,null,stack.legion.rally(rally).orElseThrow(),
+                null,false,false,false,"local"+now,1);
+        return issue(ref,cmd,true)==LegionManager.Execution.APPLIED;
     }
 
     private JsonObject pulse(MindNetworkManager.Sample node, String ability, JsonObject params) {

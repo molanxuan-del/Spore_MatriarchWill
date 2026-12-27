@@ -42,22 +42,40 @@ public final class SporeCoolingController implements AutoCloseable {
     }
     public record Status(State state, Sample sample, Long closeReadyTick, Breakdown cooling) {}
 
-    private final Body body;
+    private Body body;
+    private final java.util.function.Function<Object,Body> bind;
+    private boolean paused;
     private State state = State.CLOSED;
     private long lastTick = -1, closeRequested;
     private int remaining, elapsed;
 
-    public SporeCoolingController(Body body) { this.body = Objects.requireNonNull(body); }
+    public SporeCoolingController(Body body) { this(body,null); }
+    SporeCoolingController(Body body,java.util.function.Function<Object,Body> bind) {
+        this.body = Objects.requireNonNull(body);
+        this.bind = bind;
+    }
+    public void pause() { paused = true; }
+    public boolean resume(Object current) {
+        return bind != null && current != null && resumeBody(bind.apply(current));
+    }
+    public boolean resumeBody(Body current) {
+        if (!paused || current == null || current.sample().isEmpty()
+                || state != State.CLOSED && !current.force(true)) return false;
+        body = current;
+        paused = false;
+        return true;
+    }
     public State state() { return state; }
     public record Saved(State state, int remaining, int elapsed) {}
     public Saved save() { return new Saved(state, remaining, elapsed); }
-    public void restore(Saved saved) {
+    public boolean restore(Saved saved) {
         require(saved.elapsed >= 0 && saved.elapsed < 20 && saved.remaining >= 0
                 && (saved.state == State.CLOSING) == (saved.remaining > 0));
-        if (saved.state != State.CLOSED && !body.force(true)) return;
+        if (saved.state != State.CLOSED && !body.force(true)) return false;
         state = saved.state;
         remaining = saved.remaining;
         elapsed = saved.elapsed;
+        return true;
     }
     public Optional<Status> status(long now, Settings config) {
         return action("status", Math.max(lastTick, now), config);
@@ -71,6 +89,7 @@ public final class SporeCoolingController implements AutoCloseable {
 
     public Optional<Status> action(String action, long tick, Settings config) {
         require(tick >= 0 && tick >= lastTick);
+        if (paused && !action.equals("status")) return Optional.empty();
         var s = body.sample().orElse(null);
         if (s == null) return Optional.empty();
         if (action.equals("status")) return Optional.of(sampleStatus(s,tick,config));
@@ -102,7 +121,7 @@ public final class SporeCoolingController implements AutoCloseable {
 
     /** One call per active server START before commands. Never pay native cooling twice. */
     public boolean tick(long tick, Settings config) {
-        if (tick <= lastTick) return false;
+        if (paused || tick <= lastTick) return false;
         var s = body.sample().orElse(null);
         if (s == null) return false;
         lastTick = tick;
@@ -117,7 +136,9 @@ public final class SporeCoolingController implements AutoCloseable {
         return amount == 0 || body.remove(amount);
     }
 
-    @Override public void close() {
+    @Override public void close() { closeOnReignEnd(); }
+    public void closeOnReignEnd() {
+        paused = false;
         body.force(false);
         state = State.CLOSED;
         remaining = elapsed = 0;

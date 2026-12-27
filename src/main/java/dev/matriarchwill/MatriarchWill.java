@@ -22,7 +22,9 @@ public final class MatriarchWill {
         var bus = context.getModEventBus();
         var config = new GovernanceConfig();
         config.register(bus,context);
-        MycelialEchoItem.register(bus,config.current().mycelialEchoMode());
+        var file=net.minecraftforge.fml.loading.FMLPaths.CONFIGDIR.get().resolve(GovernanceConfig.FILE);
+        var mode=MycelialEchoItem.startupMode(file,config.current().mycelialEchoMode());
+        MycelialEchoItem.register(bus,mode);
         if (FMLEnvironment.dist == Dist.CLIENT) {
             DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> this::installClient);
         }

@@ -16,9 +16,16 @@ public final class EvolutionLab implements EvolutionService {
         boolean authorized(String source, String node, long tick);
         boolean templateAvailable(String species, String template);
         void inherit(String successor, String template);
+        default boolean mutationReady() { return false; }
+        default int templateVersion(String species,String template) { return 0; }
+        default boolean templateAvailable(String species,String template,int version) { return false; }
+        default boolean inherit(String successor,String template,int version) { return false; }
+        /** Must settle at most once by batch ID. False keeps the unspent claim pending. */
+        default boolean refundUndrawn(String node,String batch,long fixedB,long fixedE) { return false; }
     }
-    private record Batch(String id, String target, String template, int level, int left, double cap) {}
-    private record Candidate(String template, String target, long tick) {}
+    private record Batch(String id,String target,String template,int version,int level,int left,double cap,
+                         long expires,int initial,long paidB,long paidE) {}
+    private record Candidate(String template,int version,String target,long tick) {}
     private final Map<String, Batch> batches = new HashMap<>();
     private final Map<String, Candidate> candidates = new HashMap<>();
     private final Set<String> migrated = new HashSet<>();
@@ -47,9 +54,39 @@ public final class EvolutionLab implements EvolutionService {
         batches.putAll(state.batches);
         migrated.addAll(state.migrated);
     }
+    private boolean valid(Batch b) {
+        return b != null && b.left>0 && authority.mutationReady()
+                && (b.template==null || b.version>0 && authority.templateAvailable(b.target,b.template,b.version));
+    }
     public boolean active(String node) {
+        return authority.online(node) && valid(batches.get(node));
+    }
+    public boolean active(String node,long now) {
+        return active(node) && now < batches.get(node).expires;
+    }
+    public boolean withdraw(String node,String batchId) {
         Batch b = batches.get(node);
-        return b != null && b.left > 0 && authority.online(node);
+        if (b == null || !b.id.equals(batchId)) return false;
+        if (b.left==b.initial && b.left>0 && !authority.refundUndrawn(node,b.id,b.paidB,b.paidE)) return false;
+        return batches.remove(node,b);
+    }
+    public void expire(long now) {
+        for (var entry : Map.copyOf(batches).entrySet()) {
+            var b = entry.getValue();
+            if (now >= b.expires || b.left==0 || !authority.online(entry.getKey()) || !valid(b))
+                withdraw(entry.getKey(),b.id);
+        }
+    }
+    Plan withdrawal(JsonObject a) {
+        String node = id(a,"node_ref"), batch = id(a,"batch_id");
+        check(batches.containsKey(node) && batches.get(node).id.equals(batch),PublicError.STALE_ORDER);
+        return new Plan(0,0,t -> {
+            check(withdraw(node,batch),PublicError.NOT_AVAILABLE);
+            var out = new JsonObject();
+            out.addProperty("batch_id",batch);
+            out.addProperty("withdrawn",true);
+            return out;
+        });
     }
 
     Plan plan(ToolContext c, JsonObject a) {
@@ -60,22 +97,34 @@ public final class EvolutionLab implements EvolutionService {
         require(apply || string(a, "action").equals("quote"));
         require(string(a, "source_species").equals("spore:inf_human") && MutationDraw.DEFAULTS.contains(target)
                 && level >= 1 && level <= 5);
-        check(authority.online(node) && (template == null || authority.templateAvailable(target, template)),
-                PublicError.NOT_AVAILABLE);
+        check(authority.online(node),PublicError.NOT_AVAILABLE);
+        check(authority.mutationReady(),PublicError.CAPABILITY_UNAVAILABLE);
         var g = c.governance();
         Batch prior = batches.get(node);
         if (prior != null && prior.left == 0) prior = null;
         check(prior == null || prior.target.equals(target) && Objects.equals(prior.template, template)
                 && prior.level <= level, PublicError.STALE_ORDER);
+        check(prior == null || prior.expires > c.nowTick(),PublicError.STALE_ORDER);
+        int version = template==null ? 0 : prior==null ? authority.templateVersion(target,template) : prior.version;
+        require(!a.has("template_ver") || template!=null && integer(a,"template_ver")==version);
+        check(template==null || version>0 && authority.templateAvailable(target,template,version),PublicError.NOT_AVAILABLE);
         int old = prior == null ? 0 : prior.level;
         int delta = level * (level + 1) - old * (old + 1);
         long b = (long)g.mutationCostFactorB() * delta, e = (long)g.mutationCostFactorE() * delta;
-        Batch next = new Batch(prior == null ? c.request().requestId() : prior.id, target, template, level,
-                prior == null ? g.mutationBatchSize() : prior.left, Math.min(.5, g.mutationTotalCap()));
+        Batch next = new Batch(prior == null ? c.request().requestId() : prior.id, target, template, version,level,
+                prior == null ? g.mutationBatchSize() : prior.left, Math.min(.5, g.mutationTotalCap()),
+                prior==null ? c.request().expiresTick() : prior.expires,prior==null ? g.mutationBatchSize() : prior.initial,
+                Math.addExact(prior==null ? 0 : prior.paidB,dev.matriarchwill.config.GovernanceSnapshot.toFixed(b)),
+                Math.addExact(prior==null ? 0 : prior.paidE,dev.matriarchwill.config.GovernanceSnapshot.toFixed(e)));
         return new Plan(apply ? b : 0, apply ? e : 0, ticket -> {
             JsonObject out = new JsonObject();
             out.addProperty("batch_id", next.id);
             out.addProperty("level", level);
+            out.addProperty("expires_tick",encodeTick(next.expires));
+            if (template!=null) {
+                out.addProperty("template_id",template);
+                out.addProperty("template_ver",version);
+            }
             out.addProperty("draws_remaining", next.left);
             out.addProperty("slot_share", (9 + 3 * level) + "/36");
             out.addProperty("template_total_cap", next.cap);
@@ -88,16 +137,16 @@ public final class EvolutionLab implements EvolutionService {
 
     @Override public Optional<String> chooseMutation(String source, String node, List<String> choices, long tick) {
         Batch b = batches.get(node);
-        if (b == null || b.left <= 0 || !authority.online(node) || !authority.authorized(source, node, tick)
+        if (!active(node,tick) || !authority.authorized(source, node, tick)
                 || migrated.contains(source) || choices.size() != 4
                 || !MutationDraw.DEFAULTS.equals(new HashSet<>(choices))) return Optional.empty();
         String selected = MutationDraw.slots(choices, b.target, b.level).get(random.nextInt(36));
         candidates.remove(source);
-        if (selected.equals(b.target) && b.template != null && authority.templateAvailable(selected, b.template)) {
+        if (selected.equals(b.target) && b.template != null && authority.templateAvailable(selected,b.template,b.version)) {
             MutationDraw.inherit(Map.of(b.template, b.cap), b.cap, random)
-                    .ifPresent(t -> candidates.put(source, new Candidate(t, selected, tick)));
+                    .ifPresent(t -> candidates.put(source, new Candidate(t,b.version,selected,tick)));
         }
-        batches.put(node, new Batch(b.id, b.target, b.template, b.level, b.left - 1, b.cap));
+        batches.put(node, new Batch(b.id,b.target,b.template,b.version,b.level,b.left-1,b.cap,b.expires,b.initial,b.paidB,b.paidE));
         return Optional.of(selected);
     }
 
@@ -105,7 +154,7 @@ public final class EvolutionLab implements EvolutionService {
         if (id(source).equals(id(successor)) || !migrated.add(source)) return;
         legion.migrateMember(source, successor, tick);
         Candidate pending = candidates.remove(source);
-        if (pending != null && pending.tick == tick && authority.templateAvailable(pending.target, pending.template))
-            authority.inherit(successor, pending.template);
+        if (pending != null && pending.tick == tick && authority.templateAvailable(pending.target,pending.template,pending.version))
+            authority.inherit(successor,pending.template,pending.version);
     }
 }

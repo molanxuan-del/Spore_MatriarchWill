@@ -52,4 +52,11 @@ abstract class ProtoMixin {
     private boolean mw$queen1(Level level, Entity child) {
         return HatchHooks.nativeAdd(this,level,child,Route.QUEEN);
     }
+
+    @Redirect(method = "harvestBiomassByDespawning(Lcom/Harbinger/Spore/Sentities/BaseEntities/Infected;)Z", remap = false, require = 0,
+            at = @At(value = "INVOKE", remap = false,
+                    target = "Lcom/Harbinger/Spore/Sentities/BaseEntities/Infected;m_146870_()V"))
+    private void mw$salvage(@Coerce Entity unit) {
+        HatchHooks.salvage(this,unit);
+    }
 }

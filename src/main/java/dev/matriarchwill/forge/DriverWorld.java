@@ -14,6 +14,7 @@ import dev.matriarchwill.perception.*;
 import dev.matriarchwill.registry.*;
 import dev.matriarchwill.spore.*;
 import dev.matriarchwill.tactics.FormationPlanner.Point;
+import dev.matriarchwill.tactics.WaypointPlanner;
 import dev.matriarchwill.tactics.LegionManager.*;
 import dev.matriarchwill.vision.VisionDesk;
 import java.nio.file.Path;
@@ -22,17 +23,19 @@ import java.util.function.IntSupplier;
 import static dev.matriarchwill.core.Protocol.*;
 
 /** Deterministic offline world boundary. Uses the same domain services as Forge; no game classes. */
-final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServiceImpl.Port, SeeThroughEvaluator.Sight,
+final class DriverWorld extends RuntimeWorld implements BombardmentManager.WeaponAdapter, FeedbackServiceImpl.Port, SeeThroughEvaluator.Sight,
         StructureGriefGuard.Surface, SporeCoolingController.Body {
     private static final String DIMENSION = "minecraft:overworld";
-    private static final class Actor {
+    static final class Actor {
         final String ref, type, reign;
         final UUID incarnation = UUID.randomUUID();
         final int id;
         final long born;
         Point point;
+        BlockPos nest;
         long ready, balance;
-        boolean linked = true;
+        boolean linked = true, witnessed = true, spectator;
+        String dimension=DIMENSION;
         Actor(String ref, String type, int id, long now, Point point, String reign) {
             this.reign=reign;
             this.ref=ref; this.type=type; this.id=id; born=now; this.point=point;
@@ -41,6 +44,7 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
     }
     private final Thread thread = Thread.currentThread();
     private final Map<String,Actor> actors = new LinkedHashMap<>();
+    private final Map<String,JsonObject> attacks=new HashMap<>();
     private final Map<String,Command> commands = new HashMap<>();
     private final Map<String,String> carriers = new LinkedHashMap<>();
     private final Map<String,Long> cues = new HashMap<>();
@@ -65,7 +69,7 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
         echoes = new FeedbackServiceImpl.Ledger(() -> dirty = true);
         protectedSites.add(new BlockPos(96,64,96));
     }
-    private Actor add(String ref,String type,Point point) {
+    Actor add(String ref,String type,Point point) {
         var a = new Actor(ref,type,++serial,now,point,auth.scopes().queenEpoch());
         require(actors.putIfAbsent(ref,a)==null);
         return a;
@@ -76,6 +80,8 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
         require(!installed);
         installed = true;
         if (!Objects.equals(body,auth.owner())) seed();
+        stack.perception.domainPlayers(() -> List.of("p1"),
+                player -> player instanceof Actor a && !a.spectator && a.dimension.equals(auth.dimension()));
         refresh(false);
     }
     private void seed() {
@@ -96,6 +102,7 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
     @Override void uninstall() {
         installed = false;
         commands.clear();
+        attacks.clear();
         cues.clear();
     }
 
@@ -134,19 +141,25 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
     @Override FeedbackServiceImpl.Port feedback() { return this; }
     @Override public String adapterId() { return "offline_spore"; }
     @Override public boolean isAvailable() { return installed && auth.active() && Objects.equals(body,auth.owner()); }
+    @Override public Optional<SpeciesClassification> describe(String species) {
+        return SporeCapabilityCatalog.describe(species);
+    }
     @Override public SpeciesClassification classify(Object actor) {
         return SporeCapabilityCatalog.classify(actor instanceof Actor a ? a.type : "unknown");
     }
     @Override public boolean isInMatriarchMentalDomain(Object queen,Object target) {
-        return queen == actors.get("queen") && target == actors.get("p1") && isAvailable()
-                && actors.get("queen").point.distance(actors.get("p1").point) <= 256;
+        return isAvailable() && queen instanceof Actor q && q==actors.get("queen")
+                && target instanceof Actor p && p==actors.get("p1") && !p.spectator && q.dimension.equals(p.dimension)
+                && Math.abs(q.point.x()-p.point.x())<=256 && Math.abs(q.point.z()-p.point.z())<=256
+                && Math.abs(q.point.y()-p.point.y())<=64;
     }
     @Override public boolean wearsMentalProtectionHelmet(Object target) {
         return !isAvailable() || target != actors.get("p1") || !actors.get("p1").linked;
     }
     @Override public boolean visible(Object eye,Object player) {
-        return isAvailable() && eye instanceof Actor a && a.linked && player == actors.get("p1")
-                && a.point.distance(actors.get("p1").point) <= 32;
+        return isAvailable() && eye instanceof Actor a && a.linked && player instanceof Actor target
+                && target==actors.get("p1") && !target.spectator && a.dimension.equals(target.dimension)
+                && a.point.distance(target.point)<=32;
     }
     @Override public SeeThroughEvaluator.Visible equipment(Object target) {
         if (target != actors.get("p1")) return null;
@@ -187,6 +200,9 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
         online=count;
         return new SporeCoolingController(this);
     }
+    @Override boolean resumeCooling(SporeCoolingController controller) {
+        return isAvailable() && controller.resumeBody(this);
+    }
     @Override List<Boolean> tendrils() { return isAvailable() ? Collections.nCopies(4,true) : List.of(); }
     @Override public Optional<SporeCoolingController.Sample> sample() {
         return isAvailable() ? Optional.of(new SporeCoolingController.Sample(heat,opened || heat>=25,4,online.getAsInt()))
@@ -207,6 +223,35 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
     @Override DeploymentQuoter.Site queenSite() {
         return isAvailable() ? new DeploymentQuoter.Site("queen",DIMENSION,actors.get("queen").block()) : null;
     }
+    @Override public boolean mutationReady() {
+        return isAvailable() && dev.matriarchwill.evolution.MutationDraw.DEFAULTS.stream().allMatch(
+                id -> tier(id)==UnitTier.EVOLVED);
+    }
+    @Override public List<String> nativeCandidates(String pool) {
+        if (!"spore:random".equals(pool)) return List.of();
+        return List.of("spore:inf_human","spore:inf_villager","spore:knight").stream()
+                .filter(this::discovered).toList();
+    }
+    @Override public dev.matriarchwill.hatch.ProductionManager.Landing resolveLanding(DeploymentQuoter.Plan p,int line) {
+        Object owner=entity(p.site().producer()).orElse(null);
+        if (owner==null || p.center()==null) return null;
+        BlockPos center=p.center(), at;
+        if (p.mode().equals("program")) at=programSite(this,owner,center,p.kind(),line);
+        else if (p.mode().equals("area")) {
+            at=null;
+            for (int radius=1;radius<=Math.min(32,p.radius()) && at==null;radius++)
+                for (int sign : new int[]{1,-1}) {
+                    var candidate=new BlockPos(center.x()+sign*radius,64,center.z());
+                    if (Math.abs((long)center.y()-64)<=4 && !isProtectedBlock(this,candidate,owner)) {
+                        at=candidate; break;
+                    }
+                }
+        } else at=p.pos();
+        if (at==null || !isLoaded(this,at)) return null;
+        final var site=at;
+        boolean safe=protectedSites.stream().noneMatch(q->MindNetworkManager.inside(q,site,4,4));
+        return new dev.matriarchwill.hatch.ProductionManager.Landing(at,at.y()==64,isProtectedBlock(this,at,owner),safe);
+    }
     @Override boolean newborn(String ref) { return actors.containsKey(ref) && actors.get(ref).born==now; }
     @Override BlockPos programSite(Object level,Object producer,BlockPos center,OrganKind kind,int line) {
         return new BlockPos(center.x()+3*line,center.y(),center.z());
@@ -219,7 +264,6 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
                 || a.type.equals("spore:proto") && (ref.equals("m1") || ref.equals("m2"))) return false;
         if (!actors.remove(ref,a)) return false;
         if (a.type.equals("spore:proto")) stack.minds.lost(ref);
-        cues.put("recycled",now);
         return true;
     }
     @Override public SpawnReceipt spawnControlledOrgan(Object level,OrganKind kind,BlockPos pos,SpawnParams p) {
@@ -235,36 +279,66 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
             refs.add(a.ref);
             if (p.species()!=null) carriers.put(a.ref,p.species());
         }
-        boolean shell=kind==OrganKind.RECONSTRUCTOR && p.species()==null;
-        return new SpawnReceipt(p.orderId(),p.line(),p.attempt(),true,shell ? null : refs.get(0),shell,shell ? refs : List.of(),null);
+        boolean shell=kind==OrganKind.RECONSTRUCTOR;
+        return new SpawnReceipt(p.orderId(),p.line(),p.attempt(),true,shell && p.species()==null ? null : refs.get(0),shell,shell ? refs : List.of(),null);
     }
 
     @Override public Optional<Soldier> unit(String ref) {
         var a=actors.get(ref);
-        if (!isAvailable() || a==null || !classify(a).directEligible() && !a.type.equals("spore:vigil")) return Optional.empty();
+        if (!isAvailable() || a==null || !stack.adapters.classify(a).directEligible() && !a.type.equals("spore:vigil")) return Optional.empty();
         return Optional.of(new Soldier(ref,tier(a.type),a.type.equals("spore:vigil"),a.point,a.linked,false,true,List.of()));
     }
     @Override public List<String> inArea(Point center,double radius) {
-        return actors.values().stream().filter(a -> a.linked && a.point.distance(center)<=radius && classify(a).directEligible())
+        return actors.values().stream().filter(a -> a.linked && a.point.distance(center)<=radius && stack.adapters.classify(a).directEligible())
                 .map(a -> a.ref).toList();
     }
     @Override public Execution issue(String ref, Command cmd,boolean pathAllowed) {
         if (!connected(ref) || !pathAllowed && !cmd.hold()) return Execution.UNKNOWN;
-        if (!isLoaded(this,new BlockPos((int)cmd.point().x(),(int)cmd.point().y(),(int)cmd.point().z()))) return Execution.BLOCKED;
-        if (stack.legion.takeover(ref) && !stack.heat.takeover(now,stack.legion.orderOf(ref))) return Execution.UNKNOWN;
+        var actor=actors.get(ref);
+        if (!cmd.hold()) {
+            // One completed segment per offline permit. No simulation of native movement speed.
+            var step=WaypointPlanner.step(actor.point,cmd.point(),32);
+            if (!Set.of("spore:ptero","spore:hindenburg","spore:verfall").contains(actor.type)) {
+                var ground=WaypointPlanner.ground((int)Math.floor(step.y()),y -> y==64);
+                if (ground.isEmpty()) return Execution.BLOCKED;
+                step=new Point(step.x(),ground.getAsInt(),step.z());
+            }
+            if (!isLoaded(this,new BlockPos((int)Math.floor(step.x()),(int)Math.floor(step.y()),(int)Math.floor(step.z())))
+                    || !WaypointPlanner.advances(actor.point,step,cmd.point())) return Execution.BLOCKED;
+            actor.point=step;
+        }
         commands.put(ref,cmd);
-        if (!cmd.hold()) actors.get(ref).point=cmd.point();
+        performed(ref,cmd,false);
         return Execution.APPLIED;
     }
     @Override public void clear(String ref) { commands.remove(ref); }
-    @Override public Optional<BombardmentManager.Mount> inspect(String ref,FireSupport.Point at) {
-        Actor a=actors.get(ref);
-        if (!connected(ref) || !a.type.equals("spore:howitzer") || a.point.distance(new Point(at.x(),at.y(),at.z()))>128)
+    @Override public void clear(String ref,String order,int revision) {
+        var active=commands.get(ref);
+        if (active!=null && Objects.equals(active.orderId(),order) && active.revision()==revision) commands.remove(ref);
+    }
+    @Override public boolean canExpand(String ref) {
+        return unit(ref).filter(u -> u.connected() && u.tier()==UnitTier.HYPER).isPresent();
+    }
+    @Override public Execution expandAt(String ref,Command cmd) {
+        if (!canExpand(ref) || cmd.expedition()!=ExpeditionMode.EXPAND) return Execution.UNKNOWN;
+        var actor=actors.get(ref);
+        actor.nest=actor.block();
+        commands.put(ref,cmd);
+        if (!actor.nest.equals(actor.block())) return Execution.UNKNOWN;
+        performed(ref,cmd,true);
+        return Execution.APPLIED;
+    }
+    boolean rangedAllowed(String ref) {
+        var toggle=attacks.get(ref);
+        return toggle==null || !toggle.has("ranged") || flag(toggle,"ranged");
+    }
+    @Override public Optional<BombardmentManager.Mount> inspectWeapon(Object actor,FireSupport.Point at) {
+        if (!(actor instanceof Actor a) || !connected(a.ref) || !a.type.equals("spore:howitzer") || !rangedAllowed(a.ref) || a.point.distance(new Point(at.x(),at.y(),at.z()))>128)
             return Optional.empty();
         return Optional.of(new BombardmentManager.Mount(this,this,a,true,a.ready==0,false,4));
     }
-    @Override public void advance(String ref,FireSupport.Point point,BombardConfig cfg) {
-        if (stack.fire.authorized(ref,point,cfg,now) && actors.get(ref).ready>0) actors.get(ref).ready--;
+    @Override public void advanceWeapon(Object actor,FireSupport.Point point,BombardConfig cfg) {
+        if (actor instanceof Actor a && stack.fire.authorized(a.ref,point,cfg,now) && a.ready>0) a.ready--;
     }
     @Override public BombardReceipt fireEmptyPoint(Object level,Object shooter,BombardAim aim,BombardConfig cfg) {
         String ref=knownRef(shooter).orElseThrow();
@@ -290,8 +364,11 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
                     a.linked && a.reign.equals(stack.scope.queenEpoch()) && isLoaded(this,a.block()));
             if (a.ref.equals("p1")) continue;
             String node = a.point.x()<0 ? "m2" : "m1";
-            units.add(new PerceptionEngine.Unit(a.ref,a.id,classify(a),node,stack.legion.isDirect(a.ref),stack.legion.isElite(a.ref),
-                    stack.legion.teamOf(a.ref).orElse(null),stack.legion.orderOf(a.ref),a.linked,a.linked,
+            boolean seen=a.linked && a.witnessed && List.of("queen","m1","m2","u1","v1").stream()
+                    .map(actors::get).filter(Objects::nonNull).anyMatch(eye -> eye!=a && eye.linked
+                            && a.dimension.equals(eye.dimension) && a.point.distance(eye.point)<=32);
+            units.add(new PerceptionEngine.Unit(a.ref,a.id,stack.adapters.classify(a),node,stack.legion.isDirect(a.ref),stack.legion.isElite(a.ref),
+                    stack.legion.teamOf(a.ref).orElse(null),stack.legion.orderOf(a.ref),a.linked,seen,
                     stack.legion.observing(a.ref),a.point.x(),a.point.y(),a.point.z(),20,20));
         }
         stack.perception.refresh(units,now,false);
@@ -300,26 +377,39 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
         if (now>0 && now%20==0) remove(heat>50 ? 8 : 4);
         for (var entry : Map.copyOf(carriers).entrySet()) {
             Actor carrier = actors.get(entry.getKey());
+            if (carrier==null) {
+                stack.production.recordCarrierOffline(entry.getKey());
+                continue;
+            }
             if (now-carrier.born<20) continue;
-            var child=add("u"+(serial+1),entry.getValue(),carrier.point);
-            stack.production.recordProduct(carrier.ref,child.ref,child.type,now);
+            if (stack.production.beforeProduct(carrier.ref,entry.getValue(),false)) {
+                var child=add("u"+(serial+1),entry.getValue(),carrier.point);
+                stack.production.recordProduct(carrier.ref,child.ref,child.type,now);
+            }
             actors.remove(carrier.ref);
             carriers.remove(carrier.ref);
         }
     }
     @Override void evaluate() {
+        attacks.clear();
         for (String ref : stack.behavior.managed()) {
             var ctx=stack.ruleContext(ref,new JsonObject());
-            for (var directive : stack.behavior.update(ctx,false)) {
-                if (directive.actionId().equals("hold_position")) clear(ref);
-                else if (directive.actionId().equals("emit_alert")) alert(ref,"alert",now);
-                else if (directive.actionId().equals("trigger_capture_image")) stack.vision.requestCapture(ref,now);
+            boolean urgent=stack.recent(ref).stream().anyMatch(e -> e.seenTick()==now);
+            for (var directive : stack.behavior.update(ctx,urgent)) {
+                if (!stack.behavior.ready(directive,now)) continue;
+                switch (directive.actionId()) {
+                    case "hold_position" -> { clear(ref); stack.behavior.executed(directive,now); }
+                    case "emit_alert" -> stack.perception.ally(ref).ifPresent(u ->
+                            stack.behavior.emitAlert(directive,u.region(),now,stack::behaviorAlert));
+                    case "trigger_capture_image" -> stack.vision.requestCapture(ref,now)
+                            .ifPresent(id -> stack.behavior.executed(directive,now));
+                    case "toggle_native_attack" -> {
+                        attacks.put(ref,directive.params());
+                        stack.behavior.executed(directive,now);
+                    }
+                }
             }
         }
-    }
-    @Override void evidence(EventBusSink.Event event) {
-        String order=stack.legion.orderOf(event.sourceRef());
-        if (order!=null) stack.legion.observed(order,event.sourceRef(),now);
     }
     @Override JsonObject privateState() {
         var out = new JsonObject();
@@ -360,12 +450,15 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
     }
     @Override void review(String order) { pending.add(order); }
     @Override void settlement(String key,String node) { stack.feedback.issueEcho(key,node,now); }
+    Optional<Long> cueTick(FeedbackService.Cue cue,String ref) {
+        return Optional.ofNullable(cues.get(cue.name()+"/"+ref));
+    }
     @Override public void send(FeedbackService.Cue cue,String ref,long tick) {
         if (entity(ref).isPresent()) cues.put(cue.name()+"/"+ref,tick);
     }
     @Override public void issue(String key,String ref,long tick) {
         if (online(ref)) echoes.issue(new FeedbackServiceImpl.Key(auth.scopes().queenEpoch(),key,FeedbackServiceImpl.Kind.RESEARCH_SETTLED),
-                FeedbackServiceImpl.Guess.WATCH,config.current().mycelialEchoMode(),tick);
+                FeedbackServiceImpl.Guess.from(evidenceFor(ref)),config.current().mycelialEchoMode(),tick);
     }
     @Override public void finish(long tick) {
         cues.values().removeIf(t -> tick-t>20);

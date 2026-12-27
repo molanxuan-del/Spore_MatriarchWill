@@ -102,12 +102,18 @@ public final class ToolPipeline {
         committing = true;
         try {
             var spec = tools.spec(request.op()).orElseThrow(Protocol::invalid);
-            require(ToolSpec.JAVA_BRIDGE.equals(spec.layer()) && matches(spec.parameters(), request.args()));
+            require(ToolSpec.JAVA_BRIDGE.equals(spec.layer()));
+            if (!matches(spec.parameters(), request.args())) {
+                var details=new JsonObject();
+                details.addProperty("reason","INVALID_ARGUMENT");
+                return new ToolResult(scopes.sessionEpoch(),id,false,null,null,null,false,null,0,0,0,
+                        now,null,INVALID_REQUEST,details,new JsonObject());
+            }
             OrderCursor cursor = cursor(request);
             require(scopes.sessionEpoch().equals(request.sessionEpoch()));
             if (!auth.active()) return rejection(scopes, id, now, NOT_AVAILABLE);
             String hash = IdempotencyLedger.fingerprint(request);
-            var old = ledger.lookup(scopes, id, hash);
+            var old = ledger.lookup(scopes, id, hash, now);
             var ctx = new ToolContext(scopes, request, now, config.current(), world, events);
             if (old != null) {
                 if ((old.accepted() || old.privateResult().size() != 0)
@@ -119,7 +125,8 @@ public final class ToolPipeline {
                 var replay = old.toJson();
                 replay.addProperty("session_epoch", scopes.sessionEpoch());
                 replay.addProperty("replay", true);
-                return ToolResult.fromJson(replay);
+                try { return ToolResult.parse(replay.toString()); }
+                catch (IllegalArgumentException tooLarge) { return rejection(scopes, id, now, NOT_AVAILABLE); }
             }
             ToolResult result;
             try {
@@ -188,8 +195,14 @@ public final class ToolPipeline {
             uncertain = true;
             var outcome = handler.execute(ctx, request.args(), reservation);
             if (!outcome.accepted()) {
+                if (outcome.error() == PENDING_REVIEW) {
+                    ledger.pending(ctx.scopes(), request, cursor, paid ? reservation : null);
+                    return rejection(ctx.scopes(), request.requestId(), now, PENDING_REVIEW);
+                }
                 uncertain = false;
-                return ToolResult.of(request, outcome, false, now, null);
+                var rejected = ToolResult.of(request, outcome, false, now, null);
+                Protocol.parse(rejected.toJson().toString());
+                return rejected;
             }
             require(outcome.chargedB() <= quote.costB() && outcome.chargedE() <= quote.costE()
                     && outcome.heatDelta() <= quote.heatDelta());
@@ -214,7 +227,7 @@ public final class ToolPipeline {
         } catch (RuntimeException failure) {
             if (!uncertain) throw failure;
             // Unknown native effects must not be retried or refunded on a guess.
-            if (cursor != null) ledger.freeze(ctx.scopes(), cursor.orderId());
+            ledger.pending(ctx.scopes(), request, cursor, paid ? reservation : null);
             return rejection(ctx.scopes(), request.requestId(), now, PENDING_REVIEW);
         } finally {
             if (paid && !uncertain) economy.release(reservation);
@@ -268,7 +281,10 @@ public final class ToolPipeline {
                 return false;
         }
         if (schema.has("not") && matches(object(schema, "not"), value)) return false;
-        if (schema.has("if") && matches(object(schema, "if"), value) && !matches(object(schema, "then"), value)) return false;
+        if (schema.has("if")) {
+            String branch=matches(object(schema,"if"),value) ? "then" : "else";
+            if (schema.has(branch) && !matches(object(schema,branch),value)) return false;
+        }
         for (String key : List.of("allOf", "anyOf", "oneOf")) {
             if (!schema.has(key)) continue;
             int hits = 0;

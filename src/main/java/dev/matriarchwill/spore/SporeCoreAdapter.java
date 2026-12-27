@@ -1,6 +1,8 @@
 package dev.matriarchwill.spore;
 
 import dev.matriarchwill.api.EvolutionService;
+import dev.matriarchwill.behavior.MatriarchTacticalGoal;
+import dev.matriarchwill.core.GriefMode;
 import dev.matriarchwill.api.WorldBridgePort;
 import dev.matriarchwill.core.AimKind;
 import dev.matriarchwill.core.OrganKind;
@@ -8,6 +10,8 @@ import dev.matriarchwill.core.Protocol.PublicError;
 import dev.matriarchwill.evolution.EvolutionLab;
 import dev.matriarchwill.evolution.MutationDraw;
 import dev.matriarchwill.fire.FireSupport;
+import dev.matriarchwill.fire.BombardmentManager;
+import dev.matriarchwill.fire.BombardmentManager.RoundClock;
 import dev.matriarchwill.hatch.HatchHooks;
 import dev.matriarchwill.registry.*;
 import net.minecraft.core.BlockPos;
@@ -26,7 +30,7 @@ import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
 
 /** Server-thread boundary for Spore 2.2.1b. No linked Spore types or speculative spawns. */
-public final class SporeCoreAdapter implements ModAdapter {
+public final class SporeCoreAdapter implements BombardmentManager.WeaponAdapter {
     private static final String ROOT = "com.Harbinger.Spore.";
     private static final String ENTITIES = ROOT + "Sentities.";
     private static final String QUEEN = "spore:matriarch";
@@ -36,6 +40,8 @@ public final class SporeCoreAdapter implements ModAdapter {
         boolean protectedAt(ServerLevel level, BlockPos pos, Entity actor);
         boolean producer(Entity actor, OrganKind kind, SpawnParams params);
         boolean fire(Mob actor, FireSupport.Point point, BombardConfig config);
+        /** Empty denies an unpaid, unbound or unsupported mine. */
+        default Optional<GriefMode> sinker(Entity actor, SpawnParams params) { return Optional.empty(); }
     }
     private final WorldBridgePort world;
     private final Permissions permissions;
@@ -54,6 +60,9 @@ public final class SporeCoreAdapter implements ModAdapter {
     private static String id(Entity e) {
         var key = ForgeRegistries.ENTITY_TYPES.getKey(e.getType());
         return key == null ? "unknown" : key.toString();
+    }
+    @Override public Optional<SpeciesClassification> describe(String species) {
+        return SporeCapabilityCatalog.describe(species);
     }
     @Override public SpeciesClassification classify(Object object) {
         if (!(object instanceof Entity e)) return SporeCapabilityCatalog.classify(null);
@@ -76,7 +85,7 @@ public final class SporeCoreAdapter implements ModAdapter {
         return value instanceof LivingEntity e && live(e) && QUEEN.equals(id(e));
     }
     @Override public boolean isInMatriarchMentalDomain(Object body, Object target) {
-        return body instanceof Entity q && queen(q) && target instanceof ServerPlayer p && live(p)
+        return body instanceof Entity q && queen(q) && target instanceof ServerPlayer p && live(p) && !p.isSpectator()
                 && q.level() == p.level() && Math.abs(q.getX() - p.getX()) <= 256
                 && Math.abs(q.getZ() - p.getZ()) <= 256 && Math.abs(q.getY() - p.getY()) <= 64;
     }
@@ -161,7 +170,13 @@ public final class SporeCoreAdapter implements ModAdapter {
         } catch (ReflectiveOperationException | LinkageError unavailable) { return List.of(); }
     }
     public SporeCoolingController controller(Entity q, IntSupplier onlineNonDormantMinds, LongConsumer opened) {
-        return new SporeCoolingController(new SporeCoolingController.Body() {
+        var uuid = q==null ? null : q.getUUID();
+        return new SporeCoolingController(coolingBody(q,onlineNonDormantMinds,opened),
+                value -> value instanceof Entity current && uuid!=null && uuid.equals(current.getUUID()) && queen(current)
+                        ? coolingBody(current,onlineNonDormantMinds,opened) : null);
+    }
+    private SporeCoolingController.Body coolingBody(Entity q, IntSupplier onlineNonDormantMinds, LongConsumer opened) {
+        return new SporeCoolingController.Body() {
             public Optional<SporeCoolingController.Sample> sample() {
                 var heat = readMatriarchHeat(q);
                 var opening = heatOpening(q);
@@ -180,7 +195,7 @@ public final class SporeCoreAdapter implements ModAdapter {
             }
             public boolean remove(float amount) { return removeHeat(q, amount); }
             public void opened(long tick) { opened.accept(tick); }
-        });
+        };
     }
 
     /** Native membership remains only one of the server-side authority checks. */
@@ -255,7 +270,8 @@ public final class SporeCoreAdapter implements ModAdapter {
             return dev.matriarchwill.forge.HookCheck.verified("fire") && dev.matriarchwill.forge.HookCheck.verified("vector")
                     && dev.matriarchwill.forge.HookCheck.verified("guidance");
         }
-        return "spore:hindenburg".equals(id(actor)) && dev.matriarchwill.forge.HookCheck.verified(armed ? "nuke" : "airship");
+        return "spore:hindenburg".equals(id(actor)) && dev.matriarchwill.forge.HookCheck.verified("airship")
+                && (!armed || dev.matriarchwill.forge.HookCheck.ready("nuke","nuke_offset"));
     }
 
     private boolean denied(ServerLevel level, BlockPos pos, Entity actor) {
@@ -278,29 +294,26 @@ public final class SporeCoreAdapter implements ModAdapter {
         var rejected = receipt(p, false, null, false, List.of());
         if (!(level instanceof ServerLevel l) || !(world.entity(p.producerRef()).orElse(null) instanceof Entity actor)
                 || isProtectedBlock(l, site, actor) || !permissions.producer(actor, kind, p)) return rejected;
+        if ("spore:sinker".equals(kind.id())) return spawnSinker(l,pos(site),p);
         var type = ForgeRegistries.ENTITY_TYPES.getValue(ResourceLocation.parse(kind.id()));
         if (type == null) return rejected;
         BlockPos center = pos(site);
+        if (!supported(l,center,actor)) return rejected;
         return HatchHooks.controlled(actor, () -> {
             boolean started = false;
             try {
-                if (kind == OrganKind.RECONSTRUCTOR && p.species()==null) {
+                if (kind == OrganKind.RECONSTRUCTOR) {
+                    if (p.species() != null && (p.count()!=1 || !dev.matriarchwill.forge.HookCheck.verified("womb")
+                            || SporeCapabilityCatalog.classify(p.species()).tier()!=dev.matriarchwill.core.UnitTier.CALAMITY
+                            || !ForgeRegistries.ENTITY_TYPES.containsKey(ResourceLocation.parse(p.species()))
+                            || setting("reconstructor_biomass") <= 0)) return rejected;
                     if (!queen(actor) || !safeShell(l, center, actor)) return rejected;
                     return buildShell(l, actor, center, type, p);
                 }
                 if (p.count() != 1) return rejected;
                 Entity child = type.create(l);
                 if (child == null || !id(child).equals(kind.id())) return rejected;
-                if (kind == OrganKind.RECONSTRUCTOR) {
-                    if (!dev.matriarchwill.forge.HookCheck.verified("womb")
-                            || SporeCapabilityCatalog.classify(p.species()).tier()!=dev.matriarchwill.core.UnitTier.CALAMITY
-                            || !ForgeRegistries.ENTITY_TYPES.containsKey(ResourceLocation.parse(p.species()))) return rejected;
-                    int threshold=setting("reconstructor_biomass");
-                    if (threshold<=0) return rejected;
-                    child.getPersistentData().putString(HatchHooks.DIRECTED_WOMB,p.species());
-                    call(child,"setLocation",BlockPos.class,center);
-                    call(child,"setBiomass",int.class,threshold);
-                } else if (kind == OrganKind.VERVA) {
+                if (kind == OrganKind.VERVA) {
                     if (!dev.matriarchwill.forge.HookCheck.verified("product")
                             || SporeCapabilityCatalog.classify(p.species()).tier()==dev.matriarchwill.core.UnitTier.CALAMITY
                             || !SporeCapabilityCatalog.classify(p.species()).directEligible()
@@ -325,6 +338,82 @@ public final class SporeCoreAdapter implements ModAdapter {
         if (value < 0) throw new IllegalArgumentException("variant");
         return value;
     }
+    public boolean supported(ServerLevel level,BlockPos site,Entity actor) {
+        world.requireMainThread();
+        if (level == null || site == null || actor == null) return false;
+        var below = site.below();
+        return !denied(level,site,actor) && !denied(level,below,actor)
+                && level.getBlockState(below).isFaceSturdy(level,below,net.minecraft.core.Direction.UP);
+    }
+    /** Bounded loaded-only search. Validate the returned point against the paid distance band before spawn. */
+    public Optional<BlockPos> findAreaSite(ServerLevel level,BlockPos center,double radius,Entity actor,OrganKind kind) {
+        return findAreaSite(level,center,radius,actor,kind,site -> true);
+    }
+    public Optional<BlockPos> findAreaSite(ServerLevel level,BlockPos center,double radius,Entity actor,OrganKind kind,
+                                           java.util.function.Predicate<BlockPos> authorized) {
+        world.requireMainThread();
+        if (!Double.isFinite(radius) || radius < 1 || actor == null || !live(actor) || actor.level()!=level) return Optional.empty();
+        var type = ForgeRegistries.ENTITY_TYPES.getValue(ResourceLocation.parse(kind.id()));
+        var probe = type == null ? null : type.create(level);
+        if (probe == null) return Optional.empty();
+        int checked = 0;
+        for (int r=1; r<=radius; r++) {
+            for (int dx=-r;dx<=r;dx++) for (int dz=-r;dz<=r;dz++) {
+                if (Math.max(Math.abs(dx),Math.abs(dz))!=r || (long)dx*dx+(long)dz*dz>radius*radius) continue;
+                for (int dy : new int[]{0,1,-1,2,-2,3,-3,4,-4}) {
+                    if (++checked > 4096) return Optional.empty();
+                    if ((long)dx*dx+(long)dz*dz+dy*dy>radius*radius) continue;
+                    var site = center.offset(dx,dy,dz);
+                    if (!supported(level,site,actor) || !authorized.test(site)) continue;
+                    if (kind == OrganKind.RECONSTRUCTOR) {
+                        if (place(level,actor,probe,site.above()) && safeShell(level,site,actor)) return Optional.of(site);
+                    } else if (place(level,actor,probe,site)) return Optional.of(site);
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    public boolean safeSinkerImpact(ServerLevel level,BlockPos site,Entity actor,GriefMode mode) {
+        world.requireMainThread();
+        if (mode==null || actor==null || level==null || site==null) return false;
+        try {
+            var config = Class.forName(ROOT+"Core.MatriarchConfig").getField("SERVER").get(null);
+            int r = (int)call(field(config,"sinkerExplosion").get(config),"get");
+            if (r < 0 || r > 32) return false;
+            for (var at : BlockPos.betweenClosed(site.offset(-r,-r,-r),site.offset(r,r,r))) {
+                if (denied(level,at,actor) || mode == GriefMode.SAFE_BASE
+                        && MatriarchTacticalGoal.ForgeSurface.protectedAt(level,at)) return false;
+            }
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) { return false; }
+    }
+
+    public SpawnReceipt spawnSinker(ServerLevel level,BlockPos site,SpawnParams p) {
+        world.requireMainThread();
+        var denied = receipt(p,false,null,false,List.of());
+        if (level == null || site == null || p.count()!=1 || p.templateId()!=null || p.variant()!=null
+                || p.species()!=null && !"spore:sinker".equals(p.species())
+                || !(world.entity(p.producerRef()).orElse(null) instanceof Entity actor)) return denied;
+        boolean started = false;
+        try {
+            if (!permissions.producer(actor,OrganKind.fromId("spore:sinker"),p)) return denied;
+            var mode = permissions.sinker(actor,p).orElse(null);
+            if (mode == null || !supported(level,site,actor)) return denied;
+            var type = ForgeRegistries.ENTITY_TYPES.getValue(ResourceLocation.parse("spore:sinker"));
+            var child = type == null ? null : type.create(level);
+            if (child == null || !child.getClass().getName().equals(ENTITIES+"Matriarch.Others.Sinker")
+                    || !place(level,actor,child,site)) return denied;
+            if (!safeSinkerImpact(level,site,actor,mode)) return denied;
+            started = true;
+            if (!level.addFreshEntity(child)) return denied;
+            String ref = world.knownRef(child).orElse(null);
+            return receipt(p,ref == null ? null : Boolean.TRUE,ref,false,List.of());
+        } catch (RuntimeException | LinkageError unavailable) {
+            return started ? receipt(p,null,null,false,List.of()) : denied;
+        }
+    }
+
     private boolean place(ServerLevel level, Entity actor, Entity child, BlockPos site) {
         child.setPos(site.getX() + .5, site.getY(), site.getZ() + .5);
         var box = child.getBoundingBox();
@@ -361,22 +450,26 @@ public final class SporeCoreAdapter implements ModAdapter {
                 var child = type.create(level);
                 if (child == null || !OrganKind.RECONSTRUCTOR.id().equals(id(child))) break;
                 double angle = 2 * Math.PI * i / p.count();
-                var spot = center.offset((int)Math.round(6 * Math.cos(angle)), 1, (int)Math.round(6 * Math.sin(angle)));
+                if (p.species()!=null) child.getPersistentData().putString(HatchHooks.DIRECTED_WOMB,p.species());
+                var spot = p.species()!=null ? center.above() : center.offset((int)Math.round(6 * Math.cos(angle)), 1, (int)Math.round(6 * Math.sin(angle)));
                 call(child, "tickEmerging");
                 call(child, "setState", int.class, call(call(actor, "terrain", BlockPos.class, center), "getValue"));
                 call(child, "setLocation", BlockPos.class, center);
                 if (!place(level, actor, child, spot)) continue;
-                started = true;
-                if (!level.addFreshEntity(child)) continue;
-                refs.add(world.knownRef(child).orElseThrow());
                 if (!shell) {
-                    if (!safeShell(level, center, actor)) throw new IllegalStateException("site changed");
+                    if (!supported(level,center,actor) || !safeShell(level, center, actor)) return receipt(p,false,null,false,List.of());
+                    started = true;
                     call(actor, "generateProtectiveWomb", BlockPos.class, center);
                     if (!builtShell(level, center)) throw new IllegalStateException("incomplete shell");
                     shell = true;
                 }
+                if (!supported(level,spot,actor) || !place(level,actor,child,spot)) continue;
+                child.getPersistentData().putBoolean(HatchHooks.SHELL_CONFIRMED,true);
+                if (!level.addFreshEntity(child)) continue;
+                refs.add(world.knownRef(child).orElseThrow());
             }
-            return receipt(p, shell, null, shell, refs);
+            if (shell && refs.isEmpty()) return receipt(p,null,null,true,List.of());
+            return receipt(p,shell,p.species()!=null && !refs.isEmpty() ? refs.get(0) : null,shell,refs);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError uncertain) {
             return receipt(p, started ? null : Boolean.FALSE, null, shell, shell ? refs : List.of());
         }
@@ -384,12 +477,12 @@ public final class SporeCoreAdapter implements ModAdapter {
 
     public record WeaponState(boolean armed, boolean ready, double range) {}
     private record Window(Object goal, Field counter, boolean howitzer, boolean armed, int interval, double range) {}
-    private record Release(String order, int round, FireSupport.Point point) {}
-    private final Map<Mob, Release> releases = new WeakHashMap<>();
-    private final Map<Mob, Long> lastPulse = new WeakHashMap<>();
+    private RoundClock roundClock = new RoundClock();
+    public void roundClock(RoundClock shared) { roundClock = Objects.requireNonNull(shared); }
 
-    private Window window(Mob actor) throws ReflectiveOperationException {
-        if (!live(actor) || !(actor instanceof FireSupport.Weapon)) return null;
+    private Window window(Mob actor) throws ReflectiveOperationException { return window(actor,true); }
+    private Window window(Mob actor,boolean forLaunch) throws ReflectiveOperationException {
+        if (!live(actor) || !(actor instanceof FireSupport.Weapon) || forLaunch && !MatriarchTacticalGoal.rangedAllowed(actor)) return null;
         boolean how = id(actor).equals("spore:howitzer");
         if (how) {
             if (!(boolean) call(actor, "hasBothArms") || (boolean) call(actor, "isInMeleeRange")) return null;
@@ -405,7 +498,7 @@ public final class SporeCoreAdapter implements ModAdapter {
         for (var wrapped : actor.goalSelector.getAvailableGoals()) {
             Object goal = wrapped.getGoal();
             if (!goal.getClass().getName().equals(expected)) continue;
-            if (wrapped.isRunning()) return null; // Do not share a native attack already in progress.
+            if (forLaunch && wrapped.isRunning()) return null; // Do not share a native attack already in progress.
             Field counter = field(goal, how ? "attackTime" : armed ? "bombTimer" : "clusterCooldown");
             if (armed) return new Window(goal, counter, false, true, 40, 0.5);
             int interval = how ? field(goal, "attackInterval").getInt(goal) : (boolean) call(actor, "isAdapted") ? 20 : 40;
@@ -416,41 +509,68 @@ public final class SporeCoreAdapter implements ModAdapter {
     }
     private static boolean inRange(Mob actor, FireSupport.Point point, Window w) {
         if (w.armed) return actor.getY() > point.y() && Math.hypot(actor.getX()-point.x(), actor.getZ()-point.z()) <= w.range;
-        return actor.distanceToSqr(point.x(), point.y(), point.z()) <= w.range * w.range;
+        return w.howitzer || actor.distanceToSqr(point.x(), point.y(), point.z()) <= w.range * w.range;
+    }
+    public OptionalInt nativeCooldown(Mob actor) {
+        world.requireMainThread();
+        try {
+            var w = window(actor,false);
+            if (w == null) return OptionalInt.empty();
+            int value = w.counter.getInt(w.goal);
+            return OptionalInt.of(w.armed ? Math.max(0,40-value) : w.howitzer && value < 0 ? w.interval : Math.max(0,value));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) { return OptionalInt.empty(); }
+    }
+    public boolean abilityReady(Mob actor) { return nativeCooldown(actor).orElse(-1)==0; }
+
+    private boolean ready(Mob actor,FireSupport.Point point,Window w,BombardConfig cfg) throws IllegalAccessException {
+        int nativeTime = w.counter.getInt(w.goal);
+        // Idle Howitzer starts at -1. A positive native cooldown is never borrowed or advanced.
+        if (w.armed ? nativeTime != 0 : nativeTime > 0) return false;
+        int warmup = w.armed ? 40 : w.howitzer && nativeTime < 0 ? w.interval : 0;
+        return roundClock.ready(actor,point,actor.level().getGameTime(),warmup,w.armed,cfg);
     }
     public Optional<WeaponState> inspect(Mob actor, FireSupport.Point point) {
         try {
             var w = window(actor);
             if (w == null || !inRange(actor, point, w)) return Optional.empty();
-            int time = w.counter.getInt(w.goal);
-            return Optional.of(new WeaponState(w.armed, w.armed ? time == 40 && releases.containsKey(actor) : time == 0, w.range));
+            return Optional.of(new WeaponState(w.armed, ready(actor,point,w,null), w.range));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) { return Optional.empty(); }
     }
 
-    /** Once per authorized active tick before D's inspection. Inactive native goals do not tick themselves. */
+    @Override public Optional<BombardmentManager.Mount> inspectWeapon(Object value,FireSupport.Point at) {
+        world.requireMainThread();
+        if (!(value instanceof Mob actor) || !dev.matriarchwill.forge.HookCheck.verified("native_ranged")
+                || !MatriarchTacticalGoal.rangedAllowed(actor)) return Optional.empty();
+        var weapon=inspect(actor,at).orElse(null);
+        if (weapon==null || !weaponHooks(actor,weapon.armed())) return Optional.empty();
+        int radius=impactRadius(actor,weapon.armed()).orElse(-1);
+        return radius<0 ? Optional.empty() : Optional.of(new BombardmentManager.Mount(
+                this,actor.level(),actor,true,weapon.ready(),weapon.armed(),radius));
+    }
+    @Override public void advanceWeapon(Object value,FireSupport.Point point,BombardConfig cfg) {
+        if (value instanceof Mob actor) tickWeapon(actor,point,cfg);
+    }
     public void tickWeapon(Mob actor, FireSupport.Point point, BombardConfig cfg) {
         world.requireMainThread();
         try {
-            if (!live(actor)) return;
-            long tick = actor.level().getGameTime();
-            if (Objects.equals(lastPulse.put(actor, tick), tick)) return;
             var w = window(actor);
-            if (w == null || !inRange(actor, point, w) || !permissions.fire(actor, point, cfg)) {
-                releases.remove(actor);
-                return;
-            }
-            int time = w.counter.getInt(w.goal);
-            if (w.armed) {
-                if (!cfg.armedNukePermitted()) { releases.remove(actor); return; }
-                var next = new Release(cfg.orderId(), cfg.round(), point);
-                if (!next.equals(releases.put(actor, next))) time = 0;
-                w.counter.setInt(w.goal, Math.min(time + 1, 40));
-            } else {
-                releases.remove(actor);
-                if (time < 0) w.counter.setInt(w.goal, w.interval);
-                else if (time > 0) w.counter.setInt(w.goal, time - 1);
-            }
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) { releases.remove(actor); }
+            if (w == null || !inRange(actor,point,w) || w.armed && !cfg.armedNukePermitted()
+                    || !permissions.fire(actor,point,cfg)) return;
+            roundClock.advance(actor,cfg,point,actor.level().getGameTime());
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) { /* no authorization */ }
+    }
+
+    private static java.util.function.IntPredicate shots(Mob actor,Window w) throws ReflectiveOperationException {
+        var method = w.goal.getClass().getMethod(w.howitzer ? "getExtraShots" : "extraShots");
+        if (!method.trySetAccessible()) throw new IllegalAccessException();
+        int extra = (int)method.invoke(w.goal);
+        if (w.howitzer) {
+            int min = field(w.goal,"minShots").getInt(w.goal);
+            int max = Math.addExact(field(w.goal,"maxShots").getInt(w.goal),extra);
+            int count = net.minecraft.util.RandomSource.create().nextInt(min,max);
+            return i -> i < count;
+        }
+        return i -> i < actor.getRandom().nextInt(6,13+extra);
     }
     @Override public BombardReceipt fireEmptyPoint(Object level, Object shooter, BombardAim aim, BombardConfig cfg) {
         world.requireMainThread();
@@ -465,20 +585,23 @@ public final class SporeCoreAdapter implements ModAdapter {
             if (w == null || !inRange(actor, point, w) || isProtectedBlock(level, point.block(), actor)
                     || !permissions.fire(actor, point, cfg))
                 return new BombardReceipt(cfg.orderId(), ref, cfg.round(), false, false, PublicError.PROTECTED_TARGET);
-            int time = w.counter.getInt(w.goal);
             armed = w.armed;
             Boolean fired = false;
-            if (armed && cfg.armedNukePermitted() && time == 40 && actor instanceof FireSupport.ArmedWeapon nuke
-                    && new Release(cfg.orderId(), cfg.round(), point).equals(releases.remove(actor))) {
-                invoked = true;
-                fired = nuke.matriarchwill$release(point, cfg, true);
-            } else if (!armed && time == 0) {
-                double distance = Math.sqrt(actor.distanceToSqr(point.x(), point.y(), point.z()));
-                int delay = w.howitzer ? (int)Math.ceil(w.interval * (1 + distance / w.range)) : w.interval;
-                w.counter.setInt(w.goal, delay);
-                invoked = true;
-                // Empty coordinates have no native living-target burnable score. Airship passes 1.
-                fired = weapon.matriarchwill$fire(point, w.howitzer ? 0f : 1f);
+            if (ready(actor,point,w,cfg)) {
+                long now = actor.level().getGameTime();
+                double distance = Math.sqrt(actor.distanceToSqr(point.x(),point.y(),point.z()));
+                int delay = w.howitzer ? RoundClock.interval(w.interval,distance,w.range) : w.interval;
+                if (armed && cfg.armedNukePermitted() && actor instanceof FireSupport.ArmedWeapon nuke) {
+                    roundClock.fired(actor,now,delay);
+                    invoked = true;
+                    fired = nuke.matriarchwill$release(point,cfg,true);
+                } else if (!armed) {
+                    var more = shots(actor,w);
+                    roundClock.fired(actor,now,delay);
+                    invoked = true;
+                    fired = FireSupport.volley(more,() -> permissions.fire(actor,point,cfg)
+                            && live(actor) ? weapon.matriarchwill$fire(point,w.howitzer ? 0f : 1f) : Boolean.FALSE);
+                }
             }
             return new BombardReceipt(cfg.orderId(), ref, cfg.round(), fired, armed,
                     fired == null ? PublicError.PENDING_REVIEW : fired ? null : PublicError.NOT_AVAILABLE);
@@ -486,6 +609,41 @@ public final class SporeCoreAdapter implements ModAdapter {
             return new BombardReceipt(cfg.orderId(), ref, cfg.round(), invoked ? null : Boolean.FALSE, armed,
                     invoked ? PublicError.PENDING_REVIEW : PublicError.NOT_AVAILABLE);
         }
+    }
+
+    /** Native Hyper nest assignment only. No free structures, spawns or claim bypass. */
+    public boolean assignExpansionNest(Mob actor) {
+        world.requireMainThread();
+        if (!live(actor) || !(actor.level() instanceof ServerLevel level)
+                || classify(actor).tier()!=dev.matriarchwill.core.UnitTier.HYPER
+                || !supported(level,actor.blockPosition(),actor)) return false;
+        try {
+            var site = actor.blockPosition();
+            call(actor,"setNestLocation",BlockPos.class,site);
+            return site.equals(call(actor,"getNestLocation"));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) { return false; }
+    }
+    public List<String> verwaCandidates() {
+        world.requireMainThread();
+        try {
+            var config=Class.forName(ROOT+"Core.SConfig").getField("SERVER").get(null);
+            Object configured=call(field(config,"verwa_summons").get(config),"get");
+            if (!(configured instanceof List<?> pool)) return List.of();
+            return pool.stream().filter(String.class::isInstance).map(String.class::cast)
+                    .filter(name -> SporeCapabilityCatalog.classify(name).directEligible()
+                            && SporeCapabilityCatalog.classify(name).tier()!=dev.matriarchwill.core.UnitTier.CALAMITY
+                            && ForgeRegistries.ENTITY_TYPES.containsKey(ResourceLocation.parse(name))).toList();
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) { return List.of(); }
+    }
+    public boolean mutationReady() {
+        world.requireMainThread();
+        if (!dev.matriarchwill.forge.HookCheck.verified("mutation")) return false;
+        try {
+            var config = Class.forName(ROOT+"Core.SConfig").getField("SERVER").get(null);
+            Object pool = call(field(config,"human_ev").get(config),"get");
+            return pool instanceof List<?> list && list.size()==4 && MutationDraw.DEFAULTS.equals(new HashSet<>(list))
+                    && MutationDraw.DEFAULTS.stream().allMatch(id -> ForgeRegistries.ENTITY_TYPES.containsKey(ResourceLocation.parse(id)));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) { return false; }
     }
 
     public void bindMutation(Entity human, EvolutionLab lab, String source, String node, LongSupplier clock) {

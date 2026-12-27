@@ -122,17 +122,48 @@ public final class ShipmentTest {
         lostOrigin.minds.lost("m2");
         lostOrigin.minds.offline("m1");
         lostOrigin.minds.tickStart(3);
-        assert string(last(lostOrigin),"status").equals("in_transit");
+        assert string(last(lostOrigin),"status").equals("pending_refund");
         lostOrigin.now=4;
         sample(lostOrigin,"m1",250,5*S-B,S,false);
         lostOrigin.minds.tickStart(4);
         assert amount(last(lostOrigin),"refund_b")==56400 && lostOrigin.minds.node("m1").balance==5*S-B+56400;
+        var interrupted=network();
+        send(interrupted,"pending","m1","m4",B);
+        interrupted.minds.lost("m2");
+        interrupted.minds.offline("m1");
+        interrupted.minds.tickStart(2);
+        assert amount(last(interrupted),"pending_refund_b")==56400;
+        interrupted.minds.lost("m1");
+        interrupted.minds.tickStart(3);
+        assert interrupted.minds.transfers().save().pendingRefunds().isEmpty();
+        assert amount(last(interrupted),"origin_refunded_b")==0 && amount(last(interrupted),"refund_b")==0;
+        assert amount(last(interrupted),"abort_loss_b")==amount(last(interrupted),"net_deliver_b");
         var clipped=network();
         send(clipped,"clipped","vault","m4",B);
         assert clipped.ledger.transferIn(clipped.ledger.space()-3);
         clipped.minds.lost("m3");
         clipped.minds.tickStart(2);
-        assert amount(last(clipped),"refund_b")==3 && amount(last(clipped),"abort_loss_b")==109198;
+        assert amount(last(clipped),"refund_b")==54600 && amount(last(clipped),"abort_loss_b")==54601;
+        assert amount(last(clipped),"origin_refunded_b")==3 && amount(last(clipped),"pending_refund_b")==54597;
+        var json=new com.google.gson.Gson();
+        var saved=json.toJson(clipped.minds.save("queen"));
+        assert saved.contains("pending_refunds");
+        var changed=new Fixture();
+        changed.minds.restore("other",json.fromJson(saved,MindNetworkManager.State.class));
+        changed.minds.tickStart(3);
+        assert changed.ledger.biomass()==120*S && changed.minds.transfers().save().pendingRefunds().isEmpty();
+        for (int part:new int[]{97,54500}) {
+            var restarted=new Fixture();
+            restarted.minds.restore("queen",json.fromJson(saved,MindNetworkManager.State.class));
+            assert restarted.ledger.transferIn(restarted.ledger.space()-part);
+            restarted.minds.tickStart(4);
+            assert restarted.ledger.space()==0;
+            saved=json.toJson(restarted.minds.save("queen"));
+            assert amount(last(restarted),"pending_refund_b")== (part==97?54500:0);
+            assert restarted.ledger.spend(100,0);
+            restarted.minds.tickStart(5);
+            assert restarted.ledger.space()==(part==97?0:100);
+        }
         assert clipped.ledger.space()==0;
         var revoked=network();
         send(revoked,"prior","vault","m4",B);
@@ -159,11 +190,9 @@ public final class ShipmentTest {
         var split=network();
         var mixed=split.call("transfer_biomass","batch","{'transfers':[{'from':'m1','to':'m2','amount_b':'480000'},"
                 +"{'from':'m1','to':'m3','amount_b':'1'},{'from':'m2','to':'vault','amount_b':'480001'}]}");
-        assert mixed.accepted() && mixed.chargedE()==S;
-        var rows=mixed.privateResult().getAsJsonArray("results");
-        assert string(rows.get(0).getAsJsonObject(),"status").equals("in_transit");
-        for(int i=1;i<3;i++) assert string(rows.get(i).getAsJsonObject(),"error").equals("budget_limit");
-        assert split.minds.node("m1").free()==0 && split.minds.node("m2").balance==5*S;
+        assert !mixed.accepted() && mixed.error()==PublicError.BUDGET_LIMIT && mixed.chargedE()==0;
+        assert split.minds.node("m1").free()==4*S && split.minds.node("m2").balance==5*S && split.writes==0;
+        send(split,"within","m1","m2",4*S);
         split.minds.sample(new MindNetworkManager.Sample("m2","r","other",new BlockPos(500,0,0),true,false,5*S,S,2));
         split.minds.tickStart(150);
         assert !split.minds.online("m2") && string(last(split),"status").equals("in_transit");
@@ -173,6 +202,37 @@ public final class ShipmentTest {
         assert split.minds.node("m2").balance==9*S;
     }
     private static void ambiguity() throws Exception {
+        var first=network();
+        first.uncertain=true;
+        var only=first.call("transfer_biomass","just",args("m1","vault",S));
+        assert only.accepted() && only.error()==PublicError.PENDING_REVIEW && only.chargedE()==0;
+        assert first.ledger.availableE()==18*S && first.minds.transfers().save().pending().isEmpty();
+        var split=network();
+        split.uncertain=true;
+        var batch="{'transfers':[{'from':'vault','to':'m2','amount_b':'120000'},{'from':'m1','to':'vault','amount_b':'120000'}]}";
+        var input=parse(batch.replace((char)39,(char)34));
+        var ctx=split.context("transfer_biomass","limit",input);
+        for (long cap:new long[]{0,2*S-1}) {
+            var request=new dev.matriarchwill.core.Envelope.ToolRequest("session","limit","transfer_biomass",null,null,null,null,
+                    1000,cap,S,input);
+            var capped=new dev.matriarchwill.registry.ToolContext(ctx.scopes(),request,1,split.config,split,event->true);
+            assert split.registry.find("transfer_biomass").orElseThrow().quote(capped,input).error()==PublicError.BUDGET_LIMIT;
+            assert split.ledger.biomass()==120*S && split.writes==0;
+        }
+        var out=split.call("transfer_biomass","mixed",batch);
+        assert out.accepted() && out.error()==PublicError.PENDING_REVIEW && out.chargedE()==S;
+        assert split.ledger.biomass()==119*S && split.ledger.energy()==17*S && split.writes==1;
+        var rows=out.privateResult().getAsJsonArray("results");
+        assert string(rows.get(0).getAsJsonObject(),"status").equals("in_transit");
+        assert string(rows.get(1).getAsJsonObject(),"status").equals("pending_review");
+        var copy=new Fixture();
+        var gson=new com.google.gson.Gson();
+        copy.minds.restore("queen",gson.fromJson(gson.toJson(split.minds.save("queen")),MindNetworkManager.State.class));
+        sample(copy,"m1",250,5*S,0,false);
+        assert copy.call("transfer_biomass","mixed",batch).chargedE()==0;
+        assert copy.call("transfer_biomass","again",args("m1","vault",1)).error()==PublicError.PENDING_REVIEW;
+        assert copy.writes==0 && copy.minds.transfers().save().debitReviews().size()==1;
+        assert copy.ledger.biomass()==120*S && copy.minds.transfers().save().pending().size()==1;
         var f=network();
         send(f,"ambiguous","vault","m4",B);
         f.uncertain=true;
@@ -185,6 +245,37 @@ public final class ShipmentTest {
         restored.minds.tickStart(500);
         assert restored.writes==0 && integer(restored.minds.transfers().summary(),"transfer_review_count")==1;
         assert string(last(restored),"status").equals("pending_review");
+    }
+    private static void pipeline() throws Exception {
+        var f=network();
+        f.uncertain=true;
+        var auth=new dev.matriarchwill.forge.SessionAuthManager();
+        auth.setup(null);
+        assert auth.claim(java.util.UUID.randomUUID(),"overworld",false);
+        var receipts=new dev.matriarchwill.core.IdempotencyLedger();
+        var pipe=new dev.matriarchwill.core.ToolPipeline(f.registry,()->f.config,auth,f,e->true,receipts,f.ledger,
+                new dev.matriarchwill.core.ToolPipeline.Gates() {
+                    public boolean heatFits(dev.matriarchwill.registry.ToolContext c,float delta) { return true; }
+                    public boolean applyHeat(dev.matriarchwill.registry.ToolContext c,float delta) { return true; }
+                    public boolean canReplay(dev.matriarchwill.registry.ToolContext c,dev.matriarchwill.core.Envelope.ToolResult r) { return true; }
+                });
+        var input=parse(("{'transfers':[{'from':'vault','to':'m2','amount_b':'120000'},"
+                +"{'from':'m1','to':'vault','amount_b':'120000'}]}").replace((char)39,(char)34));
+        for (long cap:new long[]{0,2*S}) {
+            var request=new dev.matriarchwill.core.Envelope.ToolRequest(auth.scopes().sessionEpoch(),"case"+cap,
+                    "transfer_biomass",null,null,null,null,1000,cap,S,input);
+            var out=pipe.submit(request,1);
+            if (cap==0) {
+                assert !out.accepted() && out.error()==PublicError.BUDGET_LIMIT && f.writes==0;
+                assert f.ledger.availableB()==120*S && f.ledger.availableE()==18*S;
+            } else {
+                assert out.accepted() && out.error()==PublicError.PENDING_REVIEW && out.chargedE()==S && out.chargedB()==0;
+                assert out.privateResult().getAsJsonArray("results").size()==2;
+                assert pipe.submit(request,2).replay() && f.writes==1 && receipts.needsReview(auth.scopes(),request.requestId());
+                assert f.ledger.energy()==17*S && f.ledger.availableE()==17*S && f.ledger.biomass()==119*S;
+                assert f.minds.transfers().save().pending().size()==1;
+            }
+        }
     }
     private static void lock() throws Exception {
         var f=network();
@@ -209,6 +300,7 @@ public final class ShipmentTest {
         endpoints();
         limits();
         ambiguity();
+        pipeline();
         lock();
         System.out.println("ShipmentTest PASS both intercepts, reserves, clipped and dead origins, CAS retry, offline/dormant, locked rates, inbound capacity and reign");
     }

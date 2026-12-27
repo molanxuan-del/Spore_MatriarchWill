@@ -13,6 +13,12 @@ public final class ProductionTest implements DeploymentQuoter.Catalog, Productio
     private final Fixture f;
     private final ProductionManager production;
     private int calls, binds, wombs=1;
+    private int directed;
+    public SpawnReceipt spawnDirectedWomb(DeploymentQuoter.Plan p, SpawnParams params) {
+        assert p.directedWomb() && p.kind()==OrganKind.RECONSTRUCTOR && params.species().equals("spore:sieger");
+        directed++;
+        return new SpawnReceipt(params.orderId(),params.line(),1,true,"d"+directed,true,List.of("d"+directed),null);
+    }
     private boolean unknown;
     private DeploymentQuoter.Plan last;
     private ProductionTest() throws Exception {
@@ -24,10 +30,19 @@ public final class ProductionTest implements DeploymentQuoter.Catalog, Productio
     }
     public UnitTier tier(String species) {
         return switch(species) {
+            case "spore:sieger" -> UnitTier.CALAMITY;
             case "spore:knight" -> UnitTier.EVOLVED;
             case "spore:inf_human" -> UnitTier.NORMAL;
             default -> UnitTier.UNKNOWN;
         };
+    }
+    private BlockPos moved;
+    private boolean supported=true,protectedArea,safeImpact=true;
+    public ProductionManager.Landing resolveLanding(DeploymentQuoter.Plan p,int line) {
+        return new ProductionManager.Landing(moved==null?p.center():moved,supported,protectedArea,safeImpact);
+    }
+    public List<String> nativeCandidates(String pool) {
+        return "spore:random".equals(pool)?List.of("spore:bad","spore:inf_human"):List.of();
     }
     public Optional<String> randomContent(String pool, String request) {
         return pool.equals("spore:random") ? Optional.of("spore:inf_human") : Optional.empty();
@@ -35,7 +50,24 @@ public final class ProductionTest implements DeploymentQuoter.Catalog, Productio
     public boolean finalized(String s,String id,int ver) { return id.equals("t") && ver==1; }
     private final Set<String> facilities=new HashSet<>();
     public boolean discardOrgan(String ref) { return facilities.remove(ref); }
-    public boolean bind(String ref,String id,int ver) { binds++; return true; }
+    private final Map<String,Integer> locked=new HashMap<>();
+    public boolean lockTemplate(String order,String id,int ver,int count) {
+        return finalized("spore:knight",id,ver) && locked.putIfAbsent(order,count)==null;
+    }
+    public boolean templateLocked(String order,String species,String id,int version) {
+        return locked.getOrDefault(order,0)>0 && finalized(species,id,version);
+    }
+    public void releaseTemplate(String order,int count) {
+        assert locked.get(order)>=count;
+        locked.merge(order,-count,Integer::sum);
+    }
+    public boolean bind(String order,String ref,String species) {
+        assert "spore:knight".equals(species);
+        releaseTemplate(order,1);
+        binds++;
+        return true;
+    }
+    public String displayedSpecies(String species) { return species; }
     private float posted;
     public boolean heatFits(float delta) { return Float.isFinite(delta) && delta >= 0 && posted + delta < 100; }
     public boolean heat(float delta) { if (!heatFits(delta)) return false; posted += delta; return true; }
@@ -194,7 +226,143 @@ public final class ProductionTest implements DeploymentQuoter.Catalog, Productio
         copy.recordProduct("e1","p1","spore:knight",401);
         assert wallet.biomass()==112*S && wallet.availableB()==112*S;
     }
+    private void variantsAndSites() {
+        for (String variant:List.of("unknown","-1","2147483648","1.2","+1")) {
+            String content=",'species':'spore:knight','variant':'"+variant+"'";
+            for (String action:List.of("quote","produce"))
+                assert submit("invalid",action,content).error()==PublicError.INVALID_REQUEST;
+        }
+        assert production.queueLength()==0 && f.ledger.availableB()==120*S;
+        assert submit("valid","quote",",'species':'spore:knight','variant':'0'").accepted();
+        assert !submit("badpool","quote",",'species':'spore:knight','variant':'random'").accepted();
+        String random=",'species':'spore:random','variant':'random'";
+        var a=submit("pool","quote",random);
+        var b=submit("pool","quote",random);
+        assert a.privateResult().equals(b.privateResult());
+        assert string(object(a.privateResult(),"quote"),"species").equals("spore:inf_human");
+        String area="{'action':'deploy_organ','kind':'sinker','placement':{'mode':'area','radius':8,'pos':{'x':254,'y':0,'z':0}}}";
+        moved=new BlockPos(265,0,0);
+        assert !f.call("deploy_and_produce","outside",area).accepted();
+        moved=new BlockPos(257,0,0);
+        assert !f.call("deploy_and_produce","tier",area).accepted() && calls==0;
+        moved=new BlockPos(256,0,0);
+        var placed=f.call("deploy_and_produce","edge",area);
+        assert placed.accepted() && last.radius()==8 && last.center().x()==254 && last.pos().x()==256;
+        assert placed.chargedB()==29*S && placed.chargedE()==4*S;
+        var recycled=submit("scrap","recycle_organ",",'unit_ref':'e1'");
+        assert recycled.accepted() && f.ledger.biomass()==106*S;
+        assert !submit("twice","recycle_organ",",'unit_ref':'e1'").accepted();
+        var tree=f.config.toJson();
+        tree.addProperty("structure_grief_mode","safe_base");
+        f.config=dev.matriarchwill.config.GovernanceSnapshot.fromJson(tree);
+        safeImpact=false;
+        assert !submit("bed","deploy_organ",",'kind':'spore:sinker'").accepted();
+        safeImpact=true;
+        protectedArea=true;
+        assert !submit("container","deploy_organ",",'kind':'spore:sinker'").accepted();
+        protectedArea=false;
+        supported=false;
+        String exact=area.replace("'area','radius':8","'exact'");
+        moved=null;
+        assert !f.call("deploy_and_produce","air",exact).accepted();
+        supported=true;
+        moved=new BlockPos(253,0,0);
+        assert !f.call("deploy_and_produce","movedExact",exact).accepted();
+        moved=new BlockPos(257,0,0);
+        assert !submit("tax","deploy_organ",",'kind':'sinker','count':2").accepted();
+        f.minds.sample(new dev.matriarchwill.mind.MindNetworkManager.Sample("m","r","overworld",
+                new BlockPos(512,0,0),true,false,S,0,1));
+        moved=new BlockPos(513,0,0);
+        assert !f.call("support_mind","tax2","{'ability':'deploy_organ','node_ref':'m','params':{'kind':'sinker'}}").accepted();
+        assert calls==1;
+    }
+    private void calamity() {
+        assert f.ledger.transferIn(200*S);
+        var result=submit("cal","produce",",'species':'spore:sieger','count':2");
+        var q=object(result.privateResult(),"quote");
+        assert flag(q,"requires_shell") && flag(q,"native_maturation") && integer(q,"hatch_ticks")==2400;
+        assert amount(q,"total_b")==200*S && f.ledger.availableB()==120*S;
+        for (int i=1;i<2400;i++) production.tickStart(i);
+        assert calls==0 && directed==0;
+        production.tickStart(2400);
+        assert calls==0 && directed==2 && f.ledger.biomass()==120*S;
+        assert production.deliveries().deliveredCount()==0 && production.deliveries().pendingCount()==2;
+        production.recordCarrierLost("d1",true);
+        production.recordProduct("d1","dead","spore:sieger",2401);
+        production.recordProduct("d2","child","spore:sieger",2700);
+        production.recordProduct("d2","second","spore:sieger",2701);
+        assert production.deliveries().deliveredCount()==1 && production.deliveries().failedCount()==1;
+        assert f.ledger.biomass()==120*S && f.ledger.availableB()==120*S;
+    }
+    private void terminal() {
+        String arg=",'species':'spore:knight','template_id':'t','template_ver':1";
+        assert submit("grown","produce",arg+",'count':2").accepted();
+        assert submit("plain","produce",",'species':'spore:knight'").accepted();
+        for(int tick=1;tick<=400;tick++) production.tickStart(tick);
+        assert f.ledger.biomass()==96*S && f.ledger.availableB()==56*S;
+        production.recordCarrierOffline("e1");
+        production.recordCarrierLost("e1",false);
+        assert f.ledger.availableB()==56*S && production.deliveries().offlineCount()==1;
+        production.recordCarrierReview("e1");
+        assert production.deliveries().reviewCount()==1;
+        production.recordCarrierFailed("e1","addition_cancelled");
+        assert production.deliveries().reviewCount()==0;
+        production.recordCarrierLost("e1",true);
+        production.recordProduct("e3","z","spore:inf_human",401);
+        assert f.ledger.availableB()==76*S && f.ledger.availableE()==12*S;
+        assert production.deliveries().deliveredCount()==0 && production.deliveries().failedCount()==2;
+        var gson=new com.google.gson.Gson();
+        var wallet=new dev.matriarchwill.economy.QueenLedger(f.registry,()->f.config,f.ledger.save());
+        var copy=new ProductionManager(f.registry,()->f.config,wallet,new DeploymentQuoter(f.minds,this),()->null,this);
+        copy.restore(gson.fromJson(gson.toJson(production.save()),ProductionManager.State.class));
+        copy.recordCarrierLost("e2",true);
+        copy.recordProduct("e2","late","spore:knight",402);
+        assert wallet.availableB()==96*S && wallet.availableE()==18*S && copy.save().orders().isEmpty();
+        assert copy.deliveries().failedCount()==3 && copy.deliveries().delivery("e3").isEmpty();
+        production.resetForNewReign(f.config);
+        production.recordProduct("e2","late","spore:knight",403);
+        assert binds==0 && f.ledger.availableB()==120*S && f.ledger.availableE()==18*S;
+        assert f.ledger.save().archived().size()==1 && production.deliveries().pendingCount()==0;
+    }
+    private void nativeShellAndBlob() {
+        var denied=new HatchOrders.ShellBatch(f.config);
+        int[] writes={0};
+        java.util.function.BooleanSupplier write=()->{ writes[0]++; return true; };
+        assert denied.affordable(f.ledger,d->d==5) && !denied.affordable(f.ledger,d->d<5);
+        assert !denied.place(1,()->false,List.of(write),()->true) && writes[0]==0;
+        var zero=new HatchOrders.ShellBatch(f.config);
+        assert !zero.place(1,()->true,List.of(write),()->false) && zero.receipt(1).chargedB()==0;
+        var partial=new HatchOrders.ShellBatch(f.config);
+        assert !partial.place(2,()->true,List.of(write,()->false),()->true);
+        assert partial.receipt(2).written()==1 && partial.receipt(2).wombs()==0 && partial.receipt(2).chargedE()==0;
+        var good=new HatchOrders.ShellBatch(f.config);
+        assert good.place(1,()->true,List.of(write),()->true) && good.costB()==60*S;
+        assert good.place(1,()->true,List.of(write),()->true) && good.receipt(1).chargedB()==160*S;
+        assert good.receipt(1).chargedE()==14*S && good.receipt(1).written()==1;
+        assert f.ledger.spend(30*S,0) && !new HatchOrders.ShellBatch(f.config).affordable(f.ledger,d->true);
+        var children=production.deliveries();
+        for (String id:List.of("a","b","c")) children.naturalBlob("cradle",id,true,1);
+        children.naturalLost("a",false,2);
+        assert children.natural("a").orElseThrow().status().equals("offline");
+        children.naturalResult("a","worker","spore:worker",true,3);
+        children.naturalLost("a",true,4);
+        children.naturalResult("b",null,"spore:worker",false,3);
+        children.naturalLost("c",true,4);
+        assert children.natural("a").orElseThrow().status().equals("delivered");
+        assert children.natural("b").orElseThrow().status().equals("cancelled");
+        assert children.natural("c").orElseThrow().status().equals("killed");
+        assert children.deliveredCount()==0 && children.failedCount()==0;
+        children.shell(good.receipt(1));
+        var restored=new HatchOrders();
+        var gson=new com.google.gson.Gson();
+        restored.restore(gson.fromJson(gson.toJson(children.save()),HatchOrders.State.class));
+        assert restored.shellReceipts().size()==1 && restored.natural("a").orElseThrow().worker().equals("worker");
+    }
     public static void main(String[] args) throws Exception {
+        new ProductionTest().variantsAndSites();
+        new ProductionTest().terminal();
+        new ProductionTest().calamity();
+        new ProductionTest().nativeShellAndBlob();
         new ProductionTest().perLineReservations();
         new ProductionTest().cancelFar();
         new ProductionTest().reload();

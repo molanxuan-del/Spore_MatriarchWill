@@ -2,6 +2,8 @@ package dev.matriarchwill.behavior;
 
 import dev.matriarchwill.api.WorldBridgePort.BlockPos;
 import dev.matriarchwill.registry.TacticalDirective;
+import dev.matriarchwill.tactics.FormationPlanner.Point;
+import dev.matriarchwill.tactics.SegmentNavigation;
 import java.util.*;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
@@ -20,15 +22,40 @@ public final class MatriarchTacticalGoal extends Goal {
         Optional<TacticalDirective> current();
         boolean valid(TacticalDirective directive);
         Optional<Vec3> point(String ref);
+        Optional<Vec3> ally(String ref);
+        Optional<Vec3> approach(TacticalDirective directive);
+        boolean visible(net.minecraft.world.entity.LivingEntity target);
         boolean pathPermit();
         void blocked();
         void perform(TacticalDirective directive);
+        void executed(TacticalDirective directive);
+        boolean performConfirmed(TacticalDirective directive);
     }
+    private static final Map<Mob,TacticalDirective> ATTACK = new WeakHashMap<>();
+    public static void attackToggle(Mob actor,TacticalDirective toggle) {
+        if (toggle == null) ATTACK.remove(actor);
+        else {
+            DefaultBehaviorBlocks.AttackPolicy.from(toggle);
+            ATTACK.put(actor,toggle);
+        }
+    }
+    public static boolean meleeAllowed(Mob actor) { return policy(actor).meleeAllowed(); }
+    public static boolean rangedAllowed(Mob actor) { return policy(actor).rangedAllowed(); }
+    private static DefaultBehaviorBlocks.AttackPolicy policy(Mob actor) {
+        var toggle = ATTACK.get(actor);
+        if (toggle != null && actor.level().getGameTime() >= toggle.expiresTick()) {
+            ATTACK.remove(actor);
+            toggle = null;
+        }
+        return DefaultBehaviorBlocks.AttackPolicy.from(toggle);
+    }
+    private net.minecraft.world.level.pathfinder.Path ownedPath;
     private final Mob mob;
     private final Orders orders;
     private TacticalDirective slot;
+    private Vec3 destination;
     private long lastPath = -1;
-    private final Map<String,Long> cooldowns = new HashMap<>();
+
 
     public MatriarchTacticalGoal(Mob mob, Orders orders) {
         this.mob = mob;
@@ -50,36 +77,50 @@ public final class MatriarchTacticalGoal extends Goal {
     }
     @Override public boolean canContinueToUse() { return active(slot) && orders.current().filter(slot::equals).isPresent(); }
     @Override public boolean requiresUpdateEveryTick() { return true; }
-    @Override public void stop() { mob.getNavigation().stop(); slot = null; }
+    public boolean travelling() {
+        return slot!=null && ownedPath!=null && destination!=null && (mob.getNavigation().isDone()
+                || mob.getNavigation().getPath()==ownedPath);
+    }
+    private void stopOwned() {
+        if (ownedPath != null && mob.getNavigation().getPath() == ownedPath) mob.getNavigation().stop();
+        ownedPath = null;
+        destination=null;
+    }
+    @Override public void stop() { stopOwned(); slot = null; }
     @Override public void tick() {
         if (!canContinueToUse()) { stop(); return; }
         var p = slot.params();
         switch (slot.actionId()) {
-            case "hold_position" -> mob.getNavigation().stop();
+            case "hold_position" -> {
+                stopOwned();
+                if (mob.getNavigation().isDone()) orders.executed(slot);
+            }
+            case "toggle_native_attack" -> { attackToggle(mob,slot); orders.executed(slot); }
+            case "bombard_wall" -> { if (rangedAllowed(mob)) orders.perform(slot); }
+            case "breach_path" -> {
+                if (!meleeAllowed(mob)) { stopOwned(); return; }
+                var approach=orders.approach(slot);
+                if (approach.isPresent()) move(approach.get(),1);
+                else { stopOwned(); orders.perform(slot); }
+            }
             case "retreat_to_rally" -> orders.point(p.get("rally_ref").getAsString())
                     .ifPresentOrElse(at -> move(at,p.has("speed_scale") ? p.get("speed_scale").getAsDouble() : 1),
-                            () -> mob.getNavigation().stop());
-            case "escort_ally" -> orders.point(p.get("ally_ref").getAsString()).ifPresentOrElse(at -> {
+                            this::stopOwned);
+            case "escort_ally" -> orders.ally(p.get("ally_ref").getAsString()).ifPresentOrElse(at -> {
                 if (mob.position().distanceTo(at) > p.get("max_dist").getAsDouble()) move(at,1);
-                else mob.getNavigation().stop();
-            }, () -> mob.getNavigation().stop());
+                else { stopOwned(); if (mob.getNavigation().isDone()) orders.executed(slot); }
+            }, this::stopOwned);
             case "flee_from_target","kite_at_range" -> {
                 var target = mob.getTarget();
-                if (target == null || !target.isAlive() || !mob.hasLineOfSight(target)) { mob.getNavigation().stop(); return; }
+                if (target == null || !target.isAlive() || !orders.visible(target)) { stopOwned(); return; }
                 Vec3 delta = mob.position().subtract(target.position());
                 boolean kite = slot.actionId().equals("kite_at_range");
                 double min = p.get(kite ? "min_dist" : "distance").getAsDouble();
                 if (!kite || delta.length() < min) move(mob.position().add(delta.normalize().scale(min)),1);
                 else if (delta.length() > p.get("max_dist").getAsDouble()) move(target.position(),1);
-                else mob.getNavigation().stop();
+                else { stopOwned(); if (mob.getNavigation().isDone()) orders.executed(slot); }
             }
-            case "trigger_capture_image", "emit_alert" -> {
-                long now = mob.level().getGameTime();
-                if (now >= cooldowns.getOrDefault(slot.actionId(),0L)) {
-                    cooldowns.put(slot.actionId(),now + p.get("cooldown_ticks").getAsInt());
-                    orders.perform(slot);
-                }
-            }
+            case "trigger_capture_image", "emit_alert" -> orders.performConfirmed(slot);
             case "disperse_search" -> orders.point("origin").ifPresent(center -> {
                 double angle = mob.getId() * 2.39996323 + (mob.level().getGameTime() / 80) * .71;
                 double r = p.get("radius").getAsDouble() * .8;
@@ -90,10 +131,21 @@ public final class MatriarchTacticalGoal extends Goal {
     }
     private void move(Vec3 at, double speed) {
         long now = mob.level().getGameTime();
+        var nav=mob.getNavigation();
+        if (!nav.isDone()) {
+            if (!travelling()) return;
+            if (!nav.isStuck() && destination!=null && destination.distanceToSqr(at)<2.25) return;
+        }
         if (lastPath >= 0 && now - lastPath < 5 || !orders.pathPermit()) return;
         lastPath = now;
         mob.getLookControl().setLookAt(at.x,at.y,at.z);
-        if (!mob.getNavigation().moveTo(at.x,at.y,at.z,speed)) orders.blocked();
+        var proposed=SegmentNavigation.propose(mob,new Point(at.x,at.y,at.z));
+        if (proposed==null || !nav.moveTo(proposed,speed) || nav.getPath()==null) orders.blocked();
+        else {
+            ownedPath=nav.getPath();
+            destination=at;
+            if (!slot.actionId().equals("breach_path")) orders.executed(slot);
+        }
     }
 
     public static final class ForgeSurface implements StructureGriefGuard.Surface {
@@ -107,18 +159,38 @@ public final class MatriarchTacticalGoal extends Goal {
         @Override public StructureGriefGuard.Evidence evidence(Object level, BlockPos pos, Object actor) {
             return proof.read(level,pos,actor);
         }
-        @Override public boolean sensitive(Object level, BlockPos pos) {
-            if (!(level instanceof Level world)) return true;
+        @Override public StructureGriefGuard.ObservedBlock observedBlock(Object level,BlockPos pos) {
+            if (!(level instanceof Level world) || !world.getChunkSource().hasChunk(pos.x()>>4,pos.z()>>4)) return null;
+            var at=new net.minecraft.core.BlockPos(pos.x(),pos.y(),pos.z());
+            var state=world.getBlockState(at);
+            if (state.isAir()) return null;
+            var key=net.minecraftforge.registries.ForgeRegistries.BLOCKS.getKey(state.getBlock());
+            if (key==null) return null;
+            return new StructureGriefGuard.ObservedBlock(key.toString(),state.getDestroySpeed(world,at),tag -> {
+                var name=ResourceLocation.tryParse(tag);
+                return name!=null && state.is(TagKey.create(Registries.BLOCK,name));
+            });
+        }
+        @Override public boolean sensitive(Object level, BlockPos pos) { return isSafeBaseProtected(level,pos); }
+        @Override public boolean isSafeBaseProtected(Object level, BlockPos pos) { return classify(level,pos,true); }
+        @Override public boolean isPriorityContainerOrBed(Object level,BlockPos pos) { return classify(level,pos,false); }
+        public static boolean protectedAt(Level level,net.minecraft.core.BlockPos pos) {
+            return classify(level,new BlockPos(pos.getX(),pos.getY(),pos.getZ()),true);
+        }
+        private static boolean classify(Object level,BlockPos pos,boolean protective) {
+            if (!(level instanceof Level world)) return protective;
             var at = new net.minecraft.core.BlockPos(pos.x(),pos.y(),pos.z());
-            if (!world.getChunkSource().hasChunk(at.getX() >> 4,at.getZ() >> 4)) return true;
+            if (!world.getChunkSource().hasChunk(at.getX() >> 4,at.getZ() >> 4)) return protective;
             var state = world.getBlockState(at);
             var block = state.getBlock();
-            if (block instanceof BedBlock || block instanceof RespawnAnchorBlock || block instanceof Container
-                    || state.is(CORE)) return true;
+            if (block instanceof RespawnAnchorBlock || state.is(CORE)) return protective;
+            if (block instanceof BedBlock || block instanceof Container) return true;
             if (!state.hasBlockEntity()) return false;
             var be = world.getBlockEntity(at);
-            if (be == null || be instanceof Container || be.getCapability(ForgeCapabilities.ITEM_HANDLER).isPresent())
-                return true;
+            if (be == null) return protective;
+            if (be instanceof Container) return true;
+            if (!protective) return false;
+            if (be.getCapability(ForgeCapabilities.ITEM_HANDLER).isPresent()) return true;
             for (var side : net.minecraft.core.Direction.values())
                 if (be.getCapability(ForgeCapabilities.ITEM_HANDLER,side).isPresent()) return true;
             return false;

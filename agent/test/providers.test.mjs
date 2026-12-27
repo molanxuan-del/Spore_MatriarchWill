@@ -5,10 +5,10 @@ import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { readFile } from 'node:fs/promises'
-import { createBackend } from '../providers.mjs'
+import { createBackend, Meter } from '../providers.mjs'
 import { createRunner, runService } from '../pi-runner.mjs'
 import { fixture, respond, replay, png, until } from './fixtures.mjs'
-import { publish } from '../files.mjs'
+import { publish, readJson } from '../files.mjs'
 
 const key = 'test-' + randomUUID()
 // The loopback fixture must never see developer credentials, even under a configured shell.
@@ -134,6 +134,7 @@ test('serial scheduler coalesces new wakes, no overlapping calls or duplicate re
     await until(() => requests.length >= 2)
     assert(JSON.stringify(requests[1].body.messages).includes('WAKE3'))
     assert.equal(peak, 1)
+    await until(async () => (await readJson(join(dir,'agent-cursor.json'),true))?.completed_wake_id === 'wake_3')
     assert.notEqual(requests[0].headers['x-opencode-session'], 'bad')
   } finally {
     release()
@@ -173,4 +174,37 @@ test('malicious tool arguments cannot echo API credentials to Java or public eve
   assert(!log.includes(key))
   const { readdir } = await import('node:fs/promises')
   assert.deepEqual(await readdir(join(dir, 'inbox')), [])
+})
+
+test('concurrent world reservations enforce hourly cap and out-of-order settlement preserves both charges', async () => {
+  const {dir} = await fixture()
+  const model = {cost:{input:1,cacheRead:1,cacheWrite:1,output:2},contextWindow:1000,maxTokens:500}
+  const pair = (name,limits)=>[0,1].map(()=>new Meter(limits,join(dir,name)))
+  for (const limits of [{maxApiCallsPerHour:1},{dailyCostUsdCap:0.003}]) {
+    const results = await Promise.allSettled(pair(Object.keys(limits)[0]+'.json',limits).map(m=>m.reserve(model)))
+    assert.equal(results.filter(r=>r.status==='fulfilled').length,1)
+    assert.match(results.find(r=>r.status==='rejected').reason.message,/hour_limit|daily_limit/)
+  }
+  const [a,b] = await Promise.all(pair('usage-world1.json',{}).map(m=>m.reserve(model)))
+  await b({totalTokens:100,cost:{total:.0008}})
+  await a({totalTokens:200,cost:{total:.0007}})
+  await a({totalTokens:200,cost:{total:.0007}})
+  const record = await readJson(join(dir,'usage-world1.json'))
+  assert.equal(record.calls.length,2)
+  assert(Math.abs(record.usd-.0015)<1e-10)
+})
+
+test('hour rejection leaves wake claim resumable before network I/O', async t => {
+  const {dir,world,wake} = await fixture()
+  const {baseUrl,requests} = await server(t,()=>({content:'done'}))
+  const opts = {...config,baseUrl,worldDir:world}
+  const run = limits => runService({...opts,limits},{once:true,pollMs:10})
+  assert.equal((await run({maxApiCallsPerHour:0})).stopped,'hour_limit')
+  const cursor = () => readJson(join(dir,'agent-cursor.json'))
+  assert.equal((await cursor()).claimed_wake_id,wake.wake_id)
+  assert.equal((await cursor()).completed_wake_id,null)
+  assert.equal(requests.length,0)
+  assert.equal((await run({})).stopped,undefined)
+  assert.equal((await cursor()).completed_wake_id,wake.wake_id)
+  assert.equal(requests.length,1)
 })

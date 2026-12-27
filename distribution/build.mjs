@@ -40,14 +40,14 @@ if($env:MW_ACTION -eq 'create'){
 export function files(dir){
   return readdirSync(dir,{recursive:true,withFileTypes:true}).filter(e=>e.isFile()).map(e=>join(e.parentPath,e.name))
 }
-export const required=['config.example.json','launch.mjs','启动母皇.cmd','先读我.txt','runtime.json','Pi-LICENSE.txt','shared/tools-manifest.json','scripts/desktop.mjs','scripts/打开只读看板.cmd','dashboard/母皇意志-观察台.html','dashboard/panels.mjs','dashboard/viewer.mjs','dashboard/format.cjs','dashboard/sample-replay.jsonl','agent/main.mjs','agent/package.json','agent/bridge-client.mjs','agent/providers.mjs','agent/files.mjs','agent/tools.mjs','agent/documents.mjs','agent/pi-runner.mjs','agent/system-prompt.mjs']
+export const required=['config.example.json','launch.mjs','启动母皇.cmd','先读我.txt','runtime.json','Pi-LICENSE.txt','shared/tools-manifest.json','scripts/desktop.mjs','scripts/打开只读看板.cmd','dashboard/母皇意志-观察台.html','dashboard/panels.mjs','dashboard/viewer.mjs','dashboard/format.cjs','dashboard/sample-replay.jsonl','agent/main.mjs','agent/package.json','agent/bridge-client.mjs','agent/providers.mjs','agent/files.mjs','agent/tools.mjs','agent/documents.mjs','agent/math-sandbox.mjs','agent/pi-runner.mjs','agent/system-prompt.mjs']
 function build(){
   const {values:v}=parseArgs({options:Object.fromEntries(['mod-jar','node-zip','out','version'].map(k=>[k,{type:'string'}]))})
   const version=v.version??'0.2.0-B3.1'
   assert(/^[\w.-]+$/.test(version)&&v['mod-jar']&&v.out,'--mod-jar JAR --out DIR [--node-zip ZIP] [--version VERSION]')
   const spec=JSON.parse(readFileSync(join(root,'shared/tools-manifest.json'),'utf8'))
   assert.equal(version,spec.version+'-B3.1','Mod 和发行版号不匹配')
-  assert.equal(spec.tools.length,30)
+  assert.equal(spec.tools.length,31)
   const out=resolve(v.out),name='Spore-MatriarchWill-'+version+'-Windows-x64.zip'
   mkdirSync(out,{recursive:true})
   assert(!existsSync(join(out,name))&&!existsSync(join(out,'SHA256SUMS.txt')),'请指定新的输出目录')

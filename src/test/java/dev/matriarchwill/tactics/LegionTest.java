@@ -21,12 +21,28 @@ public final class LegionTest {
         w.ok("manage_direct","{'action':'unmark_elite','unit_ref':'u'}");
         assert !l.isElite("u") && l.isDirect("u");
         var shot = w.ok("manage_force","{'action':'select_snapshot','area':{'center':{'x':0,'y':0,'z':0},'radius':4}}");
+        var publicSnapshot=l.teamPanel().get(0).getAsJsonObject();
+        assert string(publicSnapshot,"snapshot_id").equals("s1") && !publicSnapshot.has("member_refs")
+                && !publicSnapshot.toString().contains(string(shot,"snapshot_id"));
         w.add("late",2);
         String cmd = "{'order_type':'march','scope':{'snapshot_id':'" + string(shot,"snapshot_id") + "'}" + DEST + "}";
         assert w.call("order_force",cmd,"go",200).chargedE() == 12 * FIXED_SCALE;
         l.tickEnd(1,12);
         assert l.frozenMembers("go").equals(List.of("u","v")) && !w.commands.containsKey("late");
+        var panel=l.orderPanel().get(0).getAsJsonObject();
+        assert integer(panel,"arrived_count")==0 && integer(panel,"blocked_count")==0
+                && string(panel,"snapshot_id").equals("s1") && string(panel,"state").equals("applied");
         l.observed("go","u",1);
+        assert !w.ok("order_status","{'action':'battle_log','order_id':'go'}").toString().contains("\"observed\":true");
+        assert !l.observed("go",2,"u","arrived",null,1);
+        assert !l.observed("go",1,"u","damage",null,1);
+        assert !l.observed("go",1,"u","arrived",null,1);
+        w.add("u",50);
+        assert !l.observed("go",1,"u","arrived",null,0);
+        assert !l.observed("go",1,"u","arrived",null,2);
+        assert l.observed("go",1,"u","arrived",null,1);
+        assert integer(l.orderPanel().get(0).getAsJsonObject(),"arrived_count")==1;
+        w.add("u",0);
         assert flag(w.ok("order_status","{'action':'battle_log','order_id':'go'}").getAsJsonArray("orders")
                 .get(0).getAsJsonObject(),"observed");
         w.ok("manage_force","{'action':'create_team','team_ref':'one','unit_refs':['u','v'],'leader_ref':'v','formation':'line'}");
@@ -44,7 +60,18 @@ public final class LegionTest {
         var bridge = new BridgeNarrowingController();
         assert bridge.update(Formation.LINE,true,false) == Formation.COLUMN;
         assert bridge.update(Formation.LINE,false,false) == Formation.COLUMN;
+        assert bridge.update(Formation.LINE,false,true) == Formation.COLUMN;
+        assert bridge.update(Formation.LINE,false,true) == Formation.COLUMN;
         assert bridge.update(Formation.LINE,false,true) == Formation.LINE;
+        var destination = new Point(30,0,0);
+        var narrow = new Soldier("head",NORMAL,false,new Point(5,0,0),true,true,false,List.of());
+        var crossed = new Soldier("head",NORMAL,false,new Point(15,0,0),true,false,true,List.of());
+        var tail = new Soldier("rear",NORMAL,false,new Point(2,0,0),true,false,true,List.of());
+        assert bridge.update(Formation.LINE,List.of(narrow,tail),destination,true)==Formation.COLUMN;
+        for(int n=0;n<5;n++) assert bridge.update(Formation.LINE,List.of(crossed,tail),destination,true)==Formation.COLUMN;
+        for(int n=0;n<3;n++) assert bridge.update(Formation.LINE,List.of(crossed),destination,false)==Formation.COLUMN;
+        for(int n=0;n<3;n++) assert bridge.update(Formation.LINE,List.of(crossed),destination,true)==
+                (n==2 ? Formation.LINE : Formation.COLUMN);
         var p = new Point(1,0,0);
         var q = new Point(2,0,0);
         var tracker = new FocusTracker();
@@ -97,6 +124,101 @@ public final class LegionTest {
         var result = w.ok("order_status","{'action':'status','order_id':'delivery'}")
                 .getAsJsonArray("orders").get(0).getAsJsonObject();
         assert flag(result,"delivered") && !result.has("applied");
+        takeoverAndRoster();
+        pipeline();
         System.out.println("LegionTest PASS");
+    }
+
+    static void takeoverAndRoster() throws Exception {
+        var w = new LaneDWorld();
+        String march="{'order_type':'march','scope':{'unit_refs':['u']}"+DEST+"}";
+        String timed=march.replace("'scope':","'takeover_ticks':40,'scope':");
+        var receipt=w.call("order_force",timed,"control",100);
+        assert receipt.accepted() && receipt.chargedE()==0 && receipt.heatDelta()==0;
+        w.legion.tickEnd(1,0);
+        w.blocked=true;
+        w.legion.tickEnd(2,12);
+        w.blocked=false;
+        w.canPost=false;
+        w.legion.tickEnd(3,12);
+        w.canPost=true;
+        for(int i=4;i<=41;i++) w.legion.tickEnd(i,12);
+        assert w.takeoverEnergy==185*FIXED_SCALE/100 && Math.abs(w.takeoverHeat-11.1)<.00001 : w.takeoverEnergy;
+        assert !w.commands.containsKey("u");
+        assert !w.call("order_force",timed.replace(":40,",":1201,"),"tooLong",2000).accepted();
+        assert !w.call("order_force",timed.replace("['u']","['u','v']"),"multi",50).accepted();
+        w.now=42;
+        var window=w.call("order_force",march,"window",100,42L,44L,0);
+        assert window.accepted() && window.chargedE()==0 && window.heatDelta()==0;
+        w.legion.tickEnd(42,1);
+        w.legion.tickEnd(43,1);
+        w.legion.tickEnd(44,1);
+        assert w.takeoverEnergy==195*FIXED_SCALE/100;
+        w.ok("manage_force","{'action':'retire_units','unit_refs':['u']}");
+        w.prep=900;
+        assert w.call("order_force",march,"low",100,null,null,0).error()==PublicError.BUDGET_LIMIT;
+        assert w.funded==0;
+        var again=w.call("order_force",march,"ok",100,null,null,900);
+        assert again.chargedB()==900 && amount(again.privateResult(),"preparation_b")==900 && w.funded==900;
+        assert w.call("manage_direct","{'action':'assign_direct','unit_ref':'u'}").chargedB()==0;
+        w.ok("manage_force","{'action':'retire_units','unit_refs':['u']}");
+        w.prep=900;
+        assert w.call("manage_direct","{'action':'assign_direct','unit_ref':'u'}").chargedB()==900;
+        w.ok("manage_force","{'action':'retire_units','unit_refs':['u']}");
+        w.prep=900;
+        String team="{'action':'create_team','team_ref':'test','unit_refs':['u','v']}";
+        assert w.call("manage_force",team).chargedB()==900;
+        assert w.call("manage_force",team.replace("create_team","update_team")).chargedB()==0;
+        assert w.call("order_force",march.replace("'unit_refs':['u']","'team_ref':'test'"),"team",100).accepted();
+        w.legion.tickEnd(54,12);
+        assert "team".equals(w.commands.get("u").orderId());
+        w.ok("manage_force",team.replace("create_team","update_team").replace("['u','v']","['v']"));
+        assert !w.commands.containsKey("u") && w.commands.containsKey("v");
+        w.ok("manage_force","{'action':'disband_team','team_ref':'test'}");
+        assert w.commands.isEmpty();
+        w.units.put("u",new Soldier("u",NORMAL,false,new Point(0,0,0),false,false,true,List.of()));
+        assert !w.call("order_force",march,"offline",100).accepted();
+        assert !w.call("manage_direct","{'action':'assign_direct','unit_ref':'u'}").accepted();
+        w.add("u",50);
+        assert w.call("order_force",march.replace("'march'","'expedition','expedition_mode':'expand'"),"expand",100).accepted();
+        w.legion.tickEnd(55,12);
+        w.legion.tickEnd(56,12);
+        assert w.expansions==1 && w.ok("order_status","{'action':'battle_log','order_id':'expand'}")
+                .toString().contains("expanded_refs");
+    }
+
+    static void pipeline() throws Exception {
+        var w=new LaneDWorld();
+        var auth=new dev.matriarchwill.forge.SessionAuthManager();
+        auth.setup(null);
+        assert auth.claim(UUID.randomUUID(),"minecraft:overworld",false);
+        var ledger=new dev.matriarchwill.economy.QueenLedger(w.tools,() -> w.config);
+        var pipe=new dev.matriarchwill.core.ToolPipeline(w.tools,() -> w.config,auth,w,e -> true,
+                new dev.matriarchwill.core.IdempotencyLedger(),ledger,new dev.matriarchwill.core.ToolPipeline.Gates() {
+            public boolean heatFits(dev.matriarchwill.registry.ToolContext c,float amount) { return true; }
+            public boolean applyHeat(dev.matriarchwill.registry.ToolContext c,float amount) { return true; }
+            public boolean canReplay(dev.matriarchwill.registry.ToolContext c,dev.matriarchwill.core.Envelope.ToolResult r) {
+                return true;
+            }
+        });
+        var args=parse("{\"order_type\":\"guard\",\"scope\":{\"unit_refs\":[\"u\"]}}");
+        var session=auth.scopes().sessionEpoch();
+        w.prep=900;
+        long before=ledger.biomass();
+        var low=new dev.matriarchwill.core.Envelope.ToolRequest(session,"low","order_force","low",0,null,null,100,0,10*FIXED_SCALE,args);
+        assert pipe.submit(low,1).error()==PublicError.BUDGET_LIMIT && ledger.biomass()==before && w.funded==0;
+        var ok=new dev.matriarchwill.core.Envelope.ToolRequest(session,"ok","order_force","ok",0,null,null,100,900,10*FIXED_SCALE,args);
+        var receipt=pipe.submit(ok,1);
+        assert receipt.accepted() && receipt.chargedB()==900 && amount(receipt.privateResult(),"preparation_b")==900 : receipt;
+        assert pipe.submit(ok,2).replay() && ledger.biomass()==before-900 && ledger.availableB()==ledger.biomass() && w.funded==900;
+        if (w.tools.spec("order_force").orElseThrow().parameters().getAsJsonObject("properties").has("takeover_ticks")) {
+            args.addProperty("takeover_ticks",37);
+            var req=new dev.matriarchwill.core.Envelope.ToolRequest(session,"live","order_force","live",0,null,null,100,0,0,args);
+            var accepted=pipe.submit(req,2);
+            assert accepted.accepted() && accepted.chargedE()==0 && accepted.heatDelta()==0 : accepted;
+            for(int i=2;i<=39;i++) w.legion.tickEnd(i,12);
+            assert w.takeoverEnergy==222000 && Math.abs(w.takeoverHeat-11.1)<.00001;
+            System.out.println("ToolPipeline takeover 37 ticks / 222000 fixed / 11.1 heat, preparation 900 once PASS");
+        }
     }
 }

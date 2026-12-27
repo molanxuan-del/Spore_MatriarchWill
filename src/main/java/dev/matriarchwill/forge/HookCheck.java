@@ -16,9 +16,17 @@ import org.spongepowered.asm.service.ServiceNotAvailableError;
  */
 public final class HookCheck implements IMixinConfigPlugin {
     private static final Set<String> VERIFIED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final Set<String> REQUIRED=Set.of("damage","vibration","carrier","womb","product","cradle","proto",
+            "income","scan","fire","vector","guidance","airship","nuke","mutation","vent","knight","split","merge",
+            "evolve_add","evolve_discard","natural_child","salvage_proto","salvage_womb","native_melee","native_ranged",
+            "nuke_offset","sinker");
+    private static final java.util.Map<String,Set<String>> GATES=new java.util.concurrent.ConcurrentHashMap<>();
+    private static final Set<String> TARGETS=java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final String ENTITY="com.Harbinger.Spore.Sentities.";
     private static final Set<String> SHOOT = Set.of("m_6504_", "performRangedAttack");
     private static final Set<String> TICK = Set.of("tick", "m_8119_");
     private static final String BASE = "dev/matriarchwill/";
+    private static final String ORDNANCE=BASE+"forge/OrdnanceHooks";
     private static final String HATCH = BASE + "hatch/HatchHooks";
     private static final String FIRE = BASE + "fire/FireSupport";
     private static final String SPORE = BASE + "spore/SporeCoreAdapter";
@@ -27,6 +35,39 @@ public final class HookCheck implements IMixinConfigPlugin {
     private static void record(String hook, boolean ready) {
         if (ready) VERIFIED.add(hook);
         else VERIFIED.remove(hook);
+    }
+
+    private static void gate(String key,String target,IMixinInfo info,boolean installed) {
+        var verified=GATES.computeIfAbsent(key,k -> java.util.concurrent.ConcurrentHashMap.newKeySet());
+        String current=target.replace('/','.');
+        if (installed) verified.add(current);
+        else verified.remove(current);
+        var required=info.getTargetClasses().stream().map(t -> t.replace('/','.'))
+                .filter(t -> !t.endsWith(".TumoroidNuke") && !t.endsWith(".Sinker")).toList();
+        TARGETS.addAll(required);
+        record(key,!required.isEmpty() && verified.containsAll(required));
+    }
+
+    /** Force transformation, never class initialization, before selling a not-yet-encountered capability. */
+    static void prepare(ClassLoader loader) {
+        for (String name:List.of("BasicInfected.InfectedHuman","Calamities.Howitzer","Calamities.Hinderburg",
+                "Projectile.FleshBomb","Utility.TumoroidNuke","Matriarch.Matriarch","Matriarch.Others.Cradle",
+                "Matriarch.Others.Sinker","Organoids.Proto","Organoids.Womb","Organoids.Verwa","Fungoid.FungoidBlob",
+                "EvolvedInfected.Knight","Fungoid.Worker$WorkerSplitGoal","Fungoid.Worker$WorkerMergeGoal","SporeVibrationUser"))
+            TARGETS.add(ENTITY+name);
+        for (int pass=0;pass<2;pass++) for (String target:List.copyOf(TARGETS)) {
+            try { Class.forName(target,false,loader); }
+            catch (ClassNotFoundException | LinkageError missing) { /* The affected capability remains unavailable. */ }
+        }
+    }
+    public static boolean ready(String... hooks) {
+        for (String name:hooks) if (!verified(name)) return false;
+        return true;
+    }
+    public static String diagnostic() {
+        var missing=new java.util.TreeSet<>(REQUIRED);
+        missing.removeAll(VERIFIED);
+        return "hooks="+(REQUIRED.size()-missing.size())+"/"+REQUIRED.size()+" unavailable="+missing;
     }
 
     @Override
@@ -56,15 +97,27 @@ public final class HookCheck implements IMixinConfigPlugin {
                 record("carrier",complete && sites(type,Set.of("spawnAndLearnStuff"),HATCH,"can") >= 2
                         && sites(type,Set.of("generateProtectiveWomb"),HATCH,"shell") > 0
                         && sites(type,Set.of("summonWombs"),HATCH,"can") > 0
+                        && sites(type,Set.of("summonWombs"),HATCH,"beginShell")==1
+                        && sites(type,Set.of("summonWombs"),HATCH,"endShell")>0
                         && injected(type,Set.of("summonOrganoid"),"mw$remember"));
             }
-            case "VerwaMixin" -> record("product",sites(type,Set.of("SummonStoredEntity"),HATCH,"product") > 0);
-            case "WombMixin" -> record("womb",sites(type,Set.of("summon"),HATCH,"product") > 0
-                    && sites(type,Set.of("summon"),HATCH,"wombPool")==1);
+            case "VerwaMixin" -> {
+                if (target.endsWith(".FungoidBlob"))
+                    record("natural_child",sites(type,Set.of("summonEntity"),HATCH,"naturalChild")==1);
+                else record("product",sites(type,Set.of("SummonStoredEntity"),HATCH,"product")>0);
+            }
+            case "WombMixin" -> {
+                record("womb",sites(type,Set.of("summon"),HATCH,"product")>0
+                        && sites(type,Set.of("summon"),HATCH,"wombPool")==1);
+                record("salvage_womb",sites(type,Set.of("AssimilateNearbyInfected"),HATCH,"salvage")==1);
+            }
             case "CradleMixin" -> record("cradle",sites(type,Set.of("summonBlob"),HATCH,"nativeAdd") > 0
                     && sites(type,TICK,INCOME,"observe") == 2);
-            case "ProtoMixin" -> record("proto",List.of("SummonHelpers","SummonConstructor","createMatriarch")
-                    .stream().allMatch(method -> sites(type,Set.of(method),HATCH,"nativeAdd") > 0));
+            case "ProtoMixin" -> {
+                record("proto",List.of("SummonHelpers","SummonConstructor","createMatriarch")
+                        .stream().allMatch(method -> sites(type,Set.of(method),HATCH,"nativeAdd")>0));
+                record("salvage_proto",sites(type,Set.of("harvestBiomassByDespawning"),HATCH,"salvage")==3);
+            }
             case "ProtoIncomeMixin" -> record("income",sites(type,TICK,INCOME,"observe") == 2);
             case "ProtoScanMixin" -> {
                 var scan = Set.of("scanForHosts");
@@ -76,14 +129,28 @@ public final class HookCheck implements IMixinConfigPlugin {
                 String hurts = BASE+"perception/NetHurtTracker";
                 var hurt = Set.of("actuallyHurt","m_6475_");
                 var write = Set.of("setHealth","m_21153_");
-                record("damage",sites(type,hurt,hurts,"begin") > 0 && sites(type,hurt,hurts,"end") > 0
+                var outer=Set.of("hurt","m_6469_");
+                record("damage",sites(type,outer,hurts,"beginOuter")==1 && sites(type,outer,hurts,"endOuter")>0
+                        && sites(type,hurt,hurts,"begin") > 0 && sites(type,hurt,hurts,"end") > 0
                         && sites(type,write,hurts,"beforeWrite") > 0 && sites(type,write,hurts,"afterWrite") > 0);
             }
             case "SporeVibrationMixin" -> record("vibration",sites(type,Set.of("onReceiveVibration","m_280271_"),
                     BASE+"perception/OwnDamageCapture","vibration") > 0);
+            case "NativeMeleeGateMixin" -> gate("native_melee",target,info,
+                    sites(type,Set.of("m_7327_","doHurtTarget"),BASE+"behavior/MatriarchTacticalGoal","meleeAllowed")==1
+                            && (!target.endsWith(".Griefer") || sites(type,Set.of("explodeGriefer"),ORDNANCE,"canConvert")==1));
+            case "NativeRangedGateMixin" -> {
+                if (target.endsWith(".TumoroidNuke")) record("nuke_offset",
+                        sites(type,Set.of("explodeNuke"),ORDNANCE,"explode")==1
+                                && sites(type,Set.of("explodeNuke"),ORDNANCE,"canConvert")==1);
+                else if (target.endsWith(".Sinker"))
+                    record("sinker",sites(type,Set.of("blowUp"),HATCH,"mayDetonate")==2);
+                else gate("native_ranged",target,info,
+                        sites(type,SHOOT,BASE+"behavior/MatriarchTacticalGoal","rangedAllowed")==1);
+            }
             case "HowitzerMixin" -> {
                 boolean direct = type.interfaces.contains(FIRE+"$Weapon") && axes(type)
-                        && sites(type,SHOOT,FIRE,"after") == 1 && sites(type,SHOOT,FIRE,"permitLaunch") == 1
+                        && sites(type,SHOOT,ORDNANCE,"add")==1 && sites(type,SHOOT,FIRE,"after") == 1 && sites(type,SHOOT,FIRE,"permitLaunch") == 1
                         && injected(type,SHOOT,"matriarchwill$height")
                         && List.of("nearby","box","armor","health","kind").stream().allMatch(suffix ->
                                 injected(type,Set.of("compareEntity"),"matriarchwill$"+suffix));
@@ -95,9 +162,10 @@ public final class HookCheck implements IMixinConfigPlugin {
                     && sites(type,Set.of("setTarget"),FIRE,"currentPoint") > 0);
             case "HinderburgMixin" -> {
                 boolean direct = type.interfaces.contains(FIRE+"$ArmedWeapon") && axes(type)
-                        && injected(type,SHOOT,"matriarchwill$height") && sites(type,SHOOT,FIRE,"after") == 1;
+                        && injected(type,SHOOT,"matriarchwill$height") && sites(type,SHOOT,ORDNANCE,"add")==1 && sites(type,SHOOT,FIRE,"after") == 1;
                 record("airship",direct);
-                record("nuke",direct && sites(type,Set.of("SummonNuke"),FIRE,"after") == 1);
+                record("nuke",direct && sites(type,Set.of("SummonNuke"),ORDNANCE,"add")==1
+                        && sites(type,Set.of("SummonNuke"),FIRE,"after") == 1);
             }
             case "InfectedHumanMixin" -> record("mutation",type.interfaces.contains(BASE+"evolution/MutationDraw$Host")
                     && sites(type,Set.of("baseTick","m_6075_"),BASE+"evolution/MutationDraw$Slot","candidates") == 1);

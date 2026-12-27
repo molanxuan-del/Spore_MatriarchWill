@@ -19,6 +19,11 @@ public final class BidirectionalTransferService {
     private final Map<String,Shipment> pending=new LinkedHashMap<>();
     private final Deque<Settlement> closed=new ArrayDeque<>();
     private final Set<String> uncertain=new HashSet<>();
+    private final Map<String,Settlement> refunds=new LinkedHashMap<>();
+    public record DebitReview(QueenLedger.Key request,Shipment leg,long before,long expectedAfter) {}
+    public record ReviewReceipt(QueenLedger.Key request,JsonObject args,JsonObject result) {}
+    private final List<DebitReview> debits=new ArrayList<>();
+    private final List<ReviewReceipt> reviews=new ArrayList<>();
     private long serial, inboundVault;
 
     public record Shipment(@SerializedName("transfer_id") String transferId, String from, String to,
@@ -80,15 +85,34 @@ public final class BidirectionalTransferService {
             return row;
         }
     }
-    public record Settlement(Shipment shipment,boolean aborted,long tick,long refund) {
+    public record Settlement(Shipment shipment,boolean aborted,long tick,long refund,long outstanding) {
+        public Settlement(Shipment s,boolean aborted,long tick,long refund) { this(s,aborted,tick,refund,0); }
         public Settlement {
-            require(tick>=shipment.start && refund>=0 && refund<=shipment.net
+            require(outstanding>=0 && outstanding<=refund && tick>=shipment.start && refund>=0 && refund<=shipment.net
                     && (aborted || tick>=shipment.arrive && refund==0));
         }
-        JsonObject row() { return shipment.row(aborted?"aborted":"arrived",tick,aborted?0:shipment.net,refund,false); }
+        JsonObject row() {
+            var row=shipment.row(aborted?"aborted":"arrived",tick,aborted?0:shipment.net,refund,false);
+            row.addProperty("pending_refund_b",encodeFixed(outstanding));
+            row.addProperty("origin_refunded_b",encodeFixed(refund-outstanding));
+            if (outstanding>0) {
+                row.addProperty("status","pending_refund");
+                if (shipment.throughVault()) row.addProperty(shipment.from.equals("vault")?"vault_delta_b":"mind_delta_b",
+                        Long.toString(refund-outstanding-shipment.amount));
+            }
+            return row;
+        }
     }
-    public record State(long serial,List<Shipment> pending,List<Settlement> recent,Set<String> uncertain) {
+    public record State(long serial,List<Shipment> pending,List<Settlement> recent,Set<String> uncertain,
+                        @SerializedName("pending_refunds") List<Settlement> pendingRefunds,
+                        List<DebitReview> debitReviews,List<ReviewReceipt> reviewReceipts) {
+        public State(long serial,List<Shipment> pending,List<Settlement> recent,Set<String> uncertain) {
+            this(serial,pending,recent,uncertain,List.of(),List.of(),List.of());
+        }
         public State {
+            pendingRefunds=pendingRefunds==null?List.of():List.copyOf(pendingRefunds);
+            debitReviews=debitReviews==null?List.of():List.copyOf(debitReviews);
+            reviewReceipts=reviewReceipts==null?List.of():List.copyOf(reviewReceipts);
             pending=List.copyOf(pending);
             recent=List.copyOf(recent);
             uncertain=Set.copyOf(uncertain);
@@ -100,7 +124,7 @@ public final class BidirectionalTransferService {
         this.ledger = ledger;
     }
     long inboundVault() { return inboundVault; }
-    public State save() { return new State(serial,List.copyOf(pending.values()),List.copyOf(closed),uncertain); }
+    public State save() { return new State(serial,List.copyOf(pending.values()),List.copyOf(closed),uncertain,List.copyOf(refunds.values()),debits,reviews); }
     void restore(State state) {
         require(pending.isEmpty() && closed.isEmpty());
         serial=state.serial;
@@ -113,7 +137,20 @@ public final class BidirectionalTransferService {
             require(seen.add(s.transferId) && known(s.from) && known(s.to) && s.relays.stream().allMatch(this::known));
             add(s);
         }
-        require(pending.keySet().containsAll(state.uncertain));
+        for (var r:state.pendingRefunds) {
+            require(r.aborted && r.outstanding>0 && known(r.shipment.from) && seen.add(r.shipment.transferId));
+            require(r.refund==r.shipment.net-SupplyNetwork.portion(r.shipment.net,r.shipment.abortRatio,RoundingMode.CEILING));
+            refunds.put(r.shipment.transferId,r);
+        }
+        for (var r:state.debitReviews) {
+            require(seen.add(r.leg.transferId) && known(r.leg.from) && r.before-r.expectedAfter==r.leg.amount);
+            debits.add(r);
+        }
+        for (var r:state.reviewReceipts) {
+            reviews.add(r);
+            replay.put(r.request,new Receipt(r.args.deepCopy(),r.result.deepCopy()));
+        }
+        for (String ref:state.uncertain) require(pending.containsKey(ref) || refunds.containsKey(ref));
         uncertain.addAll(state.uncertain);
         for (String ref:seen) require(ref.startsWith("t") && Long.parseLong(ref.substring(1),36)<=serial);
     }
@@ -123,6 +160,9 @@ public final class BidirectionalTransferService {
         if(s.to.equals("vault")) inboundVault=Math.addExact(inboundVault,s.net);
     }
     void clear() {
+        refunds.clear();
+        debits.clear();
+        reviews.clear();
         pending.clear();
         uncertain.clear();
         closed.clear();
@@ -135,76 +175,111 @@ public final class BidirectionalTransferService {
         require(prior.args.equals(args));
         return true;
     }
+    private static void budget(boolean ok) { if (!ok) throw new ProtocolException(PublicError.BUDGET_LIMIT); }
+    private static long accumulate(long a,long b) {
+        budget(a<=Long.MAX_VALUE-b);
+        return a+b;
+    }
+    private boolean locked(String ref) {
+        if ("vault".equals(ref)) return false;
+        if (network.frozen(ref)) return true;
+        for (var d:debits) if (ref.equals(d.leg.from)) return true;
+        for (String id:uncertain) {
+            if (pending.containsKey(id) && ref.equals(pending.get(id).to)
+                    || refunds.containsKey(id) && ref.equals(refunds.get(id).shipment.from)) return true;
+        }
+        return false;
+    }
+    List<Shipment> preflight(ToolContext ctx,JsonObject args) {
+        var list=args.getAsJsonArray("transfers");
+        require(list!=null && list.size()>=1 && list.size()<=10);
+        Map<String,Long> outgoing=new HashMap<>(),incoming=new HashMap<>();
+        List<Shipment> legs=new ArrayList<>();
+        long total=0,now=ctx.nowTick();
+        budget(serial<=Long.MAX_VALUE-list.size());
+        for(var item:list) {
+            var leg=item.getAsJsonObject();
+            String from=id(leg,"from"),to=id(leg,"to");
+            long amount=amount(leg,"amount_b");
+            require(!from.equals(to) && amount>0);
+            if (locked(from) || locked(to)) throw new ProtocolException(PublicError.PENDING_REVIEW);
+            total=accumulate(total,amount);
+            var route=network.route(network.position(from),network.position(to),ctx.governance());
+            long loss=route.loss(amount),net=amount-loss;
+            budget(now<=Long.MAX_VALUE-route.delayTicks());
+            outgoing.merge(from,amount,BidirectionalTransferService::accumulate);
+            incoming.merge(to,net,BidirectionalTransferService::accumulate);
+            legs.add(new Shipment("t"+Long.toString(serial+legs.size()+1,36),from,to,amount,loss,net,
+                    route.mode(),route.distanceBlocks(),route.pathBlocks(),route.relayNodeRefs(),now,now+route.delayTicks(),
+                    route.lossRatio(),BigDecimal.valueOf(ctx.governance().transferAbortLossRatio())));
+        }
+        if (ctx.request().capB()>0 || outgoing.containsKey("vault")) budget(total<=ctx.request().capB());
+        outgoing.forEach((ref,b)->budget(b<=(ref.equals("vault")?ledger.availableB():network.active(ref).free())));
+        incoming.forEach((ref,b)->budget(b<=space(ref)));
+        return legs;
+    }
+    private BigInteger balances(Set<String> sources) {
+        BigInteger sum=BigInteger.ZERO;
+        for (String source:sources) sum=sum.add(BigInteger.valueOf(
+                "vault".equals(source)?ledger.biomass():network.node(source).balance));
+        return sum;
+    }
     JsonObject batch(ToolContext ctx, JsonObject args) {
         var key=QueenLedger.Key.of(ctx);
         if (replay(ctx,args)) return replay.get(key).result.deepCopy();
-        var list=args.getAsJsonArray("transfers");
-        require(list!=null && list.size()>=1 && list.size()<=10);
-        Set<String> touched=new HashSet<>();
-        for(var item:list) {
-            var leg=item.getAsJsonObject();
-            touched.add(id(leg,"from")); touched.add(id(leg,"to"));
-            require(amount(leg,"amount_b")>0);
-        }
-        BigInteger before=total(touched), sent=BigInteger.ZERO;
+        var legs=preflight(ctx,args);
+        var sources=new HashSet<String>();
+        legs.forEach(s->sources.add(s.from));
+        var beforeBatch=balances(sources);
         var results=new JsonArray();
-        for(var item:list) {
-            var leg=item.getAsJsonObject();
-            String from=id(leg,"from"), to=id(leg,"to");
-            long b=amount(leg,"amount_b");
-            JsonObject result;
-            try {
-                var s=dispatch(ctx,from,to,b);
-                result=s.row("in_transit",s.start,0,0,true);
-                sent=sent.add(BigInteger.valueOf(s.net)).add(BigInteger.valueOf(s.distanceLoss));
-            } catch (ProtocolException denied) {
-                if (denied.error()==PublicError.PENDING_REVIEW) throw denied;
-                result=new JsonObject();
-                result.addProperty("from",from);
-                result.addProperty("to",to);
-                result.addProperty("status","rejected");
-                result.addProperty("error",denied.error().code());
+        boolean review=false;
+        long sent=0;
+        for (var s:legs) {
+            JsonObject result=new JsonObject();
+            result.addProperty("from",s.from);
+            result.addProperty("to",s.to);
+            result.addProperty("status","rejected");
+            result.addProperty("error",review?"pending_review":"not_available");
+            if (!review) {
+                serial++;
+                boolean paid=false;
+                if (s.from.equals("vault")) paid=ledger.spend(s.amount,0);
+                else {
+                    var origin=network.node(s.from);
+                    long before=origin.balance;
+                    try {
+                        paid=network.write(Map.of(s.from,before-s.amount),s.start);
+                        if (paid) origin.transferred=s.start;
+                    } catch (RuntimeException | LinkageError ambiguous) {
+                        review=true;
+                        debits.add(new DebitReview(key,s,before,before-s.amount));
+                        result.addProperty("transfer_id",s.transferId);
+                        result.addProperty("status","pending_review");
+                        result.addProperty("error","pending_review");
+                        result.addProperty("before_b",encodeFixed(before));
+                        result.addProperty("expected_after_b",encodeFixed(before-s.amount));
+                    }
+                }
+                if (paid) {
+                    add(s);
+                    sent+=s.amount;
+                    result=s.row("in_transit",s.start,0,0,true);
+                }
             }
-            result.addProperty("requested_b",encodeFixed(b));
+            result.addProperty("requested_b",encodeFixed(s.amount));
             result.addProperty("transferred_b","0");
             results.add(result);
         }
-        if (!before.equals(total(touched).add(sent))) throw new IllegalStateException("transfer reconciliation");
         var out=new JsonObject();
         out.add("results",results);
+        out.addProperty("principal_sent_b",encodeFixed(sent));
         out.addProperty("vault_after_b",encodeFixed(ledger.biomass()));
-        out.addProperty("total_conserved",true);
+        if (review) {
+            out.addProperty("pending_review",true);
+            reviews.add(new ReviewReceipt(key,args.deepCopy(),out.deepCopy()));
+        } else out.addProperty("total_conserved",beforeBatch.equals(balances(sources).add(BigInteger.valueOf(sent))));
         replay.put(key,new Receipt(args.deepCopy(),out.deepCopy()));
         return out;
-    }
-    private BigInteger total(Set<String> refs) {
-        BigInteger sum = BigInteger.valueOf(ledger.biomass());
-        for (String ref : refs) {
-            var node = network.node(ref);
-            if (node != null) sum = sum.add(BigInteger.valueOf(node.balance));
-        }
-        return sum;
-    }
-    private Shipment dispatch(ToolContext ctx,String from,String to,long amount) {
-        require(!from.equals(to));
-        var route=network.route(network.position(from),network.position(to),ctx.governance());
-        long loss=route.loss(amount),net=amount-loss,now=ctx.nowTick();
-        boolean sourceVault=from.equals("vault");
-        if (amount>(sourceVault?ledger.availableB():network.active(from).free())
-                || net>space(to) || now>Long.MAX_VALUE-route.delayTicks())
-            throw new ProtocolException(PublicError.BUDGET_LIMIT);
-        var s=new Shipment("t"+Long.toString(Math.incrementExact(serial),36),from,to,amount,loss,net,
-                route.mode(),route.distanceBlocks(),route.pathBlocks(),route.relayNodeRefs(),now,now+route.delayTicks(),
-                route.lossRatio(),BigDecimal.valueOf(ctx.governance().transferAbortLossRatio()));
-        if (sourceVault) require(ledger.spend(amount,0));
-        else {
-            var origin=network.active(from);
-            if (!network.write(Map.of(from,origin.balance-amount),now)) throw new ProtocolException(PublicError.NOT_AVAILABLE);
-            origin.transferred=now;
-        }
-        serial++;
-        add(s);
-        return s;
     }
     private long space(String ref) {
         if (ref.equals("vault")) return ledger.space();
@@ -215,6 +290,7 @@ public final class BidirectionalTransferService {
     private boolean credit(String transfer,String ref,long amount,long now,boolean refund) {
         if (amount==0) return true;
         if (ref.equals("vault")) return refund ? ledger.transferIn(amount) : ledger.acceptInbound(amount);
+        if (locked(ref)) return false;
         var node=network.active(ref);
         if (node.balance>NATIVE_CAP-amount) return false;
         try {
@@ -231,6 +307,7 @@ public final class BidirectionalTransferService {
 
     /** No rerouting after departure. Offline and dormant accounts wait for fresh live evidence. */
     void advance(long now) {
+        for (var entry:List.copyOf(refunds.entrySet())) payRefund(entry.getValue(),now);
         var iterator=pending.values().iterator();
         while (iterator.hasNext()) {
             Shipment s=iterator.next();
@@ -239,10 +316,7 @@ public final class BidirectionalTransferService {
             long refund=0;
             if(aborted) {
                 if (!network.destroyed(s.from)) {
-                    if (!online(s.from)) continue;
-                    long lost=SupplyNetwork.portion(s.net,s.abortRatio,RoundingMode.CEILING);
-                    refund=Math.min(s.net-lost,space(s.from));
-                    if (!credit(s.transferId,s.from,refund,now,true)) continue;
+                    refund=s.net-SupplyNetwork.portion(s.net,s.abortRatio,RoundingMode.CEILING);
                 }
             } else {
                 if(now<s.arrive || !online(s.to) || !s.relays.stream().allMatch(network::online)) continue;
@@ -250,8 +324,29 @@ public final class BidirectionalTransferService {
             }
             if(s.to.equals("vault")) inboundVault-=s.net;
             iterator.remove();
+            payRefund(new Settlement(s,aborted,now,refund,refund),now);
+        }
+    }
+    private void payRefund(Settlement r,long now) {
+        var s=r.shipment;
+        if (uncertain.contains(s.transferId)) return;
+        long remaining=r.outstanding;
+        if (remaining>0 && online(s.from)) {
+            long part=Math.min(remaining,space(s.from));
+            if (credit(s.transferId,s.from,part,now,true)) remaining-=part;
+        }
+        // An offline origin can return. A confirmed-destroyed one cannot claim an outstanding remainder.
+        long due=r.refund;
+        if (remaining>0 && network.destroyed(s.from)) {
+            due-=remaining;
+            remaining=0;
+        }
+        var next=new Settlement(s,r.aborted,r.tick,due,remaining);
+        if (remaining>0) refunds.put(s.transferId,next);
+        else {
+            refunds.remove(s.transferId);
             if(closed.size()>=HISTORY) closed.removeFirst();
-            closed.addLast(new Settlement(s,aborted,now,refund));
+            closed.addLast(next);
         }
     }
     public JsonObject summary() {
@@ -264,10 +359,19 @@ public final class BidirectionalTransferService {
             if (!s.relays.isEmpty()) relayed++;
             if(rows.size()<HISTORY) rows.add(s.row(uncertain.contains(s.transferId)?"pending_review":"in_transit",s.start,0,0,false));
         }
+        BigInteger due=BigInteger.ZERO;
+        for (var r:refunds.values()) {
+            due=due.add(BigInteger.valueOf(r.outstanding));
+            var row=r.row();
+            if (uncertain.contains(r.shipment.transferId)) row.addProperty("status","pending_review");
+            if (rows.size()<HISTORY) rows.add(row);
+        }
+        out.addProperty("pending_refund_count",refunds.size());
+        out.addProperty("pending_refund_b",due.toString());
         var recent=closed.descendingIterator();
         while (recent.hasNext() && rows.size()<HISTORY) rows.add(recent.next().row());
         out.addProperty("in_transit_count",pending.size());
-        out.addProperty("transfer_review_count",uncertain.size());
+        out.addProperty("transfer_review_count",uncertain.size()+debits.size());
         out.addProperty("in_transit_b",transit.toString());
         out.addProperty("relay_transfer_count",relayed);
         out.addProperty("vault_inbound_b",encodeFixed(inboundVault));

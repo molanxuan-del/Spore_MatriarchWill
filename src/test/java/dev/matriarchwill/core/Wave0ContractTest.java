@@ -35,7 +35,7 @@ public final class Wave0ContractTest {
         tools();
         blocks();
         adapters();
-        System.out.println("Wave0ContractTest OK: strict JSON, envelope, governance, 4 registries and 30 tools");
+        System.out.println("Wave0ContractTest OK: strict JSON, envelope, governance, 4 registries and 31 tools");
     }
 
     private static void check(boolean result, String message) {
@@ -146,7 +146,7 @@ public final class Wave0ContractTest {
     private static void governance() throws Exception {
         var g = GovernanceSnapshot.defaults();
         var json = g.toJson();
-        check(json.size() == 129 && json.size() == GovernanceSnapshot.class.getRecordComponents().length, "config coverage");
+        check(json.size() == 132 && json.size() == GovernanceSnapshot.class.getRecordComponents().length, "config coverage");
         var guide = Path.of("docs","SERVER-ADMIN-GUIDE.md");
         if (Files.exists(guide)) {
             var listed = new JsonObject();
@@ -248,9 +248,11 @@ public final class Wave0ContractTest {
         if (ToolRegistry.class.getResource("/shared/tools-manifest.json") != null) {
             check(ToolRegistry.loadManifest().listSpecs().equals(registry.listSpecs()), "packaged manifest drift");
         }
-        check(registry.listSpecs().size() == 30 && registry.manifestNames().size() == 30, "tool inventory");
+        check(registry.listSpecs().size() == 31 && registry.manifestNames().size() == 31, "tool inventory");
         check(registry.listSpecs().stream().filter(t -> t.layer().equals(ToolSpec.JAVA_BRIDGE)).count() == 24,
                 "bridge count");
+        check(registry.listSpecs().stream().filter(t -> !t.layer().equals(ToolSpec.NODE_LOCAL)).count() == 30
+                && registry.spec("math_sandbox").orElseThrow().layer().equals(ToolSpec.NODE_LOCAL), "30 legacy plus math");
         var spec = registry.spec("catalog").orElseThrow();
         spec.parameters().remove("type");
         check(spec.parameters().has("type"), "schema isolation");
@@ -259,6 +261,20 @@ public final class Wave0ContractTest {
         check(registry.find("catalog").orElseThrow() == handler && registry.find("unknown").isEmpty(), "tool lookup");
         reject(() -> registry.register(handler));
         reject(() -> registry.register(new TestHandler(registry.spec("doc_read").orElseThrow())));
+        var manifest = parse(bytes);
+        var declarations = manifest.getAsJsonArray("tools");
+        var extension = declarations.get(0).getAsJsonObject().deepCopy();
+        extension.addProperty("op","extra_catalog");
+        declarations.add(extension);
+        var extended = ToolRegistry.fromManifest(manifest.toString().getBytes(StandardCharsets.UTF_8));
+        var blocks = new BehaviorBlockRegistry();
+        dev.matriarchwill.behavior.DefaultBehaviorBlocks.register(blocks);
+        reject(() -> QueenCore.verifyRegistry(extended, blocks));
+        for (var declared : extended.listSpecs()) if (ToolSpec.JAVA_BRIDGE.equals(declared.layer()))
+            extended.register(new TestHandler(declared));
+        QueenCore.verifyRegistry(extended, blocks);
+        check(extended.listSpecs().size() == 32, "approved extension");
+        reject(() -> registry.register(new TestHandler(extended.spec("extra_catalog").orElseThrow())));
         var dynamic = new ToolRegistry();
         dynamic.register(handler);
         check(dynamic.manifestNames().equals(Set.of("catalog")), "dynamic registration");
@@ -304,13 +320,13 @@ public final class Wave0ContractTest {
     private static void blocks() {
         var registry = new BehaviorBlockRegistry();
         ConditionBlock condition = new ConditionBlock() {
-            @Override public String id() { return "always"; }
+            @Override public String id() { return "test_always"; }
             @Override public JsonObject paramSchema() { return new JsonObject(); }
             @Override public Set<SensoryChannel> requiredChannels() { return Set.of(); }
             @Override public boolean evaluate(RuleEvalContext ctx, JsonObject params) { return true; }
         };
         ActionBlock action = new ActionBlock() {
-            @Override public String id() { return "hold_position"; }
+            @Override public String id() { return "test_hold"; }
             @Override public JsonObject paramSchema() { return new JsonObject(); }
             @Override public Set<UnitCapability> requiredCapabilities() { return Set.of(UnitCapability.CAN_MOVE); }
             @Override public Set<String> conflictTags() { return Set.of("MOVE_CONTROL"); }
@@ -320,19 +336,28 @@ public final class Wave0ContractTest {
                 return new TacticalDirective(ctx.unitRef(), id(), params, ctx.nowTick() + 5);
             }
         };
+        dev.matriarchwill.behavior.DefaultBehaviorBlocks.register(registry);
+        check(registry.listConditions().size() == 16 && registry.listActions().size() == 12, "published blocks");
         registry.register(condition);
         registry.register(action);
         var ctx = new RuleEvalContext("u1", 100, Set.of(), Set.of(UnitCapability.CAN_MOVE),
                 GovernanceSnapshot.defaults(), new JsonObject());
-        check(registry.findCondition("always").orElseThrow().evaluate(ctx, new JsonObject()), "IF lookup");
+        check(registry.findCondition("test_always").orElseThrow().evaluate(ctx, new JsonObject()), "IF lookup");
         check(registry.findAction(action.id()).orElseThrow().compile(ctx, new JsonObject()).expiresTick() == 105,
                 "THEN lookup");
+        var tools = new ToolRegistry();
+        var extra = new ToolSpec("test_extension", ToolGroup.fromCode("A"), ToolSpec.JAVA_BRIDGE, "test",
+                parse("{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"),
+                false, true, false, 0, 0, "free", List.of(), Set.of(PublicError.INVALID_REQUEST));
+        tools.register(new TestHandler(extra));
+        QueenCore.verifyRegistry(tools, registry);
         reject(() -> registry.register(condition));
         reject(() -> registry.register(action));
     }
 
     private static void adapters() {
-        check(OrganKind.values().length == 11 && OrganKind.fromId("spore:verva") == OrganKind.VERVA
+        check(OrganKind.values().length == 12 && OrganKind.fromId("sinker") == OrganKind.SINKER
+                && OrganKind.fromId("spore:sinker") == OrganKind.SINKER && OrganKind.fromId("spore:verva") == OrganKind.VERVA
                 && OrganKind.fromId("spore:reconstructor") == OrganKind.RECONSTRUCTOR, "organ registry ids");
         reject(() -> OrganKind.fromId("spore:verwa"));
         var registry = new AdapterRegistry();
@@ -347,7 +372,9 @@ public final class Wave0ContractTest {
         registry.register(new TestAdapter("claim", true, true));
         check(registry.isProtectedBlock(level, pos, null), "active veto");
         reject(() -> registry.register(adapter));
-        new BombardAim(AimKind.XZ, 0.0, null, -1.0, null, 12.0);
+        new BombardAim(AimKind.XZ, 0.0, null, -1.0, -64.0, 12.0);
+        reject(() -> new BombardAim(AimKind.XZ, 0.0, null, -1.0, 1.0, 1.0));
+        reject(() -> new BombardAim(AimKind.XYZ, 0.0, 0.0, -1.0, null, 1.0));
         reject(() -> new BombardAim(AimKind.XZ, 0.0, 0.0, -1.0, null, null));
         reject(() -> new BombardAim(AimKind.XYZ, Double.NaN, 0.0, -1.0, null, null));
         check(!new BombardConfig("o1", 1, true, GovernanceSnapshot.defaults()).armedNukePermitted(), "nuke gate");

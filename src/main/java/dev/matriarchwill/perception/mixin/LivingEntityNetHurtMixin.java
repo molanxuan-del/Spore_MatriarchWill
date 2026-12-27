@@ -7,9 +7,25 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(value = LivingEntity.class, remap = false)
 abstract class LivingEntityNetHurtMixin {
+    @Inject(method = {"m_6469_(Lnet/minecraft/world/damagesource/DamageSource;F)Z",
+            "hurt(Lnet/minecraft/world/damagesource/DamageSource;F)Z"},
+            at = @At("HEAD"), remap = false, require = 0)
+    private void mw$outerStart(DamageSource source, float amount, CallbackInfoReturnable<Boolean> ci) {
+        if (OwnDamageCapture.active()) OwnDamageCapture.HURTS.beginOuter(this, source);
+    }
+
+    @Inject(method = {"m_6469_(Lnet/minecraft/world/damagesource/DamageSource;F)Z",
+            "hurt(Lnet/minecraft/world/damagesource/DamageSource;F)Z"},
+            at = @At("RETURN"), remap = false, require = 0)
+    private void mw$outerEnd(DamageSource source, float amount, CallbackInfoReturnable<Boolean> ci) {
+        if (OwnDamageCapture.HURTS.active())
+            OwnDamageCapture.HURTS.endOuter(this, source, ((LivingEntity) (Object) this).getHealth());
+    }
+
     @Inject(method = {"m_6475_(Lnet/minecraft/world/damagesource/DamageSource;F)V",
             "actuallyHurt(Lnet/minecraft/world/damagesource/DamageSource;F)V"},
             at = @At("HEAD"), remap = false, require = 0)

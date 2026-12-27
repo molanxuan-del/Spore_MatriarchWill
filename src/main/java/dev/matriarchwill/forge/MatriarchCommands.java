@@ -26,8 +26,9 @@ public final class MatriarchCommands {
         for (String action : new String[]{"status", "pause", "resume", "revoke"})
             root.then(literal(action).requires(MatriarchCommands::operator).executes(ctx -> run(ctx.getSource(), runtime, action, "")));
         PlayerCueDispatcher.registerEchoCommand(dispatcher);
-        var debug = literal("debug").requires(source -> operator(source) && source.hasPermission(2));
-        for (String op : new String[]{"bridge", "ledger"})
+        var debug = literal("debug").requires(source -> operator(source) && source.hasPermission(2))
+                .executes(ctx -> run(ctx.getSource(),runtime,"debug","hooks"));
+        for (String op : new String[]{"bridge", "ledger", "hooks"})
             debug.then(literal(op).executes(ctx -> run(ctx.getSource(), runtime, "debug", op)));
         dispatcher.register(root.then(debug));
     }

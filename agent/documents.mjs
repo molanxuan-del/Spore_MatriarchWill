@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
-import { readdir, open, unlink } from 'node:fs/promises'
+import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { check, directory, publish, readJson, shortId, amount } from './files.mjs'
+import { check, exclusive, directory, publish, readJson, shortId, amount } from './files.mjs'
 
 const fold = s => s.normalize('NFKC').toLowerCase()
 const summary = ({ doc_id, title, category, tags, rev, state, updated_tick }) =>
@@ -48,6 +48,8 @@ export async function openDocuments(bridge) {
       const parent = await directory(join(base, shortId(prior.queen_epoch)))
       const source = await readJson(join(parent, 'index.json'))
       check(source.world_key === world_key && source.queen_epoch === prior.queen_epoch)
+      const saved = await readJson(join(parent, 'algorithms.json'), true)
+      if (saved) await publish(join(home, 'algorithms.json'), saved, undefined, verify)
       for (const doc of await all(await directory(join(parent, 'docs')))) {
         if (doc.state === 'active') await publish(file(dir, doc.doc_id), { ...doc, history: [] }, undefined, verify)
       }
@@ -62,6 +64,21 @@ class Documents {
   constructor(dir, verify) {
     this.dir = dir
     this.verify = verify
+  }
+  async algorithms(write, operation) {
+    const target = join(this.dir, '..', 'algorithms.json')
+    const transact = async () => {
+      await this.verify()
+      const rows = await readJson(target,true) ?? []
+      check(Array.isArray(rows) && rows.length <= 64, 'pending_review')
+      const result = operation(rows)
+      if (write) {
+        check(Buffer.byteLength(JSON.stringify(rows)) <= 1048576, 'budget_limit')
+        await publish(target,rows,undefined,this.verify)
+      }
+      return result
+    }
+    return write ? exclusive(target,transact) : transact()
   }
   async listSkillTitles() {
     await this.verify()
@@ -115,11 +132,7 @@ class Documents {
     const id = create ? 'd' + randomBytes(12).toString('hex') : shortId(doc_id)
     const target = file(this.dir, id)
     // Serialize the read/compare/publish transaction even across two service processes.
-    const lock = await open(target + '.lock', 'wx', 0o600).catch(e => {
-      if (e.code === 'EEXIST') throw new Error('stale_order')
-      throw e
-    })
-    try {
+    return exclusive(target, async () => {
       const { history, ...prior } = create
         ? { doc_id: id, title: section, category: 'archive', tags: [], rev: 0, state: 'active', sections: [], history: [] }
         : await load(this.dir, id)
@@ -146,9 +159,6 @@ class Documents {
       check(Buffer.byteLength(JSON.stringify(doc)) <= maxDoc, 'budget_limit')
       await publish(target, doc, undefined, this.verify)
       return { ...summary(doc), section, conflict: false }
-    } finally {
-      await lock.close()
-      await unlink(target + '.lock')
-    }
+    })
   }
 }

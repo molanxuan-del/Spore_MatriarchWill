@@ -10,5 +10,7 @@ public final class MutationToolHandler extends MilitaryToolHandlers {
         super(tools, "tune_mutation");
         this.lab = lab;
     }
-    @Override protected Plan plan(ToolContext c, JsonObject a) { return lab.plan(c, a); }
+    @Override protected Plan plan(ToolContext c, JsonObject a) {
+        return "withdraw".equals(dev.matriarchwill.core.Protocol.string(a,"action")) ? lab.withdrawal(a) : lab.plan(c,a);
+    }
 }

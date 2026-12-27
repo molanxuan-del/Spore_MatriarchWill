@@ -14,7 +14,9 @@ public final class NetHurtTracker {
         Reading fallback;
         Consumer<Reading> receive;
         BooleanSupplier cancelled;
-        boolean confirmed;
+        boolean outer, joined, wrote, uncertain;
+        float before, max, delta, last;
+        boolean nested;
 
         Hurt(Object victim, Object source) {
             this.victim = victim;
@@ -25,23 +27,16 @@ public final class NetHurtTracker {
     private static final class Write {
         final Object victim;
         final Hurt owner;
-        final float before, max;
         float last, loss;
-        boolean reduced;
 
-        Write(Object victim, Hurt owner, float before, float max) {
+        Write(Object victim, Hurt owner, float before) {
             this.victim = victim;
             this.owner = owner;
-            this.before = before;
             this.last = before;
-            this.max = max;
         }
 
         void measure(float hp) {
-            if (hp < last) {
-                reduced = true;
-                loss += last - hp;
-            }
+            loss += last - hp;
             last = hp;
         }
     }
@@ -53,13 +48,34 @@ public final class NetHurtTracker {
 
     private final ThreadLocal<Stack> local = new ThreadLocal<>();
 
+    /** hurt() surrounds actuallyHurt() and the later totem write. */
+    public void beginOuter(Object victim, Object source) {
+        push(victim, source).outer = true;
+    }
+
     public void begin(Object victim, Object source) {
+        Stack stack = local.get();
+        Hurt parent = stack == null ? null : stack.hurts.peek();
+        if (parent != null && parent.outer && !parent.joined && parent.victim == victim && parent.source == source) {
+            parent.joined = true;
+            return;
+        }
+        push(victim, source);
+    }
+
+    private Hurt push(Object victim, Object source) {
         Stack stack = local.get();
         if (stack == null) {
             stack = new Stack();
             local.set(stack);
         }
-        stack.hurts.push(new Hurt(victim, source));
+        for (Hurt parent : stack.hurts) if (parent.victim == victim) {
+            parent.nested = true;
+            break;
+        }
+        Hurt frame = new Hurt(victim, source);
+        stack.hurts.push(frame);
+        return frame;
     }
 
     /** LOWEST LivingDamageEvent. No candidate amount is accepted, even when a hook is missing. */
@@ -68,10 +84,11 @@ public final class NetHurtTracker {
         Stack stack = local.get();
         Hurt frame = stack == null ? null : stack.hurts.peek();
         Reading sample = new Reading(hp, max, null);
-        if (frame == null || frame.victim != victim || frame.source != source || frame.receive != null) {
+        if (frame == null || frame.victim != victim || frame.source != source) {
             if (!cancelled.getAsBoolean()) receive.accept(sample);
             return;
         }
+        if (frame.receive != null) return;
         frame.fallback = sample;
         frame.cancelled = cancelled;
         frame.receive = receive;
@@ -89,7 +106,16 @@ public final class NetHurtTracker {
             }
         }
         Hurt frame = stack.hurts.peek();
-        stack.writes.push(new Write(victim, frame.victim == victim ? frame : null, hp, max));
+        Hurt owner = frame.victim == victim && frame.receive != null ? frame : null;
+        if (owner != null) {
+            if (!Float.isFinite(hp) || !Float.isFinite(max)) owner.uncertain = true;
+            if (!owner.wrote) {
+                owner.before = hp;
+                owner.max = max;
+                owner.wrote = true;
+            }
+        }
+        stack.writes.push(new Write(victim, owner, hp));
     }
 
     public void afterWrite(Object victim, float hp) {
@@ -97,7 +123,10 @@ public final class NetHurtTracker {
         if (stack == null || stack.writes.isEmpty()) return;
         Write write = stack.writes.pop();
         Hurt frame = write.owner;
-        if (write.victim != victim) return;
+        if (write.victim != victim) {
+            if (frame != null) frame.uncertain = true;
+            return;
+        }
         for (Write outer : stack.writes) {
             if (outer.victim == victim) {
                 outer.last = hp;
@@ -105,26 +134,44 @@ public final class NetHurtTracker {
             }
         }
         write.measure(hp);
-        if (frame == null || frame != stack.hurts.peek()
-                || frame.receive == null || frame.cancelled.getAsBoolean() || !Float.isFinite(hp)
-                || !Float.isFinite(write.before) || !Float.isFinite(write.max)
-                || !Float.isFinite(write.loss) || !write.reduced && hp > write.before) return;
-        frame.confirmed = true;
-        frame.receive.accept(new Reading(write.before, write.max, write.loss));
+        if (frame == null || frame != stack.hurts.peek()) return;
+        if (!Float.isFinite(hp) || !Float.isFinite(write.loss)) frame.uncertain = true;
+        frame.last = hp;
+        // Nested transactions already advanced outer.last, so their losses are excluded.
+        frame.delta += write.loss;
     }
 
-    public void end(Object victim, Object source) {
+    public void end(Object victim, Object source) { finish(victim, source, false); }
+    public void endOuter(Object victim, Object source) { finish(victim, source, true); }
+    public void endOuter(Object victim, Object source, float finalHealth) {
+        Stack stack = local.get();
+        if (stack != null) {
+            Hurt frame = stack.hurts.peek();
+            if (frame.wrote && frame.last != finalHealth) frame.uncertain = true;
+        }
+        endOuter(victim, source);
+    }
+
+    private void finish(Object victim, Object source, boolean outer) {
         Stack stack = local.get();
         if (stack == null) return;
-        Hurt frame = stack.hurts.pop();
-        if (frame.victim != victim || frame.source != source) {
-            clear();
+        Hurt frame = stack.hurts.peek();
+        if (frame.victim != victim || frame.source != source || outer && !frame.outer) {
+            tickEnd();
             return;
         }
-        stack.writes.removeIf(write -> write.owner == frame);
+        if (frame.outer && !outer) {
+            frame.joined = false;
+            return;
+        }
+        stack.hurts.pop();
+        if (stack.writes.removeIf(write -> write.owner == frame) || frame.joined) frame.uncertain = true;
         if (stack.hurts.isEmpty()) clear();
-        if (!frame.confirmed && frame.receive != null && !frame.cancelled.getAsBoolean()) {
-            frame.receive.accept(frame.fallback);
+        if (frame.receive != null && !frame.cancelled.getAsBoolean()) {
+            float loss = frame.nested ? frame.delta : frame.before - frame.last;
+            frame.receive.accept(frame.wrote && !frame.uncertain && Float.isFinite(loss)
+                    && (frame.outer || frame.last > 0)
+                    ? new Reading(frame.before, frame.max, Math.max(0, loss)) : frame.fallback);
         }
     }
 
@@ -134,7 +181,7 @@ public final class NetHurtTracker {
         clear();
         if (stack == null) return;
         for (Hurt frame : stack.hurts) {
-            if (!frame.confirmed && frame.receive != null && !frame.cancelled.getAsBoolean()) {
+            if (frame.receive != null && !frame.cancelled.getAsBoolean()) {
                 frame.receive.accept(frame.fallback);
             }
         }

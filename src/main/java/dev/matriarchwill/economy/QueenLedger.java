@@ -23,11 +23,21 @@ public final class QueenLedger implements EconomyService {
     public record Income(long tick, int fraction, String receipt) {
         public Income { require(tick >= -1 && fraction >= 0 && fraction < 12*FIXED_SCALE); }
     }
+    public record PriorReview(List<Hold> holds,long unresolvedB,long unresolvedE) {
+        public PriorReview { holds=List.copyOf(holds); }
+    }
+    private final List<PriorReview> archived=new ArrayList<>();
     public record State(long vault, long energy, long lastTick, long serial, List<Hold> holds,
                         Map<String,Income> sources, UpkeepTracker.State upkeep, Map<String,Long> recycling,
                         long unresolvedB, long unresolvedE, long cradleRemainder,
-                        long lastRefundedB, long lastFreedEnergy, Tribute lastTribute) {
-        public State { holds = List.copyOf(holds); sources = Map.copyOf(sources); recycling = Map.copyOf(recycling); }
+                        long lastRefundedB, long lastFreedEnergy, Tribute lastTribute, List<PriorReview> archived) {
+        public State(long vault,long energy,long lastTick,long serial,List<Hold> holds,Map<String,Income> sources,
+                     UpkeepTracker.State upkeep,Map<String,Long> recycling,long unresolvedB,long unresolvedE,
+                     long cradleRemainder,long lastRefundedB,long lastFreedEnergy,Tribute lastTribute) {
+            this(vault,energy,lastTick,serial,holds,sources,upkeep,recycling,unresolvedB,unresolvedE,cradleRemainder,
+                    lastRefundedB,lastFreedEnergy,lastTribute,List.of());
+        }
+        public State { archived=archived==null ? List.of() : List.copyOf(archived); holds = List.copyOf(holds); sources = Map.copyOf(sources); recycling = Map.copyOf(recycling); }
     }
     public record Tribute(long tick, long gross, long credited, long loss, String mode, int hops) {
         public Tribute { require(tick>=0 && gross==FIXED_SCALE && loss>=0 && credited>=0 && gross-loss==credited
@@ -78,6 +88,7 @@ public final class QueenLedger implements EconomyService {
             vault = toFixed(g.vaultInitialB());
             energy = toFixed(g.energyInitial());
         } else {
+            archived.addAll(saved.archived());
             vault = saved.vault();
             energy = saved.energy();
             serial = saved.serial();
@@ -106,7 +117,7 @@ public final class QueenLedger implements EconomyService {
         }
     }
     public State save() { return new State(vault, energy, lastTick, serial, List.copyOf(holds.values()), sources,
-            upkeep.save(),recycling.save(),unresolvedB,unresolvedE,cradleRemainder,refunded,freed,lastTribute); }
+            upkeep.save(),recycling.save(),unresolvedB,unresolvedE,cradleRemainder,refunded,freed,lastTribute,archived); }
     public boolean holds(BudgetReservation ticket) { return lookup(ticket) != null; }
     public long capacityB() { return cap; }
     public long capacityE() { return energyCap; }
@@ -167,7 +178,7 @@ public final class QueenLedger implements EconomyService {
     }
     public void cooling(Supplier<JsonObject> status) { cooling = Objects.requireNonNull(status); }
     public int slots(GovernanceSnapshot g) {
-        return Math.toIntExact(g.directBaseSlots() + (long)minds*g.directPerMindSlots() + (long)towers*g.directPerTowerSlots());
+        return g.directSlots(minds,towers);
     }
     public boolean enroll(String ref, UpkeepTracker.Member member) {
         return upkeep.enroll(ref, member, config.current(), b -> spend(b, 0));
@@ -185,7 +196,23 @@ public final class QueenLedger implements EconomyService {
         for (String ref : refs) id(ref);
         require(organDebits.putIfAbsent(ticket.reservationId(),new OrganDebit(Set.copyOf(refs),base))==null);
     }
-    public void newReign() {
+    public void newReign() { resetForNewReign(config.current()); }
+    public void resetForNewReign(GovernanceSnapshot g) {
+        if (!holds.isEmpty() || unresolvedB!=0 || unresolvedE!=0)
+            archived.add(new PriorReview(List.copyOf(holds.values()),unresolvedB,unresolvedE));
+        holds.clear();
+        requests.clear();
+        organDebits.clear();
+        sources.clear();
+        upkeep.reset();
+        sustained.clear();
+        onlineCradles.clear();
+        minds=cradles=towers=eligible=0;
+        heldB=heldE=unresolvedB=unresolvedE=cradleRemainder=0;
+        lastTick=-1;
+        capacities(g);
+        vault=toFixed(g.vaultInitialB());
+        energy=toFixed(g.energyInitial());
         recycling.newReign();
         refunded=freed=0;
         lastTribute=null;
@@ -198,11 +225,15 @@ public final class QueenLedger implements EconomyService {
         cradle(ref,false);
     }
     private void capacities(GovernanceSnapshot g) {
-        cap = toFixed(g.vaultBaseCapB() + (double)minds * g.vaultPerMindCapB());
-        energyCap = toFixed(g.energyBaseCap() + (double)minds * g.energyPerMindCap());
+        cap = scaled(g.vaultBaseCapB(),g.vaultPerMindCapB());
+        energyCap = scaled(g.energyBaseCap(),g.energyPerMindCap());
+    }
+    private long scaled(double base,double perMind) {
+        long b=toFixed(base), m=toFixed(perMind);
+        return m>0 && minds>(Long.MAX_VALUE-b)/m ? Long.MAX_VALUE : b+m*minds;
     }
     private long energyRate(GovernanceSnapshot g) {
-        return toFixed(g.energyBaseRegenPerSec() + minds * g.energyPerMindRegenPerSec());
+        return toFixed(g.energyBaseRegenPerSec()+minds*g.energyPerMindRegenPerSec());
     }
     @Override public void advance(long now, int onlineMinds, int activeCradles) {
         require(now >= 0 && onlineMinds >= 0 && activeCradles >= 0);
@@ -257,7 +288,8 @@ public final class QueenLedger implements EconomyService {
         return true;
     }
     @Override public void recordNaturalIncome(String receipt, IncomeSource kind, String ref, int gain, long tick) {
-        if (gain == 1 && receipt != null && !receipt.isBlank()) tribute(kind, ref, tick, receipt, () -> true);
+        // A notification is not a debit receipt. Only tribute(..., takePoint) may mint a credit.
+        throw new ProtocolException(PublicError.CAPABILITY_UNAVAILABLE);
     }
 
     /** Reserve across native callbacks. An exception leaves the amount held for review. */
@@ -281,6 +313,13 @@ public final class QueenLedger implements EconomyService {
         if (b > availableB() || e > availableE()) return false;
         vault -= b;
         energy -= e;
+        return true;
+    }
+    /** An undrawn mutation claim is removed from the lab only after both balances accept it. */
+    public boolean refundResearch(long b,long e) {
+        if (b<0 || e<0 || b>space() || e>Math.max(0,energyCap-energy)) return false;
+        vault+=b;
+        energy+=e;
         return true;
     }
     public boolean transferIn(long b) {
@@ -357,13 +396,31 @@ public final class QueenLedger implements EconomyService {
         requests.remove(h.key);
     }
     public Totals totals(GovernanceSnapshot g) {
-        Float current = heat.get();
-        var telemetry=cooling.get().deepCopy();
-        logistics.get().entrySet().forEach(e -> telemetry.add(e.getKey(),e.getValue()));
+        Float current;
+        boolean hot=false;
+        try {
+            current=heat.get();
+            if (current==null || !Float.isFinite(current) || current<0) current=null;
+            else hot=opening.getAsBoolean();
+        } catch (RuntimeException | LinkageError unavailable) { current=null; }
+        JsonObject telemetry;
+        try { telemetry=cooling.get().deepCopy(); }
+        catch (RuntimeException | LinkageError unavailable) { telemetry=new JsonObject(); }
+        final var status=telemetry;
+        status.addProperty("heat_readable",current!=null);
+        if (current==null) {
+            status.add("heat",com.google.gson.JsonNull.INSTANCE);
+            status.add("heat_opening",com.google.gson.JsonNull.INSTANCE);
+        }
+        status.add("active_vent_state",status.get("vent_state"));
+        var breakdown=status.get("cooling_breakdown");
+        status.add("cooling_per_sec",breakdown!=null && breakdown.isJsonObject()
+                ? breakdown.getAsJsonObject().get("total_per_sec") : null);
+        logistics.get().entrySet().forEach(e -> status.add(e.getKey(),e.getValue()));
         if (lastTribute!=null) telemetry.add("last_tribute",lastTribute.json());
-        productionTelemetry().entrySet().forEach(e -> telemetry.add(e.getKey(),e.getValue()));
+        productionTelemetry().entrySet().forEach(e -> status.add(e.getKey(),e.getValue()));
         return new Totals(vault, heldB, cap, toFixed(g.queenPassiveBPerMin()), upkeep.rate(g),
-                energy, heldE, energyCap, energyRate(g), current == null ? 0 : current, opening.getAsBoolean(),
+                energy, heldE, energyCap, energyRate(g), current == null ? 0 : current, hot,
                 upkeep.used(), slots(g), minds, cradles,
                 g.hatchSlots(minds,cradles), queueSize.getAsInt(), telemetry);
     }

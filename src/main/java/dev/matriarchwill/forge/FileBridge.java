@@ -19,6 +19,7 @@ public final class FileBridge implements AutoCloseable {
     private final AtomicReference<Wire.View> latest = new AtomicReference<>();
     private final List<ToolResult> staged = new ArrayList<>();
     private final Thread io;
+    private final ReceiptRetention retention;
     private volatile boolean running = true;
     private volatile boolean fault;
 
@@ -28,6 +29,7 @@ public final class FileBridge implements AutoCloseable {
         root = world.toAbsolutePath().normalize().resolve("matriarchwill");
         inbound = new ArrayBlockingQueue<>(in);
         outbound = new ArrayBlockingQueue<>(out);
+        retention=new ReceiptRetention(root);
         io = new Thread(this::loop, "MatriarchWill-file-bridge");
         io.setDaemon(true);
         io.start();
@@ -42,10 +44,14 @@ public final class FileBridge implements AutoCloseable {
     /** Reserve outbox room before admitting work. A saturated disk cannot silently lose a paid receipt. */
     public void drainStart(QueenCore core) {
         while (core.hasCapacity() && staged.size() < outbound.remainingCapacity()) {
-            var input = poll();
-            if (input == null) break;
-            if (core.auth().scopes().sessionEpoch().equals(input.session()))
-                staged.add(core.acceptDecoded(input.fileId(), input.request()));
+            var input=inbound.peek();
+            if (input==null) break;
+            var request=input.request();
+            boolean current=core.auth().scopes().sessionEpoch().equals(input.session());
+            if (current && core.auth().active() && request!=null
+                    && input.fileId().equals(request.requestId()) && !core.prepareRead(request)) break;
+            inbound.remove();
+            if (current) staged.add(core.acceptDecoded(input.fileId(),request));
         }
     }
 
@@ -56,6 +62,7 @@ public final class FileBridge implements AutoCloseable {
 
     private void loop() {
         Wire.View published = null;
+        long tick=0;
         while (running || !outbound.isEmpty() || published != latest.get()) {
             var view = latest.get();
             try {
@@ -72,6 +79,7 @@ public final class FileBridge implements AutoCloseable {
                         if (published == null || !published.wake().equals(view.wake()))
                             write(folder, "wake.json", view.wake());
                         write(root, "session.json", view.header());
+                        tick=retention.advance(view);
                         published = view;
                     }
                     for (int i = 0; i < 128; i++) {
@@ -81,9 +89,11 @@ public final class FileBridge implements AutoCloseable {
                             if (next.session().equals(latest.get().session())) break;
                         } else {
                             write(directory(folder.resolve("outbox")), next.fileId() + ".json", next.json());
+                            retention.published(next,tick);
                         }
                         outbound.remove();
                     }
+                    retention.trim(tick);
                     if (running) read(folder, view.session());
                     fault = false;
                 } else if (!running) return;
@@ -118,6 +128,7 @@ public final class FileBridge implements AutoCloseable {
                 } catch (IOException unreadable) {
                     bytes = new byte[0];
                 }
+                retention.claimed(id);
                 inbound.add(Wire.decode(session, id, bytes));
             }
         }

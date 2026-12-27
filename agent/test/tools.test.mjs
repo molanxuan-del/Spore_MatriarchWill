@@ -1,11 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { readdir } from 'node:fs/promises'
+import { readdir, writeFile } from 'node:fs/promises'
 import { loadManifest, createTools, assertWhitelist } from '../tools.mjs'
 import { openDocuments } from '../documents.mjs'
 import { fixture, respond, png } from './fixtures.mjs'
-import { publish } from '../files.mjs'
+import { publish, readJson } from '../files.mjs'
 
 const byName = options => Object.fromEntries(createTools(options).map(t => [t.name, t]))
 test('manifest only, dynamic injection/removal, strict raw arguments and idempotency', async t => {
@@ -17,7 +17,7 @@ test('manifest only, dynamic injection/removal, strict raw arguments and idempot
   assert.throws(() => assertWhitelist([...tools, { name: 'bash' }], manifest))
   for (const op of ['read', 'write', 'edit', 'bash']) assert.throws(() =>
     createTools({ manifest: { ...manifest, tools: [{ ...manifest.tools[0], op }] } }))
-  assert.equal(tools.length, 30)
+  assert.equal(tools.length, 31)
   const vent = tools.find(t => t.name === 'vent_heat')
   assert.throws(() => vent.prepareArguments({ action: 'toggle' }))
   assert.deepEqual(vent.prepareArguments({ action: 'status' }), { action: 'status' })
@@ -100,6 +100,8 @@ test('PNG private delivery, renderer and model gates, wrong token, epoch rotatio
   assert(!hit.content[0].text.includes('image_path_token'))
   const [, bad] = await Promise.all([respond(dir, { private_result: { ...args, image_path_token: '../bad', mime: 'image/png' } }), read.execute('bad', args)])
   assert.equal(bad.content.length, 1)
+  assert.equal(bad.details.accepted,false)
+  assert.equal(bad.details.delivered,false)
   const [, denied] = await Promise.all([respond(dir, { accepted: false, error: 'renderer_unavailable', charged_e: '0' }), read.execute('fail', args)])
   assert.equal(denied.details.error, 'renderer_unavailable')
   assert.equal(denied.details.charged_e, '0')
@@ -122,4 +124,113 @@ test('two editors cannot overwrite one revision, and world key changes cannot in
   const other = await fixture(world, { world_key: 'other', queen_epoch: 'another', memory_policy: 'inherit' })
   assert.deepEqual(await (await openDocuments(other.bridge)).listSkillTitles(), [])
   await assert.rejects(a.listSkillTitles())
+})
+
+test('takeover uses exact ticks, free query defaults can be priced, conditional arguments stay strict', async () => {
+  const {bridge,dir,session} = await fixture()
+  const tools = byName({bridge})
+  const args = {order_type:'march',scope:{unit_refs:['u1']},destination:{rally_ref:'r1'},takeover_ticks:37}
+  const [order] = await Promise.all([respond(dir),tools.order_force.execute('control',args)])
+  assert.equal(order.start_tick,session.tick)
+  assert.equal(BigInt(order.end_tick)-BigInt(order.start_tick),200n+37n)
+  assert.equal(order.args.takeover_ticks,37)
+  assert.equal(order.expires_tick,order.end_tick)
+  const travel = {order_type:'march',scope:args.scope,destination:args.destination}
+  const [march] = await Promise.all([respond(dir),tools.order_force.execute('ordinary',travel)])
+  assert.equal(BigInt(march.expires_tick)-BigInt(session.tick),6200n)
+  assert(!('start_tick' in march) && !('end_tick' in march))
+  const [letter] = await Promise.all([respond(dir),tools.order_force.execute('letter',{...travel,delivery_mode:'deliver_only'})])
+  assert.equal(BigInt(letter.expires_tick)-BigInt(session.tick),200n)
+  for (const bad of [{takeover_ticks:1201},{scope:{unit_refs:['u','v']}},{delivery_mode:'deliver_only'}])
+    assert.throws(()=>tools.order_force.prepareArguments({...args,...bad}))
+  const [query,response] = await Promise.all([respond(dir,{charged_e:'120000'}),tools.get_units.execute('units',{})])
+  assert.equal(query.cap_e,'2160000')
+  assert.equal(response.details.charged_e,'120000')
+  bridge.capE='150000'
+  const [limited] = await Promise.all([respond(dir),tools.get_units.execute('capped',{})])
+  assert.equal(limited.cap_e,'150000')
+  const snapshot=await readJson(join(dir,'state.json'))
+  await writeFile(join(dir,'state.json'), JSON.stringify({...snapshot,query_caps_e:{get_units:'120000'}}))
+  const [repriced] = await Promise.all([respond(dir),tools.get_units.execute('repriced',{})])
+  assert.equal(repriced.cap_e,'120000')
+  bridge.capE='90000'
+  const [lower] = await Promise.all([respond(dir),tools.get_units.execute('lower',{})])
+  assert.equal(lower.cap_e,'90000')
+  assert.throws(()=>tools.manage_force.prepareArguments({action:'select_snapshot'}))
+  const aim = {kind:'XZ',x:-32,z:-16,range_min:-64,range_max:0}
+  const shot = {shooters:['u1'],aim,max_rounds:1}
+  assert.deepEqual(tools.bombard_point.prepareArguments(shot),shot)
+  assert.throws(()=>tools.bombard_point.prepareArguments({...shot,aim:{...aim,range_max:-64}}))
+  assert.deepEqual(tools.read_intel.prepareArguments({mode:'mental_domain'}),{mode:'mental_domain'})
+})
+
+test('no delivery on missing PNG, bad digest, bad CRC or failed image model, actual bill stays visible', async () => {
+  const {bridge,dir} = await fixture()
+  const {createHash} = await import('node:crypto')
+  const args = {image_id:'bad_image'}
+  const meta = {...args,image_path_token:args.image_id,mime:'image/png',width:1,height:1,captured_tick:'2'}
+  const path = join(dir,'images',args.image_id+'.png')
+  for (const problem of ['missing','digest','crc','model','empty']) {
+    const data = Buffer.from(png,'base64')
+    if (problem==='crc') data[30] ^= 1
+    if (problem!=='missing') await writeFile(path,data)
+    meta.sha256 = problem==='digest' ? '0'.repeat(64) : createHash('sha256').update(data).digest('hex')
+    let calls = 0
+    bridge.request = async ()=>({accepted:true,delivered:true,charged_e:problem==='model'?'0':'960000',charged_b:'0',private_result:meta})
+    const tool = byName({bridge,describeImage:async()=>{ calls++; if (problem==='empty') return ''; throw Error() }}).read_image
+    const {details,content} = await tool.execute('test',args)
+    assert.equal(details.accepted,false)
+    assert.equal(details.delivered,false)
+    assert.equal(details.error,'not_available')
+    assert.equal(details.charged_e,problem==='model'?'0':'960000')
+    assert.equal(content.length,1)
+    assert.equal(calls,['model','empty'].includes(problem)?1:0)
+  }
+})
+
+test('orphan locks require review, precommit failures leave no scratch file', async () => {
+  const {bridge,dir} = await fixture()
+  const documents = await openDocuments(bridge)
+  const {doc_id} = await documents.execute('doc_write',{mode:'create',section:'s',body:'b'})
+  const lock = join(documents.dir,doc_id+'.json.lock')
+  await publish(lock,{pid:99999999,timestamp:1})
+  const tool = byName({bridge,documents}).doc_organize
+  const {details} = await tool.execute('edit',{doc_id,expected_rev:1,title:'two'})
+  assert.equal(details.error,'pending_review')
+  assert.match(details.hint,/99999999/)
+  assert.equal((await readJson(lock)).timestamp,1)
+  const path = join(dir,'uncommitted.json')
+  await assert.rejects(publish(path,{},undefined,async()=>{throw Error('session_changed')}))
+  assert(!(await readdir(dir)).some(f=>f.startsWith('uncommitted')))
+})
+
+test('specific_blocks validates exact IDs and tags before submitting either destructive action', async () => {
+  const { bridge, dir } = await fixture()
+  const { edit_behavior } = byName({bridge})
+  for (const id of ['breach_path','bombard_wall']) {
+    const trial = params => ({action:'unit_rule',unit_ref:'u1',rules:[{priority:1,
+      conditions:[{id:'always',params:{}}],actions:[{id,params}]}]})
+    const specific = target_blocks => ({target_preference:'specific_blocks',target_blocks})
+    const selectors = ['create:andesite_casing','#forge:ores','minecraft:iron_ore']
+    const allowed = trial(specific(selectors))
+    assert.deepEqual(edit_behavior.prepareArguments(allowed),allowed)
+    const [sent] = await Promise.all([respond(dir),edit_behavior.execute(id,allowed)])
+    assert.deepEqual(sent.args,allowed)
+    for (const target_preference of ['visible_containers_or_beds','blocking_only']) {
+      assert.doesNotThrow(() => edit_behavior.prepareArguments(trial({target_preference})))
+      assert.doesNotThrow(() => edit_behavior.prepareArguments(trial({target_preference,target_blocks:[]})))
+    }
+    assert.doesNotThrow(() => edit_behavior.prepareArguments(trial(specific(Array(16).fill('a:'+'b'.repeat(126))))))
+    for (const bad of [{target_preference:'specific_blocks'}, specific([]),specific(['UPPER:id']),specific(['bad id']),
+      specific(['#forge:']),specific(['a:'+'b'.repeat(127)]),specific(['#forge:ores/.. x']),specific([1]),
+      specific(Array(17).fill('a:b')),{target_blocks:selectors},{target_preference:'blocking_only',target_blocks:selectors},
+      {target_preference:'visible_containers_or_beds',target_blocks:selectors}]) {
+      assert.throws(() => edit_behavior.prepareArguments(trial(bad)),{code:'INVALID_ARGUMENT'})
+      const {details} = await edit_behavior.execute('rejected',trial(bad))
+      assert.equal(details.error,'invalid_request')
+      assert.equal(details.public_result.reason,'INVALID_ARGUMENT')
+      assert.equal(details.charged_b,'0')
+      assert.equal(details.charged_e,'0')
+    }
+  }
 })

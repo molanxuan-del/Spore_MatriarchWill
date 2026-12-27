@@ -1,10 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { delimiter, join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
+import { publish, readJson } from '../files.mjs'
 import { readSession, active, BridgeClient } from '../bridge-client.mjs'
 import { createRunner } from '../pi-runner.mjs'
 import { loadManifest } from '../tools.mjs'
@@ -64,7 +66,7 @@ test('full CoreDriver + Pi + desk: vent, pulse, funded transfer, image delivery,
     { op: 'edit_behavior', args: { action: 'list_blocks' } },
     { op: 'capture_image', args: { unit_ref: 'u1' } }
   ]] })
-  assert.equal(runner.agent.state.tools.length, 30)
+  assert.equal(runner.agent.state.tools.length, 31)
   assert.equal((await runner.prompt(await bridge.snapshot('wake'))).stopped, undefined)
   const receipts = runner.agent.state.messages.filter(m => m.role === 'toolResult').map(m => m.details)
   assert.equal(receipts.length, 6)
@@ -85,9 +87,14 @@ test('full CoreDriver + Pi + desk: vent, pulse, funded transfer, image delivery,
   assert.equal(blocks.private_result.if.length, 16)
   assert.equal(blocks.private_result.then.length, 12)
   const image_id = capture.private_result.image_id
-  const job = JSON.parse(await readFile(join(renderer, image_id + '.json'), 'utf8'))
+  const job = await until(() => readJson(join(renderer, image_id + '.json'), true))
   assert.equal(job.image_id, image_id)
   assert(job.entity_id > 0 && job.dimension === 'minecraft:overworld')
+  const captured_tick = await until(async () => {
+    const { tick } = await readSession(world)
+    return BigInt(tick) >= BigInt(job.submitted_tick) && tick
+  })
+  await publish(join(renderer, image_id + '.capture.json'), { captured_tick })
   const bytes = raster()
   await writeFile(join(renderer, image_id + '.tmp'), bytes)
   await rename(join(renderer, image_id + '.tmp'), join(renderer, image_id + '.png'))
@@ -96,10 +103,22 @@ test('full CoreDriver + Pi + desk: vent, pulse, funded transfer, image delivery,
   const frame = await until(async () => (await call('list_images', 'list_' + tries++)).details.private_result?.images[0])
   assert.equal(frame.price_e, '960000')
   assert.equal(frame.image_id, image_id)
+  assert.equal(frame.captured_tick, captured_tick)
+  // A listed image is only a candidate. Corrupt the private render after listing and before admission.
+  const source = join(bridge.dir, 'rendering', session.queen_epoch, image_id + '.png')
+  const corrupt = Buffer.from(bytes)
+  corrupt[30] ^= 1
+  await writeFile(source, corrupt)
+  const rejected = (await call('read_image', 'corrupt', { image_id })).details
+  assert(!rejected.accepted && rejected.error === 'not_available')
+  assert.equal(rejected.charged_e,'0')
+  await writeFile(source, bytes)
   const first = await call('read_image', 'first', { image_id })
   assert.equal(first.details.charged_e, '960000')
   assert.equal(first.details.heat_delta, 4)
   assert.equal(first.content[1].data, bytes.toString('base64'))
+  const delivered = await readFile(join(bridge.dir,'images',image_id+'.png'))
+  assert.equal(createHash('sha256').update(delivered).digest('hex'),createHash('sha256').update(bytes).digest('hex'))
   const repeat = await call('read_image', 'second', { image_id })
   assert.equal(repeat.details.charged_e, '0')
   assert.equal(repeat.content[1].data, first.content[1].data)
@@ -115,6 +134,9 @@ test('full CoreDriver + Pi + desk: vent, pulse, funded transfer, image delivery,
   })
   assert.equal(panel.minds.find(m => m.node_ref === 'm1').balance_b, '1560001')
   assert.equal(panel.vent_heat.surviving_tendril_groups, 4)
+  assert.equal(panel.vent_heat.active_vent_state,'closing')
+  assert.equal(panel.vent_heat.heat_readable,true)
+  assert.equal(panel.vent_heat.cooling_per_sec,panel.vent_heat.cooling_breakdown.total_per_sec)
   assert.equal(panel.blocks.length, 28)
   assert.equal(panel.registries.filter(x => x.status === 'ready').length, 4)
   assert.equal(panel.transfers[0].vault_delta_b, '-120001')
@@ -133,7 +155,7 @@ test('full CoreDriver + Pi + desk: vent, pulse, funded transfer, image delivery,
     assert.equal(revoked.error, 'not_available')
     assert.equal(revoked.charged_e, '0')
   }
-  await assert.rejects(stat(join(bridge.dir, 'images', image_id + '.png')), { code: 'ENOENT' })
+  await until(async () => stat(join(bridge.dir, 'images', image_id + '.png')).then(()=>false,e=>e.code==='ENOENT'))
   assert(!(await replay(bridge.dir)).includes(marker))
   assert.equal((await exit)[0], 0)
 })

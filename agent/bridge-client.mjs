@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { readFile, rename } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { readFile, unlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
@@ -66,7 +66,10 @@ export class BridgeClient {
         request.op === op && isDeepStrictEqual(request.args, args))
     } else {
       // Only Java quotes. A dynamic zero base price never grants a free action.
-      const balance = spec.pricing_mode === 'free' ? null : (await this.snapshot('state')).balance
+      const state = spec.pricing_mode === 'free' && op !== 'get_units' ? null : await this.snapshot('state')
+      const balance = state?.balance
+      const price = state?.query_caps_e?.[op]
+      const queryCap = price !== undefined && (this.capE === undefined || amount(price) < amount(this.capE)) ? price : this.capE
       const cap = (total, reserved, ceiling) => {
         if (!balance) return '0'
         const available = amount(total) - amount(reserved)
@@ -75,10 +78,22 @@ export class BridgeClient {
       request = { schema: 1, kind: 'tool_request', session_epoch, request_id, op, args,
         expires_tick: String(amount(tick) + 200n),
         cap_b: cap(balance?.vault_b, balance?.vault_reserved_b, this.capB),
-        cap_e: cap(balance?.energy, balance?.energy_reserved, this.capE) }
+        cap_e: cap(balance?.energy, balance?.energy_reserved, queryCap) }
       if (op === 'order_force' || op === 'bombard_point') {
         request.order_id = 'o' + request_id.slice(1)
         request.expected_rev = 0
+        if (op === 'order_force' && args.takeover_ticks !== undefined) {
+          check(Number.isInteger(args.takeover_ticks) && args.takeover_ticks >= 1 && args.takeover_ticks <= 1200)
+          request.start_tick = tick
+          // Admission can lag the published session tick. Give Java the ordinary admission
+          // allowance plus the bounded control duration, which starts at actual acceptance.
+          request.end_tick = String(amount(request.expires_tick) + BigInt(args.takeover_ticks))
+          request.expires_tick = request.end_tick
+        } else if (op === 'order_force' && args.delivery_mode !== 'deliver_only' && args.destination &&
+                   ['march','attack_move','attack_area','retreat','expedition'].includes(args.order_type)) {
+          // The envelope also bounds execution. Allow 300 blocks at 1 block/s without a takeover window.
+          request.expires_tick = String(amount(request.expires_tick) + 6000n)
+        }
       } else if (op === 'order_status' && args.action === 'cancel') {
         request.order_id = args.order_id
         request.expected_rev = args.expected_rev
@@ -90,7 +105,7 @@ export class BridgeClient {
     // Never reuse an old private receipt: force Java to re-authorize the replay.
     if (await regular(ticket, 1048576, true)) {
       check(prior)
-      await retry(() => rename(ticket, ticket + '.' + randomUUID() + '.prior'))
+      await retry(() => unlink(ticket))
     }
     if (!pending) await publish(target, request, join(inbox, request_id + '.tmp'), async () => {
       await this.verifySession()
@@ -116,11 +131,12 @@ export class BridgeClient {
   async image(id, meta) {
     const h = await this.verifySession()
     check(h.renderer_status !== 'unavailable' && meta?.image_id === id && meta.mime === 'image/png' &&
-      (meta.image_path_token === undefined || meta.image_path_token === id) &&
+      meta.image_path_token === id && amount(meta.captured_tick) <= amount(h.tick) &&
       (meta.expires_tick === undefined || amount(h.tick) < amount(meta.expires_tick)), 'not_available')
     const path = join(await directory(join(this.dir, 'images')), shortId(id) + '.png')
     await regular(path, 2000000)
     const png = await retry(() => readFile(path))
+    check(createHash('sha256').update(png).digest('hex') === meta.sha256, 'not_available')
     check(png.length >= 45 && png.length <= 2000000 && png.toString('hex', 0, 16) === '89504e470d0a1a0a0000000d49484452')
     check(png.readUInt32BE(16) === meta.width && png.readUInt32BE(20) === meta.height)
     let offset = 8, data = false, end = false

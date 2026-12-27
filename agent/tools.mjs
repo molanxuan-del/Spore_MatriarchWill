@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { mathSandbox } from './math-sandbox.mjs'
 import { Compile } from 'typebox/schema'
 import { check, shortId } from './files.mjs'
 
@@ -34,14 +35,18 @@ function result(details, image) {
 }
 const zero = { charged_b: '0', charged_e: '0' }
 export function createTools({ manifest = loadManifest(), bridge, documents, supportsImages = false,
-  getTurn = () => 1, describeImage, secrets = [] }) {
+  getTurn = () => 1, beforeEffect, describeImage, secrets = [] }) {
   const tools = manifest.tools.map(spec => {
     const { op, layer, parameters, description } = spec
-    check(['java_bridge', 'node_local_docs'].includes(layer) && parameters.additionalProperties === false)
+    check(parameters.additionalProperties === false)
+    check(spec.group === 'B'
+      ? layer === (op === 'math_sandbox' ? 'node_local' : 'node_local_docs')
+      : layer === 'java_bridge' && op !== 'math_sandbox')
     const validator = Compile(parameters)
     function validate(args) {
       jsonOnly(args)
-      check(validator.Check(args))
+      if (!validator.Check(args)) throw Object.assign(new Error('invalid_request'), { code: 'INVALID_ARGUMENT', hint: 'INVALID_ARGUMENT' })
+      if (op === 'bombard_point' && args.aim.kind !== 'XYZ') check(args.aim.range_min < args.aim.range_max)
       if (secrets.length) {
         const data = JSON.stringify(args)
         check(!secrets.some(value => data.includes(value)))
@@ -58,6 +63,14 @@ export function createTools({ manifest = loadManifest(), bridge, documents, supp
           signal?.throwIfAborted()
           validate(args)
           const h = await bridge.verifySession()
+          if ((spec.mutates_state || spec.pricing_mode !== 'free') &&
+              !(op === 'math_sandbox' && ['eval','run','list'].includes(args.action)))
+            await beforeEffect?.(spec,callId)
+          if (layer === 'node_local') {
+            const data = await mathSandbox(args, documents)
+            await bridge.verifySession()
+            return result({ ...zero, accepted: true, ...data })
+          }
           if (layer === 'node_local_docs') {
             const data = await documents.execute(op, args)
             await bridge.verifySession()
@@ -71,20 +84,24 @@ export function createTools({ manifest = loadManifest(), bridge, documents, supp
           const receipt = await bridge.request(spec, args, getTurn(), callId, signal)
           const { session_epoch, request_id, private_result, ...publicPart } = receipt
           if (op !== 'read_image') return result({ ...publicPart, private_result })
-          if (!receipt.accepted || receipt.error) return result(publicPart)
+          if (!receipt.accepted || receipt.error) return result({ ...publicPart, accepted: false, delivered: false })
           try {
             const image = await bridge.image(args.image_id, private_result)
             signal?.throwIfAborted()
-            if (!describeImage) return result(publicPart, image)
+            if (!describeImage) return result({ ...publicPart, delivered: true }, image)
             const observation = await describeImage(image, signal)
+            check(typeof observation === 'string' && observation.trim())
+            signal?.throwIfAborted()
             await bridge.verifySession()
-            return result({ ...publicPart, observation })
+            return result({ ...publicPart, delivered: true, observation })
           } catch {
-            return result({ ...publicPart, error: 'not_available' })
+            return result({ accepted: false, delivered: false, error: 'not_available',
+              charged_b: receipt.charged_b, charged_e: receipt.charged_e, replay: receipt.replay })
           }
         } catch (e) {
           const error = manifest.public_errors.includes(e.message) ? e.message : sent ? 'pending_review' : 'not_available'
-          return result({ ...(sent ? {} : zero), accepted: false, error, ...(error === 'stale_order' && { conflict: true }) })
+          return result({ ...(sent ? {} : zero), accepted: false, error, ...(e.hint && { hint:e.hint }),
+            ...(e.code === 'INVALID_ARGUMENT' && { public_result: {reason: e.code} }), ...(error === 'stale_order' && { conflict: true }) })
         }
       }
     }

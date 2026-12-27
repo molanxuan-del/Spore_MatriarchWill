@@ -6,6 +6,7 @@ public final class OfflineSuite {
     public static void main(String[] args) throws Exception {
         if (!OfflineSuite.class.desiredAssertionStatus()) throw new IllegalStateException("Enable Java assertions");
         dev.matriarchwill.core.LaneACoreTest.main(args);
+        dev.matriarchwill.core.Wave4CoreTest.main(args);
         LaneAForgeTest.main(args);
         dev.matriarchwill.economy.QueenLedgerTest.main(args);
         dev.matriarchwill.economy.CradleEconomyTest.main(args);
@@ -18,6 +19,7 @@ public final class OfflineSuite {
         dev.matriarchwill.vision.VisionTest.main(args);
         dev.matriarchwill.compat.CompatTest.main(args);
         dev.matriarchwill.tactics.LegionTest.main(args);
+        dev.matriarchwill.tactics.WaypointTest.main(args);
         dev.matriarchwill.fire.BombardmentTest.main(args);
         dev.matriarchwill.behavior.BehaviorTest.main(args);
         dev.matriarchwill.evolution.EvolutionTest.main(args);
@@ -25,9 +27,10 @@ public final class OfflineSuite {
         dev.matriarchwill.feedback.FeedbackTest.main(args);
         dev.matriarchwill.feedback.ForgeLedgerTest.main(args);
         LaneIAssemblyTest.main(args);
+        Wave4AssemblyTest.main(args);
         LaneISlotsTest.main(args);
         LaneISupplyTest.main(args);
         LaneIForgeTest.main(args);
-        System.out.println("OfflineSuite PASS 23 assertion entry points plus separate Wave0ContractTest");
+        System.out.println("OfflineSuite PASS 26 assertion entry points plus separate Wave0ContractTest");
     }
 }

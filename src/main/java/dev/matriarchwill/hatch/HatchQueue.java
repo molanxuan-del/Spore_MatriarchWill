@@ -43,6 +43,7 @@ public final class HatchQueue {
         lines.addAll(waiting);
         return List.copyOf(lines);
     }
+    void reset() { waiting.clear(); running.clear(); lastTick=-1; }
     public int active() { return running.size(); }
     public boolean locked(Line line) { return running.containsKey(line); }
     public boolean locked(String id) { return running.keySet().stream().anyMatch(l -> l.id.equals(id)); }

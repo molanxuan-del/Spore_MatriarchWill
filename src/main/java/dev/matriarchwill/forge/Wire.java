@@ -72,6 +72,7 @@ public final class Wire {
         if (auth.active()) {
             var balance = core.balance().json();
             state.add("balance", balance);
+            state.add("query_caps_e",core.queryCaps());
             panels = core.panels();
             panels.add("balance", balance);
         }

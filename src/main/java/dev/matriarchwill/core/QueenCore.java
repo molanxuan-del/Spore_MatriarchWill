@@ -24,6 +24,7 @@ public final class QueenCore {
         void expire(long tick);
         void cancel(String order, long tick);
         void reconcile(long tick);
+        void evaluate(long tick);
         void receipts(long tick);
         void revoke(ReignScopes old, long tick);
         boolean manages(BudgetReservation ticket);
@@ -82,12 +83,18 @@ public final class QueenCore {
         register(services.behavior.handlers());
         register(services.evolution.handlers());
         tools.register(services.vent);
+        verifyRegistry(tools, blocks);
+    }
+
+    static void verifyRegistry(ToolRegistry tools, BehaviorBlockRegistry blocks) {
+        require(!tools.listSpecs().isEmpty() && !blocks.listConditions().isEmpty() && !blocks.listActions().isEmpty());
         for (var spec : tools.listSpecs()) {
             var installed = tools.find(spec.op());
             require(installed.isPresent() == ToolSpec.JAVA_BRIDGE.equals(spec.layer()));
             installed.ifPresent(handler -> require(handler.spec().equals(spec)));
         }
-        require(tools.listSpecs().size() == 30 && blocks.listConditions().size() == 16 && blocks.listActions().size() == 12);
+        for (var block : blocks.listConditions()) require(blocks.findCondition(block.id()).orElse(null) == block);
+        for (var block : blocks.listActions()) require(blocks.findAction(block.id()).orElse(null) == block);
     }
 
     private void register(List<QueenToolHandler> handlers) { handlers.forEach(tools::register); }
@@ -99,6 +106,17 @@ public final class QueenCore {
     public SessionAuthManager auth() { return auth; }
     public ToolPipeline pipeline() { return pipeline; }
     public JsonObject panels() { return lifecycle.panels(); }
+    public JsonObject queryCaps() {
+        var g=config.current();
+        var out=new JsonObject();
+        out.addProperty("get_units",encodeFixed(dev.matriarchwill.config.GovernanceSnapshot.toFixed(g.costGetUnitsE())));
+        out.addProperty("query_units",encodeFixed(dev.matriarchwill.config.GovernanceSnapshot.toFixed(
+                Math.max(g.costQueryDirectE(),g.costQueryNondirectBatchE()))));
+        out.addProperty("read_intel",encodeFixed(dev.matriarchwill.config.GovernanceSnapshot.toFixed(
+                Math.max(g.costReadIntelBatchE(),g.costSeeThroughE()))));
+        out.addProperty("read_image",encodeFixed(dev.matriarchwill.config.GovernanceSnapshot.toFixed(g.costReadImageFirstE())));
+        return out;
+    }
     public OverviewToolHandlers.Totals balance() { return balances.read(config.current()); }
 
     /** Use before releasing old ports. Never infer a refund for an ambiguous native effect. */
@@ -147,6 +165,13 @@ public final class QueenCore {
         return submit(fileId, request);
     }
 
+    /** The host cannot supply another epoch's renderer or bypass the installed service. */
+    public boolean prepareRead(ToolRequest request) {
+        world.requireMainThread();
+        require(hasCapacity());
+        return services.vision().prepareRead(request,started);
+    }
+
     /** Wire already checked the byte limit, UTF-8, duplicate keys and immutable envelope. */
     public ToolResult acceptDecoded(String fileId, ToolRequest request) {
         world.requireMainThread();
@@ -171,6 +196,7 @@ public final class QueenCore {
         overview.reign(auth.scopes().queenEpoch());
         if (auth.active()) {
             services.perception.tickEnd(started);
+            lifecycle.evaluate(started);
             services.minds.tickEnd(started);
             services.legion.tickEnd(started, config.current().maxPathOpsPerTick());
             lifecycle.receipts(started);

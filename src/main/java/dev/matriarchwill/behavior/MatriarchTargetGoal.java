@@ -12,7 +12,13 @@ public class MatriarchTargetGoal extends Goal {
     private final Supplier<List<LivingEntity>> seen;
     private final BooleanSupplier active;
     private final Predicate<LivingEntity> allowed;
-    private LivingEntity selected;
+    private LivingEntity selected, owned;
+    private final Predicate<LivingEntity> witnessed;
+    private final Consumer<LivingEntity> executed;
+    public static boolean canEngage(Mob mob) {
+        return MatriarchTacticalGoal.meleeAllowed(mob)
+                || mob instanceof net.minecraft.world.entity.monster.RangedAttackMob && MatriarchTacticalGoal.rangedAllowed(mob);
+    }
 
     public static List<LivingEntity> prioritize(Mob mob, List<LivingEntity> visible, String mode,
                                                  Predicate<LivingEntity> focused, Predicate<LivingEntity> ranged) {
@@ -23,12 +29,19 @@ public class MatriarchTargetGoal extends Goal {
             case "nearest" -> near;
             default -> throw new IllegalArgumentException();
         };
-        return visible.stream().filter(mob::hasLineOfSight).sorted(order).toList();
+        return visible.stream().sorted(order).toList();
     }
 
     public MatriarchTargetGoal(Mob mob, Supplier<List<LivingEntity>> seen, BooleanSupplier active,
                                 Predicate<LivingEntity> allowed) {
+        this(mob,seen,active,allowed,mob::hasLineOfSight,null);
+    }
+    public MatriarchTargetGoal(Mob mob,Supplier<List<LivingEntity>> seen,BooleanSupplier active,
+                               Predicate<LivingEntity> allowed,Predicate<LivingEntity> witnessed,
+                               Consumer<LivingEntity> executed) {
         this.mob = mob;
+        this.witnessed = witnessed;
+        this.executed = executed;
         this.seen = seen;
         this.active = active;
         this.allowed = allowed;
@@ -36,8 +49,8 @@ public class MatriarchTargetGoal extends Goal {
     }
     public void install() { mob.targetSelector.addGoal(0,this); }
     private boolean eligible(LivingEntity e) {
-        return e != null && e != mob && e.isAlive() && !e.isSpectator() && !(e instanceof Player p && p.isCreative())
-                && e.level() == mob.level() && !mob.isAlliedTo(e) && allowed.test(e) && mob.hasLineOfSight(e);
+        return canEngage(mob) && e != null && e != mob && e.isAlive() && !e.isSpectator() && !(e instanceof Player p && p.isCreative())
+                && e.level() == mob.level() && !mob.isAlliedTo(e) && allowed.test(e) && witnessed.test(e);
     }
     @Override public boolean canUse() {
         if (!active.getAsBoolean() || !mob.isAlive() || mob.level().isClientSide) return false;
@@ -47,14 +60,21 @@ public class MatriarchTargetGoal extends Goal {
     @Override public boolean canContinueToUse() {
         return selected != null && active.getAsBoolean() && seen.get().contains(selected) && eligible(selected);
     }
-    @Override public void start() { if (canContinueToUse()) mob.setTarget(selected); }
+    @Override public void start() { if (canContinueToUse() && mob.getTarget() != selected) {
+        mob.setTarget(selected);
+        if (mob.getTarget() == selected) {
+            owned = selected;
+            if (executed != null) executed.accept(selected);
+        }
+    } }
     @Override public boolean requiresUpdateEveryTick() { return true; }
     @Override public void tick() {
         if (!canContinueToUse()) stop();
-        else if (mob.getTarget() != selected) mob.setTarget(selected);
+        else if (mob.getTarget() != selected) stop();
     }
     @Override public void stop() {
-        if (selected != null && mob.getTarget() == selected) mob.setTarget(null);
+        if (owned != null && mob.getTarget() == owned) mob.setTarget(null);
+        owned = null;
         selected = null;
     }
 }

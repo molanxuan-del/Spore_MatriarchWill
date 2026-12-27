@@ -12,6 +12,8 @@ public interface ModAdapter {
     String adapterId();
     boolean isAvailable();
     SpeciesClassification classify(Object entity);
+    /** Species owned by this adapter, usable for catalogue queries before an entity is present. */
+    default Optional<SpeciesClassification> describe(String species) { return Optional.empty(); }
     boolean isInMatriarchMentalDomain(Object matriarch, Object player);
     boolean wearsMentalProtectionHelmet(Object player);
     Optional<Float> readMatriarchHeat(Object matriarch);

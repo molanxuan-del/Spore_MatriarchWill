@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { open, unlink, lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -45,7 +45,44 @@ export async function readJson(path, optional = false, max = 1024 * 1024) {
   })
 }
 export async function publish(path, data, tmp = path + '.' + randomUUID() + '.tmp', beforeRename) {
-  await retry(() => writeFile(tmp, JSON.stringify(data), { flag: 'wx', mode: 0o600, flush: true }))
-  await beforeRename?.()
-  await retry(() => rename(tmp, path))
+  return publishText(path, JSON.stringify(data), tmp, beforeRename)
+}
+export async function publishText(path, data, tmp = path + '.' + randomUUID() + '.tmp', beforeRename) {
+  await retry(() => writeFile(tmp, data, { flag: 'wx', mode: 0o600, flush: true }))
+  try {
+    await beforeRename?.()
+    await retry(() => rename(tmp, path))
+  } catch (error) {
+    await retry(() => unlink(tmp)).catch(() => {})
+    throw error
+  }
+}
+
+// Never break somebody else's lock, including an incomplete one left by a crash.
+export async function exclusive(target, transact) {
+  const path = target + '.lock'
+  let lock
+  for (let i = 0; !lock; i++) {
+    try { lock = await open(path, 'wx', 0o600) }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error
+      if (i >= 12) {
+        const owner = await readJson(path,true,512).catch(() => undefined)
+        const pid = Number.isSafeInteger(owner?.pid) ? owner.pid : '?'
+        const time = Number.isSafeInteger(owner?.timestamp) ? owner.timestamp : '?'
+        throw Object.assign(new Error('pending_review'), {
+          hint: '写锁仍占用，请管理员核对 PID ' + pid + ' 和时间戳 ' + time + '，停服备份后人工检查残锁。'
+        })
+      }
+      await delay(10 + i * 3)
+    }
+  }
+  try {
+    await lock.writeFile(JSON.stringify({pid:process.pid, timestamp:Date.now()}))
+    await lock.sync()
+    return await transact()
+  } finally {
+    await lock.close()
+    await retry(() => unlink(path))
+  }
 }

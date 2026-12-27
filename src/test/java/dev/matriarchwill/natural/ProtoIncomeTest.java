@@ -21,7 +21,30 @@ public final class ProtoIncomeTest implements ProtoIncome.Access {
         balance+=amount;
         ProtoIncome.observe(this,kind,true);
     }
+    private static void constructors() {
+        var accounts=new NativeAccounts(null,null,()->20);
+        var sample=new ProtoIncome.Observation("node",20,30,false);
+        int[] writes={0};
+        dev.matriarchwill.mind.MindNetworkManager.Accounts store=(before,after)->{
+            writes[0]++;
+            assert before.get("node")==30*FIXED_SCALE && after.get("node")==10*FIXED_SCALE;
+            return true;
+        };
+        var paid=accounts.settleConstructor("node","w",20,true,sample,store);
+        assert paid.status().equals("paid") && paid.debitedB()==20*FIXED_SCALE && paid.afterB()==10*FIXED_SCALE;
+        assert accounts.settleConstructor("node","w2",40,true,sample,store).status().equals("insufficient");
+        assert accounts.settleConstructor("node","w3",20,false,sample,store).status().equals("not_added");
+        assert accounts.settleConstructor("node","w4",20,true,sample,(a,b)->false).debitedB()==0;
+        var review=accounts.settleConstructor("node","w5",20,true,sample,(a,b)->{throw new ProtocolException(PublicError.PENDING_REVIEW);});
+        assert review.status().equals("pending_review") && review.afterB()==null && review.debitedB()==null;
+        var copy=new NativeAccounts(null,null,()->21);
+        copy.restoreAudit(accounts.auditState());
+        assert copy.frozen("node") && copy.audit().constructors().size()==5;
+        assert copy.settleConstructor("node","w",20,true,sample,store).equals(paid);
+        assert copy.settleConstructor("node","w6",20,true,sample,store).status().equals("frozen") && writes[0]==1;
+    }
     public static void main(String[] args) throws Exception {
+        constructors();
         Fixture f = new Fixture();
         ProtoIncomeTest nativeStore = new ProtoIncomeTest();
         ProtoIncome.install(new ProtoIncome(f.ledger,nativeStore));

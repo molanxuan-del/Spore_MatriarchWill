@@ -69,7 +69,9 @@ public final class ClientVisionBridge implements VisionDesk.Renderer {
         if (job == null || !results.containsKey(job.imageId())) return;
         previousFrame = now;
         boolean ok;
-        try { ok = renderer.render(job, event.renderTickTime); }
+        try {
+            ok = renderer.render(job,event.renderTickTime) && mc.level!=null && job.markCaptured(mc.level.getGameTime());
+        }
         catch (IOException | RuntimeException | LinkageError failure) { ok = false; }
         if (results.replace(job.imageId(), Optional.of(ok)) == null) {
             try { Files.deleteIfExists(job.output()); } catch (IOException ignored) { /* revoked */ }

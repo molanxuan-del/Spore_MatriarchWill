@@ -17,6 +17,7 @@ public final class RecycleGuard {
         require(paidBase >= 0);
         paid.putIfAbsent(id(unit), paidBase);
     }
+    public boolean holds(String ref) { return paid.getOrDefault(ref,0L)>0; }
     long claim(String unit, boolean nativeSalvage, double ratio) {
         Long base = paid.put(id(unit), 0L);
         if (base == null || nativeSalvage) return 0;

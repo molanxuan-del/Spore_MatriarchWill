@@ -65,6 +65,10 @@ public final class Fixture implements WorldBridgePort, MindRuleEngine.Actions {
     public boolean isLoaded(Object level, BlockPos pos) { return false; }
     public boolean mobGriefing(Object level) { return false; }
     public void alert(String region, String kind, long tick) { alerts++; }
+    public boolean renderer=true, revoked;
+    public boolean captureAvailable(String node) { return renderer; }
+    public boolean canRevokeOrder(String node,String unit,String rally) { return true; }
+    public boolean retreat(String node,String unit,String rally,boolean revoke) { revoked=revoke; return retreat(node,unit,rally); }
     public boolean capture(String node, JsonObject condition, long tick) { captures++; return true; }
     public long unitCost(String species, GovernanceSnapshot g) { return 2*FIXED_SCALE; }
     public int reinforce(String node,String species,int limit) { spawned+=limit; return limit; }

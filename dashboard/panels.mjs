@@ -1,12 +1,9 @@
 import format from './format.cjs'
-export const {project,describe}=format
+export const {project,describe,mergeFrame}=format
 
-// Each public snapshot replaces its predecessor. Only explicit event rows accumulate.
 export function readDeskPanels(chunk, previous={}) {
-  let panel=previous
-  for(const row of typeof chunk==='string'?chunk.split(/\r?\n/).filter(Boolean).map(JSON.parse):[chunk]){
-    const next=project(row)
-    panel=next.op?{...project(panel),tick:next.tick??panel.tick,tools:[...(Array.isArray(panel.tools)?panel.tools.map(x=>project(x)):[]),next].slice(-200)}:next
-  }
+  let panel=project(previous)
+  const rows=typeof chunk==='string'?chunk.split(/\r?\n/).filter(Boolean).slice(-256).map(JSON.parse):[chunk]
+  for(const row of rows) panel=mergeFrame(panel,row)
   return project(panel)
 }

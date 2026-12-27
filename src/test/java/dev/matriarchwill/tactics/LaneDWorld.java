@@ -31,11 +31,41 @@ public final class LaneDWorld implements WorldBridgePort, LegionManager.Field, B
             armed, ready = true, intact = true, allowRoster = true, blocked, newborn = true;
     public Boolean launched = true;
     public long now = 1, b, e;
-    public int paths, releases, calls, inspected;
+    public int paths, releases, calls, inspected,expansions;
+    public boolean priorityContainer = true,canPost = true;
+    public long takeoverEnergy, prep, funded;
+    public double takeoverHeat;
+    public boolean isPriorityContainerOrBed(Object level,BlockPos pos) { return priorityContainer; }
+    public boolean canTakeover(String unit) { return true; }
+    public boolean postTakeover(String unit,String order,long tick,QueenHeat.Charge charge) {
+        if (!canPost) return false;
+        takeoverEnergy += charge.energy();
+        takeoverHeat += charge.heat();
+        return true;
+    }
+    public boolean canExpand(String unit) { return true; }
+    public Execution expandAt(String unit,Command command) { expansions++; return Execution.APPLIED; }
+    public long quotePreparation(Set<String> army,Set<String> direct,GovernanceSnapshot g) {
+        return army.contains("u") || direct.contains("u") ? prep : 0;
+    }
+    public boolean rosterFunded(Set<String> army,Set<String> seats,Set<String> retired,long fee) {
+        if (!allowRoster || fee!=quotePreparation(army,seats,config)) return false;
+        funded += fee;
+        if (fee>0) prep=0;
+        return true;
+    }
     public float heat;
     public Set<UnitCapability> caps = EnumSet.allOf(UnitCapability.class);
     public StructureGriefGuard.Evidence proof = StructureGriefGuard.Evidence.VISIBLE;
     public String kind = "spore:howitzer";
+    public String material="create:andesite_casing";
+    public Set<String> tags=Set.of();
+    public float strength=1;
+    public int materialReads;
+    @Override public StructureGriefGuard.ObservedBlock observedBlock(Object level,BlockPos pos) {
+        materialReads++;
+        return new StructureGriefGuard.ObservedBlock(material,strength,tags::contains);
+    }
     private int seq;
     public LaneDWorld() throws Exception {
         tools = ToolRegistry.loadManifest();
@@ -58,13 +88,17 @@ public final class LaneDWorld implements WorldBridgePort, LegionManager.Field, B
     }
     public ToolOutcome call(String op,String body) { return call(op,body,null,1000); }
     public ToolOutcome call(String op,String body,String order,long expires) {
+        return call(op,body,order,expires,null,null,Long.MAX_VALUE);
+    }
+    public ToolOutcome call(String op,String body,String order,long expires,Long start,Long end,long capB) {
         JsonObject args = parse(body.replace((char)39,(char)34));
-        var req = new ToolRequest("session","req" + ++seq,op,order,order == null ? null : 0,null,null,
-                expires,Long.MAX_VALUE,Long.MAX_VALUE,args);
+        var req = new ToolRequest("session","req" + ++seq,op,order,order == null ? null : 0,start,end,
+                expires,capB,Long.MAX_VALUE,args);
         var c = new ToolContext(new ReignScopes("world","session","queen"),req,now,config,this,event -> true);
         var h = tools.find(op).orElseThrow();
         var q = h.quote(c,args);
         if (!q.permitted()) return ToolOutcome.rejected(q.error());
+        if (q.costB()>capB) return ToolOutcome.rejected(PublicError.BUDGET_LIMIT);
         var result = h.execute(c,args,new BudgetReservation("hold" + seq,req.requestId(),q.costB(),q.costE(),expires));
         assert result.accepted() && result.chargedB() <= q.costB() && result.chargedE() <= q.costE() : result;
         ToolResult.parse(ToolResult.of(req,result,false,now,null).toJson().toString());
@@ -131,6 +165,7 @@ public final class LaneDWorld implements WorldBridgePort, LegionManager.Field, B
     public boolean directOrTrial(String ref) { return ref.equals("u") || legion.isDirect(ref); }
     public boolean connected(String ref) { return connected && units.containsKey(ref); }
     public String species(String ref) { return kind; }
+    public UnitTier tier(String species) { return dev.matriarchwill.spore.SporeCapabilityCatalog.classify(species).tier(); }
     public Set<UnitCapability> capabilities(String species) { return caps; }
     public JsonObject comparison(JsonObject filter) { return parse("{\"state\":\"unknown\"}"); }
     public boolean eligibleNewborn(String unit,String species) { return newborn; }

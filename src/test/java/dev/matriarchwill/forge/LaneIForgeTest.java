@@ -30,13 +30,18 @@ public final class LaneIForgeTest {
         for (var raw:legacyMind.getAsJsonArray("nodes")) raw.getAsJsonObject().remove("lost");
         section(old,"mind_receipts",legacyMind);
         var config=section(old,"setup_config_snapshot");
+        for(String key : List.of("blind_species_discovery","cost_organ_sinker","cost_organ_sinker_e")) config.remove(key);
+        assert config.size()==129;
+        section(old,"setup_config_snapshot",config);
+        var patch2=QueenData.load(old);
+        assert !patch2.quarantined() && patch2.setupSnapshot().toJson().size()==132;
         for(String key : List.of("supply_free_radius_blocks","supply_loss_step_blocks","supply_loss_per_step",
                 "supply_loss_max","relay_hop_loss","relay_loss_max","transfer_speed_blocks_per_sec",
                 "relay_speed_blocks_per_sec","transfer_min_delay_ticks","transfer_abort_loss_ratio")) config.remove(key);
         assert config.size()==119;
         section(old,"setup_config_snapshot",config);
         var patch1=QueenData.load(old);
-        assert !patch1.quarantined() && patch1.setupSnapshot().toJson().size()==129;
+        assert !patch1.quarantined() && patch1.setupSnapshot().toJson().size()==132;
         config.keySet().removeIf(k -> k.startsWith("cradle_") || k.startsWith("hatch_") || k.equals("cost_organ_cradle_e"));
         config.addProperty("cradle_tribute_b_per_min",6);
         config.addProperty("hatch_base_rate",6);
@@ -67,7 +72,7 @@ public final class LaneIForgeTest {
         object(ledger,"sources").add("CRADLE/legacy",parse("{'tick':8,'fraction':6}".replace((char)39,'"')));
         section(old,"vault",vault);
         var restored=QueenData.load(old);
-        assert !restored.quarantined() && restored.setupSnapshot().toJson().size()==129;
+        assert !restored.quarantined() && restored.setupSnapshot().toJson().size()==132;
         try(var a=load(restored)) {
             assert a.production.save().queue().active().get(0).elapsed()==8;
             assert a.ledger.save().sources().get("CRADLE/legacy").fraction()==6*FIXED_SCALE;
@@ -201,6 +206,6 @@ public final class LaneIForgeTest {
             assert !a.core.balance().opening();
             assert !QueenData.load(restored.save(new CompoundTag())).quarantined();
         }
-        System.out.println("Lane I PASS 109/112/119 upgrade, concurrent slots, post-restart refund, 13 populated NBT partitions, reservations, fractional mind, templates, batch, vent and hatch resume");
+        System.out.println("Lane I PASS 109/112/119/129 upgrade, concurrent slots, post-restart refund, 13 populated NBT partitions, reservations, fractional mind, templates, batch, vent and hatch resume");
     }
 }

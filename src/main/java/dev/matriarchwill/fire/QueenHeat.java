@@ -2,6 +2,7 @@ package dev.matriarchwill.fire;
 
 import dev.matriarchwill.config.GovernanceSnapshot;
 import dev.matriarchwill.registry.ModAdapter;
+import java.util.function.Predicate;
 import static dev.matriarchwill.core.Protocol.*;
 
 /** One instance per reign. Only successful, active server ticks advance takeover time. */
@@ -17,14 +18,22 @@ public final class QueenHeat {
     }
 
     public Charge takeover(long tick, boolean active, GovernanceSnapshot g) {
+        return takeover(tick,active,g,charge -> true);
+    }
+    public Charge preview(GovernanceSnapshot g) {
+        long rate = GovernanceSnapshot.toFixed(g.takeoverEPerSec());
+        return new Charge(rate / 20 + (fraction+rate%20) / 20,(float)(g.takeoverHeatPerSec()/20));
+    }
+    public Charge takeover(long tick,boolean active,GovernanceSnapshot g,Predicate<Charge> post) {
         require(tick >= 0);
         if (!active || tick <= lastTick) return new Charge(0, 0);
-        lastTick = tick;
         long rate = GovernanceSnapshot.toFixed(g.takeoverEPerSec());
-        fraction += (int)(rate % 20);
-        long debit = rate / 20 + fraction / 20;
-        fraction %= 20;
-        return new Charge(debit, (float)(g.takeoverHeatPerSec() / 20));
+        int next = fraction + (int)(rate % 20);
+        var charge = preview(g);
+        if (!post.test(charge)) return null;
+        lastTick = tick;
+        fraction = next % 20;
+        return charge;
     }
 
     public static boolean canAfford(ModAdapter adapter, Object queen, float delta, float limit) {

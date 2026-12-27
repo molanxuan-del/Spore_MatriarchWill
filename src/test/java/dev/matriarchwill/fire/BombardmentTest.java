@@ -23,6 +23,35 @@ public final class BombardmentTest {
             catch (IllegalArgumentException denied) { failed = true; }
             assert failed : bad;
         }
+        for (String line : new String[]{LINE,LINE.replace("XZ","XY").replace("'z'","'y'"),
+                LINE.replace("XZ","YZ").replace("'x'","'y'")}) {
+            var negative = FireSupport.aim(parse(line.replace("'range_min':0","'range_min':-64")
+                    .replace("10","-4").replace((char)39,(char)34)));
+            assert FireSupport.point(negative,1,1).toString().contains("-34.0");
+        }
+        var clock = new BombardmentManager.RoundClock();
+        var point = new FireSupport.Point(2,4,6);
+        var cfg = new dev.matriarchwill.registry.BombardConfig("fire",1,false,w.config);
+        for (int i=1;i<=5;i++) {
+            clock.advance(w,cfg,point,i);
+            clock.advance(w,cfg,point,i);
+            assert clock.ready(w,point,i,5,false,cfg)==(i==5);
+        }
+        assert BombardmentManager.RoundClock.interval(40,12.75,20)==65;
+        clock.fired(w,5,65);
+        assert !clock.ready(w,point,69,0,false,cfg) && clock.ready(w,point,70,0,false,cfg);
+        var nukeClock=new BombardmentManager.RoundClock();
+        for(int i=1;i<=39;i++) nukeClock.advance(w,cfg,point,i);
+        assert !nukeClock.ready(w,point,39,40,true,cfg);
+        nukeClock.advance(w,cfg,point,41);
+        assert !nukeClock.ready(w,point,41,40,true,cfg);
+        for(int i=42;i<=80;i++) nukeClock.advance(w,cfg,point,i);
+        assert nukeClock.ready(w,point,80,40,true,cfg);
+        assert !nukeClock.ready(w,point,80,40,true,new dev.matriarchwill.registry.BombardConfig("changed",1,false,w.config));
+        int[] shots={0};
+        assert FireSupport.volley(i -> i<6,() -> ++shots[0]==2) && shots[0]==6;
+        assert !FireSupport.volley(i -> i<3,() -> false);
+        assert FireSupport.volley(i -> i<3,() -> null)==null;
         assert QueenHeat.canAfford(w,w,40,50);
         var heat = new QueenHeat();
         float total = 0;
@@ -47,6 +76,10 @@ public final class BombardmentTest {
         w.fire.tickEnd(4);
         w.fire.recordShot(new BombardReceipt("b","v",1,true,false,null),4);
         assert w.b == 16 * FIXED_SCALE && w.e == 24 * FIXED_SCALE && w.fire.roundsFired("b") == 1 && w.heat == 12;
+        var panel=new com.google.gson.JsonArray();
+        w.fire.appendPanel(panel);
+        var row=panel.get(1).getAsJsonObject();
+        assert integer(row,"rounds_fired")==1 && integer(row,"applied_count")==2 && string(row,"state").equals("applied");
         var stopped = w.ok("order_status","{'action':'cancel','order_id':'b','expected_rev':1}");
         assert amount(stopped,"released_b") == w.b && amount(stopped,"released_e") == w.e;
         w.fire.tickEnd(5);

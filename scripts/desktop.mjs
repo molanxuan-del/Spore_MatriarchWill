@@ -3,14 +3,15 @@ import {readFile,lstat,realpath} from 'node:fs/promises'
 import {join,resolve} from 'node:path'
 import {parseArgs} from 'node:util'
 import {spawn} from 'node:child_process'
-import {readDeskPanels} from '../dashboard/panels.mjs'
+import {project,readDeskPanels} from '../dashboard/panels.mjs'
 const {values:{world,port='18731',open}}=parseArgs({options:{world:{type:'string'},port:{type:'string'},open:{type:'boolean'}}})
 if(!world)throw Error('请用 --world 指定存档目录')
 const root=resolve(world,'matriarchwill')
-async function checked(path,dir=false){
+async function checked(path,dir=false,lines=false){
   const s=await lstat(path)
   if(s.isSymbolicLink() || (dir?!s.isDirectory():!s.isFile()||s.nlink!==1||s.size>1048576) ||
     /(^|[\\/])(private_docs|images)([\\/]|$)/i.test(path)|| (await realpath(path)).toLowerCase()!==path.toLowerCase())throw Error()
+  if(lines)return (await readFile(path,'utf8')).split(/\r?\n/).filter(Boolean).slice(-255).map(line=>project(JSON.parse(line)))
   if(!dir)return JSON.parse(await readFile(path,'utf8'))
 }
 async function snapshot(){
@@ -21,8 +22,11 @@ async function snapshot(){
   const dir=join(root,epoch)
   await checked(dir,true)
   const [state,desk]=await Promise.all(['state','desk'].map(name=>checked(join(dir,name+'.json'))))
+  const history=await checked(join(dir,'replay.jsonl'),false,true).catch(()=>[])
   if([state,desk,await header()].some(x=>x.schema!==1||x.session_epoch!==epoch||x.queen_epoch!==h.queen_epoch||x.world_key!==h.world_key)||state.tick!==desk.tick)throw Error()
-  return readDeskPanels({...state,...desk})
+  const current=project({...state,...desk})
+  const previous=readDeskPanels(history.map(row=>JSON.stringify(row)).join('\n'))
+  return {...readDeskPanels(current,previous),current,history}
 }
 const html=await readFile(new URL('../dashboard/母皇意志-观察台.html',import.meta.url))
 createServer(async(req,res)=>{

@@ -10,18 +10,18 @@ import static dev.matriarchwill.core.Protocol.*;
 /** Shared heat gate. A quote reads the current body. Only a confirmed expense heats it. */
 final class HeatPosting extends ToolPipeline.NativeGates {
     private final QueenAssembly stack;
-    private final QueenHeat takeover = new QueenHeat();
-    private String takeoverOrder;
+    private final java.util.Set<String> started = new java.util.HashSet<>();
+    private final java.util.Set<String> activeOrders=new java.util.HashSet<>();
     private long lastTakeoverTick = -1;
 
     HeatPosting(QueenAssembly stack) {
-        super(stack.world.adapter(), () -> stack.world.entity("queen"), () -> Math.nextDown(100f), stack.vision);
+        super(stack.world.primary(), () -> stack.world.entity("queen"), () -> Math.nextDown(100f), stack.vision);
         this.stack = stack;
     }
 
     @Override public boolean capable(ToolContext ctx) {
         return stack.active() && stack.scope.equals(ctx.scopes()) && stack.world.entity("queen").isPresent()
-                && stack.world.adapter().isAvailable();
+                && stack.world.primary().isAvailable();
     }
 
     @Override public boolean canReplay(ToolContext ctx, ToolResult receipt) {
@@ -50,36 +50,34 @@ final class HeatPosting extends ToolPipeline.NativeGates {
                 yield allowed;
             }
             case "support_mind" -> stack.minds.online(id(ctx.request().args(), "node_ref"))
-                    && !"observe_pulse".equals(string(ctx.request().args(),"ability"));
+                    && (!"observe_pulse".equals(string(ctx.request().args(),"ability")) || stack.perception.mayReplay(ctx,data));
             default -> data.size() == 0 || stack.core.tools().spec(op).orElseThrow().mutatesState();
         };
     }
 
     boolean fits(float delta) {
         return stack.active() && stack.world.entity("queen").filter(q ->
-                QueenHeat.canAfford(stack.world.adapter(), q, delta, Math.nextDown(100f))).isPresent();
+                QueenHeat.canAfford(stack.world.primary(), q, delta, Math.nextDown(100f))).isPresent();
     }
 
     boolean post(float delta) {
         return delta == 0 || fits(delta) && stack.world.entity("queen")
-                .filter(q -> stack.world.adapter().tryAddMatriarchHeat(q, delta)).isPresent();
+                .filter(q -> stack.world.primary().tryAddMatriarchHeat(q, delta)).isPresent();
     }
 
     /** Continuous native takeover has a dedicated rate and must not incur ordinary command heat. */
-    boolean takeover(long tick, String order) {
-        if (order == null || !stack.active()) return false;
-        if (tick == lastTakeoverTick) return order.equals(takeoverOrder);
-        lastTakeoverTick = tick;
-        var charge = takeover.takeover(tick, stack.active(), stack.config.current());
-        if (charge.energy() > stack.ledger.availableE() || !fits(charge.heat()) || !post(charge.heat())) {
-            takeoverOrder = null;
-            return false;
-        }
-        require(stack.ledger.spend(0, charge.energy()));
-        if (!order.equals(takeoverOrder) && charge.energy() > 0) {
-            stack.feedback.cue(dev.matriarchwill.api.FeedbackService.Cue.TAKEOVER_STARTED, "queen", tick);
-            takeoverOrder = order;
-        }
+    boolean takeoverFits(String order,long tick,QueenHeat.Charge cost) {
+        return order!=null && stack.active() && (tick>lastTakeoverTick || tick==lastTakeoverTick && !activeOrders.contains(order)) && cost.energy()<=stack.ledger.availableE()
+                && fits(cost.heat());
+    }
+    boolean takeover(String order,long tick,QueenHeat.Charge cost) {
+        if (!takeoverFits(order,tick,cost) || !post(cost.heat())) return false;
+        require(stack.ledger.spend(0,cost.energy()));
+        if (tick!=lastTakeoverTick) activeOrders.clear();
+        lastTakeoverTick=tick;
+        activeOrders.add(order);
+        if (cost.energy()>0 && started.add(order))
+            stack.feedback.cue(dev.matriarchwill.api.FeedbackService.Cue.TAKEOVER_STARTED,"queen",tick);
         return true;
     }
 }

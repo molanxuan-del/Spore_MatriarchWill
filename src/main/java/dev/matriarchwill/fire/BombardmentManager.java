@@ -15,8 +15,45 @@ import static dev.matriarchwill.tactics.MilitaryToolHandlers.*;
 
 /** END-phase round scheduler. Live handles exist only during a single probe or shot. */
 public final class BombardmentManager implements BombardService {
+    /** Shared by point and wall missions on one adapter. No writes to native goals. */
+    public static final class RoundClock {
+        private record Wait(String order,int round,FireSupport.Point point,long last,int elapsed) {}
+        private final Map<Object,Wait> waiting = new WeakHashMap<>();
+        private final Map<Object,Long> next = new WeakHashMap<>();
+        public static int interval(int base,double distance,double radius) {
+            require(base>0 && distance>=0 && Double.isFinite(distance) && radius>0 && Double.isFinite(radius));
+            return (int)Math.floor((float)distance / (float)radius * base + base);
+        }
+        public void advance(Object actor,BombardConfig cfg,FireSupport.Point point,long now) {
+            var prior = waiting.get(actor);
+            boolean same = prior != null && prior.order.equals(cfg.orderId()) && prior.round == cfg.round()
+                    && prior.point.equals(point);
+            if (same && prior.last == now) return;
+            int elapsed = same && prior.last+1 == now ? prior.elapsed+1 : 1;
+            waiting.put(actor,new Wait(cfg.orderId(),cfg.round(),point,now,elapsed));
+        }
+        public boolean ready(Object actor,FireSupport.Point point,long now,int warmup,boolean armed,BombardConfig cfg) {
+            if (now < next.getOrDefault(actor,0L)) return false;
+            if (warmup <= 0 || next.containsKey(actor) && !armed) return true;
+            var wait = waiting.get(actor);
+            return wait != null && wait.last == now && wait.point.equals(point) && wait.elapsed >= warmup
+                    && (cfg == null || wait.order.equals(cfg.orderId()) && wait.round == cfg.round());
+        }
+        public void fired(Object actor,long now,int delay) {
+            waiting.remove(actor);
+            next.put(actor,now+Math.max(1,delay));
+        }
+    }
+    private final RoundClock roundClock = new RoundClock();
+    public RoundClock roundClock() { return roundClock; }
+
     public record Mount(ModAdapter adapter, Object level, Object actor, boolean intact,
                         boolean ready, boolean armed, float impactRadius) {}
+    /** Implemented by a registered species owner with a verifiable native weapon. */
+    public interface WeaponAdapter extends ModAdapter {
+        Optional<Mount> inspectWeapon(Object actor, FireSupport.Point point);
+        void advanceWeapon(Object actor, FireSupport.Point point, BombardConfig config);
+    }
     public interface Battery {
         List<String> expand(String unitOrTeam);
         /** Empty on broken authority, unsupported weapon, unavailable level or out of native range. */
@@ -72,6 +109,8 @@ public final class BombardmentManager implements BombardService {
             var row = new JsonObject();
             row.addProperty("order_id",p.m.id);
             row.addProperty("order_type","bombard_point");
+            row.addProperty("state",state(p));
+            row.addProperty("rounds_fired",p.coordinated.size());
             row.addProperty("tick",encodeTick(p.m.start));
             row.addProperty("accepted_count",p.m.members.size());
             int fired = (int)p.paid.stream().map(Key::shooter).distinct().count();
@@ -136,8 +175,7 @@ public final class BombardmentManager implements BombardService {
         check(w.intact && w.adapter.isAvailable() && world.entity(ref).orElse(null) == w.actor
                 && w.actor != null, PublicError.CAPABILITY_UNAVAILABLE);
         var species = w.adapter.classify(w.actor);
-        check(!species.multipart() && !species.projectile()
-                && (species.species().equals("spore:howitzer") || species.species().equals("spore:hindenburg"))
+        check(species.directEligible() && !species.organoid() && !species.multipart() && !species.projectile()
                 && species.capabilities().contains(UnitCapability.HAS_EXPLOSIVE_RANGED), PublicError.CAPABILITY_UNAVAILABLE);
         check(!w.armed || species.species().equals("spore:hindenburg") && cfg.armedNukePermitted(), PublicError.PROTECTED_TARGET);
         check(guard.permits(w.level, point.block(), w.actor, w.impactRadius, false, true,
@@ -269,6 +307,9 @@ public final class BombardmentManager implements BombardService {
     }
     @Override public int roundsFired(String id) { return contains(id) ? orders.get(id).coordinated.size() : 0; }
 
+    private static String state(Progress p) {
+        return !p.pending.isEmpty() ? "unknown" : p.stopped ? "stopped" : p.paid.isEmpty() ? "accepted" : "applied";
+    }
     public JsonObject status(String id) {
         Progress p = orders.get(id);
         Mission m = p.m;
@@ -276,7 +317,7 @@ public final class BombardmentManager implements BombardService {
         out.addProperty("order_id", id);
         out.addProperty("rev", p.revision);
         out.addProperty("accepted", true);
-        out.addProperty("state", !p.pending.isEmpty() ? "unknown" : p.stopped ? "stopped" : p.paid.isEmpty() ? "accepted" : "applied");
+        out.addProperty("state",state(p));
         if (!p.paid.isEmpty()) { out.addProperty("delivered", true); out.addProperty("applied", true); }
         out.addProperty("aim_kind", m.aim.kind().wire());
         out.add("eligible_shooters", strings(m.members));

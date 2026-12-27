@@ -1,10 +1,13 @@
 package dev.matriarchwill.hatch;
 
 import dev.matriarchwill.config.GovernanceSnapshot;
+import dev.matriarchwill.hatch.HatchOrders.ShellBatch;
+import dev.matriarchwill.hatch.HatchOrders.ShellReceipt;
 import dev.matriarchwill.core.OrganKind;
 import dev.matriarchwill.economy.QueenLedger;
 import dev.matriarchwill.natural.NativeAccounts;
-import dev.matriarchwill.api.EconomyService.IncomeSource;
+import java.util.LinkedHashMap;
+import java.util.function.BooleanSupplier;
 import dev.matriarchwill.registry.GovernanceProvider;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
@@ -21,6 +24,11 @@ public final class HatchHooks {
     public enum Route { VERVA, ORGAN, WOMB, CRADLE, HELPERS, CONSTRUCTOR, QUEEN, BLOB, PRODUCT }
     public interface Port {
         boolean managedQueen(Entity queen);
+        /** Includes territory, protected blocks and loaded chunks. Missing permission is a veto. */
+        default boolean shellAllowed(Entity queen,Level level,BlockPos pos) { return false; }
+        void shellReceipt(Entity queen,ShellReceipt receipt);
+        void salvaged(String unit);
+        boolean detonationAllowed(Entity mine);
         String ref(Entity entity);
         String species(Entity entity);
         void audit(Entity source, Entity child, Route route, boolean added, int localCost);
@@ -57,6 +65,7 @@ public final class HatchHooks {
                 && hooks.port.managedQueen(e) ? hooks : null;
     }
     public static boolean managed(Object source) { return owner(source) != null; }
+    public static final String SHELL_CONFIRMED="matriarchwill:confirmed_shell";
     public static final String DIRECTED_WOMB = "matriarchwill:directed_calamity";
     /** The native Womb still performs its terrain, emergence, early-rupture and spawn lifecycle. */
     public static List<String> wombPool(Object source, List<String> original) {
@@ -66,6 +75,7 @@ public final class HatchHooks {
         return SporeCapabilityCatalog.classify(target).tier()==UnitTier.CALAMITY ? List.of(target) : List.of();
     }
     private static long energy(Route route, String species, GovernanceSnapshot g) {
+        if (OrganKind.SINKER.id().equals(species)) return toFixed(g.costOrganSinkerE());
         if (route==Route.WOMB) return toFixed(g.wombUnitE());
         if (route==Route.CRADLE || route==Route.ORGAN && OrganKind.CRADLE.id().equals(species))
             return toFixed(g.costOrganCradleE());
@@ -87,11 +97,7 @@ public final class HatchHooks {
     private int price(Route route, String species, GovernanceSnapshot g) {
         if (route == Route.VERVA) {
             var tier = catalog.tier(species);
-            if (tier == dev.matriarchwill.core.UnitTier.CALAMITY) {
-                int amount = catalog.calamityPrice(species,g);
-                if (amount < g.costUnitCalamityMin() || amount > g.costUnitCalamityMax()) throw new IllegalArgumentException();
-                return amount;
-            }
+            if (tier==UnitTier.CALAMITY) throw new IllegalArgumentException("Verwa cannot carry calamities");
             return DeploymentQuoter.unitPrice(tier,g);
         }
         OrganKind kind = OrganKind.fromId(species);
@@ -107,11 +113,45 @@ public final class HatchHooks {
             return true;
         });
     }
+    private record BlockWrite(Level level,BlockState state,int flags) {}
+    private final LinkedHashMap<BlockPos,BlockWrite> blocks=new LinkedHashMap<>();
+    private ShellBatch batch;
+    public static void beginShell(Object source) {
+        var hooks=owner(source);
+        if (hooks==null) return;
+        hooks.blocks.clear();
+        hooks.batch=new ShellBatch(hooks.config.current());
+    }
+    public static void endShell(Object source) {
+        var hooks=active;
+        if (hooks==null || hooks.batch==null || !(source instanceof Entity queen) || !hooks.port.managedQueen(queen)) return;
+        var receipt=hooks.batch.receipt(hooks.blocks.size());
+        hooks.batch=null;
+        hooks.blocks.clear();
+        hooks.production.deliveries().shell(receipt);
+        try { hooks.port.shellReceipt(queen,receipt); }
+        catch (RuntimeException | LinkageError unavailable) { /* The local receipt is already persisted with production. */ }
+    }
+    /** Collect the native dome and floor first. Only the first funded Womb may flush them. */
     public static boolean shell(Object source, Level level, BlockPos pos, BlockState state, int flags) {
         var hooks = owner(source);
         if (hooks == null) return level.setBlock(pos,state,flags);
-        var g = hooks.config.current();
-        return hooks.funded(toFixed(g.shellBaseB()),toFixed(g.shellBaseE()),g,() -> level.setBlock(pos,state,flags));
+        if (hooks.batch==null || hooks.batch.stopped || hooks.blocks.size()>=10000) return false;
+        hooks.blocks.put(pos.immutable(),new BlockWrite(level,state,flags));
+        return true;
+    }
+    private boolean womb(Entity source,Level level,Entity child) {
+        ShellBatch order=batch;
+        if (order==null || order.stopped || blocks.isEmpty()) return false;
+        if (!order.affordable(ledger,port::heatFits)) { order.status="budget_or_heat"; return false; }
+        var writes=new java.util.ArrayList<BooleanSupplier>();
+        if (order.wombs==0) blocks.forEach((pos,write)->writes.add(()->level.setBlock(pos,write.state,write.flags)
+                && level.getBlockState(pos).equals(write.state)));
+        return funded(order.costB(),order.costE(),order.g,()->order.place(blocks.size(),
+                ()->blocks.entrySet().stream().allMatch(e->e.getValue().level==level
+                        && level.getChunkSource().hasChunk(e.getKey().getX()>>4,e.getKey().getZ()>>4) && port.shellAllowed(source,level,e.getKey())
+                        && level.getBlockEntity(e.getKey())==null && level.getBlockState(e.getKey()).canBeReplaced()),
+                writes,()->level.addFreshEntity(child)));
     }
     public static boolean carrier(Object source, Level level, Entity child, String species, Route route) {
         HatchHooks hooks = owner(source);
@@ -124,7 +164,8 @@ public final class HatchHooks {
             price = hooks.price(route,route == Route.VERVA ? species : actual,g);
         } catch (IllegalArgumentException unsupported) { return false; }
         if (route == Route.VERVA && price <= 0) return false;
-        boolean added = hooks.funded(toFixed(price),energy(route,actual,g),g,
+        boolean added = route==Route.WOMB ? hooks.womb((Entity)source,level,child)
+                : hooks.funded(toFixed(price),energy(route,actual,g),g,
                 () -> level.addFreshEntity(child));
         try {
             if (added && (route == Route.WOMB || route == Route.VERVA)) {
@@ -140,7 +181,51 @@ public final class HatchHooks {
         }
         return added;
     }
+    public static void recordCarrierFailed(String carrierRef,String reason) {
+        if (active!=null) active.production.recordCarrierFailed(carrierRef,reason);
+    }
+    public static void recordCarrierLost(String carrierRef,boolean killed) {
+        if (active!=null) active.production.recordCarrierLost(carrierRef,killed);
+    }
+    public static void recordCarrierOffline(String carrierRef) {
+        if (active!=null) active.production.recordCarrierOffline(carrierRef);
+    }
+    public static void recordNaturalLost(String blobRef,boolean killed) {
+        if (active!=null) active.production.deliveries().naturalLost(blobRef,killed,active.port.tick());
+    }
+    /** Only an actual native consume call may retire a live soldier without combat evidence. */
+    public static void salvage(Object owner,Entity unit) {
+        var hooks=active;
+        String ref=null;
+        if (hooks!=null && owner instanceof Entity consumer && consumer.level()==unit.level()
+                && !unit.level().isClientSide && unit.isAlive()) ref=hooks.port.ref(unit);
+        unit.discard();
+        if (ref!=null && unit.getRemovalReason()==Entity.RemovalReason.DISCARDED) hooks.port.salvaged(ref);
+    }
+    public static final String MINE_OWNER="matriarchwill:sinker_reign";
+    public static boolean mayDetonate(Object source) {
+        if (!(source instanceof Entity mine) || !mine.getPersistentData().contains(MINE_OWNER)) return true;
+        var hooks=active;
+        try { return hooks!=null && !mine.level().isClientSide && hooks.port.detonationAllowed(mine); }
+        catch (RuntimeException | LinkageError denied) { return false; }
+    }
+    public static boolean naturalChild(Object source,Level level,Entity child) {
+        boolean added=level.addFreshEntity(child);
+        var hooks=active;
+        if (hooks!=null && !level.isClientSide && source instanceof Entity blob) try {
+            hooks.production.deliveries().naturalResult(hooks.port.ref(blob),added?hooks.port.ref(child):null,
+                    hooks.port.species(child),added,hooks.port.tick());
+        } catch (RuntimeException | LinkageError unavailable) { /* Never repeat a native insertion. */ }
+        return added;
+    }
+    public static final String CUSTOM_PRODUCT="matriarchwill:custom_product";
     public static boolean product(Object source, Level level, Entity child) {
+        if (!(source instanceof Entity parent) || level.isClientSide) return level.addFreshEntity(child);
+        var hooks=active;
+        boolean custom=parent.getPersistentData().getBoolean(CUSTOM_PRODUCT);
+        if (hooks==null) return !custom && level.addFreshEntity(child);
+        String carrier=hooks.port.ref(parent);
+        if (carrier==null ? custom : !hooks.production.beforeProduct(carrier,hooks.port.species(child),custom)) return false;
         return nativeAdd(source,level,child,Route.PRODUCT);
     }
     /** Proto, Cradle and mature products always make the original call exactly once. */
@@ -151,21 +236,20 @@ public final class HatchHooks {
         try {
             int charge = 0;
             Entity parent = (Entity)source;
-            if (route == Route.CONSTRUCTOR && added) {
-                int fee = hooks.config.current().chargeProtoConstructorBiomass();
-                var sample = hooks.accounts.read(parent,IncomeSource.MIND);
-                if (fee > 0 && sample != null && !sample.dormant() && sample.points()>=fee) {
-                    String ref = sample.ref();
-                    long old = hooks.accounts.balance(ref,sample.points());
-                    if (hooks.accounts.commit(java.util.Map.of(ref,old),java.util.Map.of(ref,old-toFixed(fee)))) charge=fee;
-                }
+            String carrier=hooks.port.ref(parent), product=added?hooks.port.ref(child):null;
+            if (route==Route.CONSTRUCTOR && carrier!=null) {
+                var row=hooks.accounts.constructor(parent,carrier,product==null?child.getUUID().toString():product,
+                        hooks.config.current().chargeProtoConstructorBiomass(),added);
+                if (row.debitedB()!=null) charge=(int)(row.debitedB()/dev.matriarchwill.core.Protocol.FIXED_SCALE);
+            }
+            if (route==Route.BLOB && carrier!=null)
+                hooks.production.deliveries().naturalBlob(carrier,product==null?child.getUUID().toString():product,added,hooks.port.tick());
+            if (route==Route.PRODUCT && carrier!=null) {
+                if (!added) hooks.production.recordCarrierFailed(carrier,"addition_cancelled");
+                else if (product!=null) hooks.production.recordProduct(carrier,product,hooks.port.species(child),hooks.port.tick());
+                else hooks.production.recordCarrierReview(carrier);
             }
             hooks.port.audit(parent,child,route,added,charge);
-            if (route == Route.PRODUCT && added) {
-                String carrier = hooks.port.ref(parent), product = hooks.port.ref(child);
-                if (carrier!=null && product!=null)
-                    hooks.production.recordProduct(carrier,product,hooks.port.species(child),hooks.port.tick());
-            }
         } catch (RuntimeException | LinkageError unavailable) {
             // Never retry the native insertion or let optional auditing break self-defense.
         }

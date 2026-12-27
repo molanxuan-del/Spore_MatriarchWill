@@ -24,7 +24,7 @@ public record VisionToolHandlers(VisionDesk desk, ToolSpec spec) implements Quee
         if (op().equals("capture_image")) return desk.canCapture(id(args, "unit_ref"))
                 ? ToolQuote.free(expires) : ToolQuote.denied(NOT_AVAILABLE);
         var f = desk.readable(id(args, "image_id"), ctx.nowTick());
-        if (f == null) return ToolQuote.denied(NOT_AVAILABLE);
+        if (!desk.ready(f, ctx.request().requestId(), ctx.nowTick())) return ToolQuote.denied(NOT_AVAILABLE);
         int points = f.read ? 0 : gov.costReadImageFirstE();
         return new ToolQuote(0, GovernanceSnapshot.toFixed(points), (float) (points * gov.heatPerEnergy()),
                 Math.min(f.expires, expires), null, new JsonObject());
@@ -43,7 +43,7 @@ public record VisionToolHandlers(VisionDesk desk, ToolSpec spec) implements Quee
                     .map(image -> desk.receipt(image, gov)).orElse(null);
             default -> {
                 var f = desk.readable(id(args, "image_id"), ctx.nowTick());
-                yield f == null ? null : desk.deliver(f);
+                yield f == null ? null : desk.deliver(f, ctx.request().requestId(), ctx.nowTick());
             }
         };
         if (result == null) return ToolOutcome.rejected(desk.available(gov) ? NOT_AVAILABLE : RENDERER_UNAVAILABLE);

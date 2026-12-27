@@ -14,7 +14,18 @@ public final class EvolutionTest {
 
     public static void main(String[] args) throws Exception {
         LaneDWorld w = new LaneDWorld();
+        boolean[] hook={false}, pool={false}, applicable={true};
+        int[] version={1}, refunded={0}, inherited={0};
         var lab = new EvolutionLab(w.tools,new EvolutionLab.Authority() {
+            public boolean mutationReady() { return hook[0] && pool[0]; }
+            public int templateVersion(String species,String name) { return version[0]; }
+            public boolean templateAvailable(String species,String name,int rev) { return applicable[0] && rev>0; }
+            public boolean inherit(String unit,String template,int rev) { inherited[0]=rev; return true; }
+            public boolean refundUndrawn(String node,String batch,long b,long e) {
+                assert b==12*FIXED_SCALE && e==4*FIXED_SCALE;
+                refunded[0]++;
+                return true;
+            }
             public boolean online(String node) { return w.online; }
             public boolean authorized(String source,String node,long tick) { return w.connected; }
             public boolean templateAvailable(String species,String template) { return true; }
@@ -22,6 +33,10 @@ public final class EvolutionTest {
         },w.legion,new Random(1));
         lab.handlers().forEach(w.tools::register);
         assert w.tools.listSpecs().stream().filter(s -> w.tools.find(s.op()).isPresent()).count() == 7;
+        assert !w.call("tune_mutation",request(1)).accepted();
+        hook[0]=true;
+        assert !w.call("tune_mutation",request(1)).accepted();
+        pool[0]=true;
         long b = 0, e = 0;
         for (int level = 1; level <= 5; level++) {
             var weighted = MutationDraw.slots(TABLE,"spore:knight",level);
@@ -63,6 +78,30 @@ public final class EvolutionTest {
         lab.recordSuccessor("u","v",25);
         lab.recordSuccessor("u","other",25);
         assert w.legion.isDirect("v") && !w.legion.isDirect("other") && !w.legion.isDirect("u");
+        String templated=request(1).replace("'level':","'template_id':'tpl','level':");
+        applicable[0]=false;
+        assert !w.call("tune_mutation",templated).accepted();
+        applicable[0]=true;
+        var batch=w.ok("tune_mutation",templated);
+        version[0]=2;
+        assert integer(w.ok("tune_mutation",templated),"template_ver")==1;
+        assert !w.call("tune_mutation",templated.replace("'level':","'template_ver':2,'level':")).accepted();
+        assert lab.chooseMutation("other","node",TABLE,1000).isEmpty();
+        lab.expire(1000);
+        lab.expire(1000);
+        assert refunded[0]==1 && !lab.active("node");
+        batch=w.ok("tune_mutation",templated);
+        assert integer(batch,"template_ver")==2;
+        String withdraw="{'action':'withdraw','node_ref':'node','batch_id':'"+string(batch,"batch_id")+"'}";
+        assert flag(w.ok("tune_mutation",withdraw),"withdrawn") && !w.call("tune_mutation",withdraw).accepted();
+        assert refunded[0]==2;
+        w.ok("tune_mutation",templated);
+        version[0]=3;
+        for(int n=0;n<20;n++) {
+            assert lab.chooseMutation("source"+n,"node",TABLE,30+n).isPresent();
+            lab.recordSuccessor("source"+n,"heir"+n,30+n);
+        }
+        assert inherited[0]==2 && !lab.active("node");
         System.out.println("EvolutionTest PASS");
     }
 }
