@@ -1,6 +1,6 @@
 # 母皇意志 B3.1 冻结契约
 
-本仓为 `dev.matriarchwill` 的独立开发基线。版本 `0.2.0`，协议 `schema=1`。Wave 0 提供可复建的入口、空注入清单和纯 Java 契约。实际玩法、TOML 绑定、客户端渲染器、Pi 服务与总装配由后续波次实现。
+本仓为 `dev.matriarchwill` 的独立开发基线。版本 `0.2.0`，协议 `schema=1`。当前合编版共 30 项工具、112 项治理配置。Forge 与离线驱动共用 `QueenAssembly` 装配，使用不同的世界和渲染入口。
 
 ## 写入边界
 
@@ -13,19 +13,19 @@
 | 1B | `economy/`、`mind/`、`production/`、`hatch/`、hatch JSON | balance、D 组、deploy_and_produce，原生孵化和本地账 |
 | 1C | `perception/`、`vision/`、`client/vision/`、perception JSON | C 组、接触和视觉权限、真实眼位与降级 |
 | 1D | `legion/`、`fire/`、`behavior/`、`evolution/`、fire 和 evolution JSON | E 组、edit_behavior、tune_mutation、三档保护 |
-| 2E | `spore/`、`compat/`、`feedback/`、`natural/`、natural JSON、`assets/matriarchwill/`、`data/matriarchwill/` | 适配器、原生收入旁接、进化迁移、回声和单播 |
+| 2E | `spore/`、`compat/`、`feedback/`、`natural/`、natural JSON、`assets/matriarchwill/`、`data/matriarchwill/` | 适配器、进化迁移、散热、回声和单播 |
 | 2F | `agent/` | 受限 Pi、B 组、私有文档、费用护栏与模型配置示例 |
 | 2G | `dashboard/`、`distribution/`、`启动母皇.cmd` | 脱敏观察台、启动和发行包 |
 | 2H | README、LICENSE、CONTRIBUTING、`.github/`、`.gitignore` | 文档、GPL-3.0、CI、防泄漏 |
 | 3I | `MatriarchWill.java`、`forge/HookCheck.java`、装配与构建 | 统一注册，接入客户端钩子与新增注入点验证 |
 | 3Q / 4 | `qa/b31/` 下新增独立测试、复验和发行 | 先验收再集中修复和发布 |
 
-Mixin JSON 位于 `src/main/resources/matriarchwill.<域>.mixins.json`，类放在 `dev.matriarchwill.<域>.mixin`。E 旁接确认的原生收入，以原生整数点调用 B 的 `EconomyService.recordNaturalIncome` 分账。迁移由 E 旁接、D 接收。C 在 `client.vision.ClientVisionBridge` 提供注册入口，I 统一接入 `installClient()`。A 正式装配前不改 Mod 入口。
+Mixin JSON 位于 `src/main/resources/matriarchwill.<域>.mixins.json`，类放在 `dev.matriarchwill.<域>.mixin`。自然收入与扫描由 B 的 `ProtoIncome`、`NaturalLink` 单次旁接，只有实际扣除本地整数点的上交才入总仓。同一笔不再调用 `recordNaturalIncome`。迁移由 E 旁接、D 接收。客户端只在物理端门后接入 `ClientVisionBridge.installClient()`。
 
 ## 唯一协议与线程
 
-* `shared/tools-manifest.json` 同时打入 JAR 的 `/shared/tools-manifest.json`。A–F 分别 3、6、7、5、5、3 项。清单默认价以点表示，动态报价按 `pricing_mode`、操作和当前配置计算，动态项的零基价不能当免费授权。两个读图相关门只挡 `capture_image` 和 `read_image`。
-* `ToolRegistry.loadManifest()` 加载 29 个声明。实现从 `registry.spec(op)` 取唯一 `ToolSpec`，`handlers()` 提供处理器供 I 注册。注册前核对 `op/group/spec`。Java 仅执行 23 个 `java_bridge`，其余 6 个 `node_local_docs` 由 F 本任期本地执行。用 `listSpecs()/manifestNames()` 检查全量，`find(op)` 只查实际处理器。
+* `shared/tools-manifest.json` 同时打入 JAR 的 `/shared/tools-manifest.json`。A–F 分别 4、6、7、5、5、3 项。清单默认价以点表示，动态报价按 `pricing_mode`、操作和当前配置计算，动态项的零基价不能当免费授权。两个读图相关门只挡 `capture_image` 和 `read_image`。
+* `ToolRegistry.loadManifest()` 加载 30 个声明。实现从 `registry.spec(op)` 取唯一 `ToolSpec`，`handlers()` 提供处理器供 I 注册。注册前核对 `op/group/spec`。Java 仅执行 24 个 `java_bridge`，其余 6 个 `node_local_docs` 由 F 本任期本地执行。用 `listSpecs()/manifestNames()` 检查全量，`find(op)` 只查实际处理器。
 * `Protocol.parse(byte[])` 拒绝非法 UTF-8、重复键、非对象根、非法标量、超过 65,536 字节或 16 层容器的输入。A 校验业务参数和未知键，F 在调用前同样按 Schema 校验。信封用 `Envelope.ToolRequest`、`ToolResult` 的 `parse/fromJson/toJson`，禁止直接反射序列化 long。模型只填 args。短号用 `[a-zA-Z][a-zA-Z0-9_-]{0,31}`，禁止下发 UUID、稳定哈希、宿主路径、原始栈。
 * 截止字段统一 `expires_tick`，不再另发 `deadline_tick`。有执行窗时同时发 `start_tick`、`end_tick`，左闭右开。有订单时同时发 `order_id`、`expected_rev`，新单从 0 起。刻和账目用非负 long 十进制字符串，`1 点 = 120000`，JS 侧用 BigInt。规则时长、数量、版本用 JSON 整数，热量用有限 float。默认报价和配置用点，入账前只调用一次 `GovernanceSnapshot.toFixed`。
 * `ReignScopes` 绑定世界、会话和任期，幂等键为世界、任期和请求号。相同请求重放原票，异参同号拒收。按校验、授权、幂等、截止、能力、报价、预留、热量、订单版本、原子提交顺序执行。使用 `OrderCursor`、`ToolQuote`、`BudgetReservation`、`ToolOutcome`。未证实阶段省略，错误限 `Protocol.PublicError` 的 9 项。观察台只接进一步脱敏的公开投影，重放前重新检查私有结果的权限。
@@ -44,7 +44,7 @@ Mixin JSON 位于 `src/main/resources/matriarchwill.<域>.mixins.json`，类放�
 | registry | `QueenToolHandler`、`ToolSpec`、`ToolContext`、`ToolRegistry` | quote 只读，execute 收已核定预留，禁止用消耗性原生调用询价 |
 | registry | `ConditionBlock`、`ActionBlock`、`RuleEvalContext`、`PriorityRule.Block`、`TacticalDirective`、`BehaviorBlockRegistry` | 注册 IF / THEN，按合法感官、能力、冲突和治理条件筛选 |
 | registry | `ModAdapter`、`SpeciesClassification`、`SpawnParams`、`SpawnReceipt`、`BombardAim`、`BombardConfig`、`BombardReceipt`、`AdapterRegistry` | 原生 Entity、Level 由 Object 临时传递，位置用 `WorldBridgePort.BlockPos`。未知入世、发射结果待核账 |
-| registry / config | `GovernanceProvider`、`GovernanceRegistry`、`GovernanceSnapshot` | A 校验完整 TOML 快照后原子发布，各领域每次事务只读取一次 current()。JSON 用 snake_case，Java 用 camelCase |
+| registry / config | `GovernanceProvider`、`GovernanceRegistry`、`GovernanceSnapshot` | `GovernanceConfig` 校验 112 项 TOML 快照后通过 `GovernanceRegistry` 原子发布，各领域每次事务只读取一次 current()。JSON 用 snake_case，Java 用 camelCase |
 
 ## 构建与安全
 
@@ -57,6 +57,6 @@ node build-source.cjs --jdk "<JDK17>" --gradle "<Gradle8.13>" --forge-cache "<�
 
 构建也接受三个同序位置参数，或 `MW_JDK17_HOME`、`MW_GRADLE_HOME`、`MW_FORGE_CACHE`，或本地 `build.local.json` 的 `jdk`、`gradle`、`forgeCache`。优先级按前述顺序。源码版 `gradlew` 和 `gradlew.bat` 通过 Node 调用同一离线构建，不需要 wrapper JAR。固定执行 build 与 reobfJar，独立缓存位于 `build-work/`。产物为 `output/libs/matriarchwill-0.2.0.jar`，必须和 `output/reobfJar/output.jar` 字节相同。
 
-纯 Java 测试在仓库根目录运行。传给 `javac --release 17 -encoding UTF-8 -Xlint:all -Werror` 的源码为 `core`、`config`、`registry`、`api` 四包根层和 `Wave0ContractTest.java`。类路径仅加 Gson 2.10，用 `java -ea` 运行 `dev.matriarchwill.core.Wave0ContractTest`。Pi 0.80.3 从 `createModels()` 实例调用 `models.streamSimple`，不从包顶层导入该方法。
+纯 Java 测试在仓库根目录按 `.github/workflows/ci.yml` 的 `-sourcepath` 选取依赖。类路径仅加 Gson 2.10，用 `java -ea` 运行 `Wave0ContractTest` 和 `LaneIAssemblyTest`。带 Forge 映射依赖的离线构建还执行 `OfflineSuite`。Pi 0.80.3 从 `createModels()` 实例调用 `models.streamSimple`，不从包顶层导入该方法。
 
 当前门禁全程离线，不启动 Minecraft，不推送。运行依赖、私人配置、原图、档案、构建产物和测试证据不进 Git。

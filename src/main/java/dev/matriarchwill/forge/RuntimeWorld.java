@@ -1,0 +1,236 @@
+package dev.matriarchwill.forge;
+
+import com.google.gson.*;
+import dev.matriarchwill.api.WorldBridgePort;
+import dev.matriarchwill.behavior.*;
+import dev.matriarchwill.config.GovernanceSnapshot;
+import dev.matriarchwill.core.*;
+import dev.matriarchwill.core.Envelope.*;
+import dev.matriarchwill.economy.QueenLedger;
+import dev.matriarchwill.evolution.EvolutionLab;
+import dev.matriarchwill.feedback.FeedbackServiceImpl;
+import dev.matriarchwill.fire.BombardmentManager;
+import dev.matriarchwill.hatch.*;
+import dev.matriarchwill.mind.*;
+import dev.matriarchwill.perception.*;
+import dev.matriarchwill.registry.*;
+import dev.matriarchwill.spore.*;
+import dev.matriarchwill.tactics.LegionManager;
+import dev.matriarchwill.vision.VisionDesk;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.function.IntSupplier;
+import static dev.matriarchwill.core.Protocol.*;
+
+/** World-dependent operations. Forge and the offline driver share all policy, pricing and settlement. */
+abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, BombardmentManager.Battery,
+        BehaviorEngine.Access, EvolutionLab.Authority, DeploymentQuoter.Catalog, ProductionManager.Port,
+        MindRuleEngine.Actions, MindNetworkManager.Support {
+    final Path root;
+    final SessionAuthManager auth;
+    final GovernanceProvider config;
+    QueenAssembly stack;
+    long now;
+    int towers;
+    private SpawnParams local;
+
+    RuntimeWorld(Path path, SessionAuthManager auth, GovernanceProvider config) {
+        this.root = path.resolve("matriarchwill");
+        this.auth = auth;
+        this.config = config;
+    }
+
+    abstract ModAdapter adapter();
+    abstract StructureGriefGuard.Surface surface();
+    abstract MindNetworkManager.Accounts accounts();
+    abstract FeedbackServiceImpl.Port feedback();
+    abstract MentalDomainScanner.Inventory inventory();
+    abstract SeeThroughEvaluator.Sight sight();
+    abstract VisionDesk.Renderer localRenderer();
+    abstract Optional<VisionDesk.Eye> eye(String ref);
+    abstract SporeCoolingController controller(IntSupplier online);
+    abstract DeploymentQuoter.Site queenSite();
+    abstract List<Boolean> tendrils();
+    abstract boolean newborn(String unit);
+    abstract void install();
+    abstract void uninstall();
+    abstract void refresh(boolean end);
+    abstract void evaluate();
+    abstract JsonObject privateState();
+    abstract void restorePrivate(JsonObject state);
+    abstract void newReign(JsonObject previous);
+    abstract void review(String order);
+    abstract void settlement(String key, String node);
+    abstract void evidence(dev.matriarchwill.api.EventBusSink.Event event);
+
+    @Override public int onlineMinds() { return stack.minds.onlineCount(); }
+    @Override public int towers() { return towers; }
+    @Override public boolean online(String node) { return stack.active() && stack.minds.online(node); }
+    @Override public boolean researchOnline() { return stack.minds.researchNode().isPresent(); }
+    @Override public boolean connected(String ref) {
+        return stack.active() && unit(ref).filter(LegionManager.Soldier::connected).isPresent();
+    }
+    @Override public String species(String ref) {
+        return entity(ref).map(adapter()::classify).map(SpeciesClassification::species).orElse("unknown");
+    }
+    @Override public Set<UnitCapability> capabilities(String species) {
+        return SporeCapabilityCatalog.classify(species).capabilities();
+    }
+    @Override public UnitTier tier(String species) { return SporeCapabilityCatalog.classify(species).tier(); }
+    @Override public Optional<String> randomContent(String pool, String request) {
+        var tier = tier(pool);
+        if (!SporeCapabilityCatalog.classify(pool).directEligible()) return Optional.empty();
+        var choices = SporeCapabilityCatalog.ids().stream().filter(id -> tier(id) == tier).sorted().toList();
+        return Optional.of(choices.get(Math.floorMod(Objects.hash(auth.scopes().queenEpoch(),pool,request), choices.size())));
+    }
+    @Override public boolean finalized(String species, String template, int version) {
+        return stack.behavior.finalized(species,template,version);
+    }
+    @Override public boolean templateAvailable(String species, String template) {
+        return finalized(species, template, stack.behavior.versions().getOrDefault(template,0));
+    }
+    @Override public void inherit(String successor, String template) {
+        stack.behavior.inherit(successor,template);
+    }
+    @Override public boolean eligibleNewborn(String unit, String species) {
+        return stack.active() && newborn(unit) && species.equals(species(unit))
+                && SporeCapabilityCatalog.classify(species).directEligible();
+    }
+    @Override public boolean authorized(String source, String node, long tick) {
+        return tick == now && online(node) && species(source).equals("spore:inf_human")
+                && connected(source) && inRegion(node,source);
+    }
+    boolean inRegion(String node, String ref) {
+        var ally = stack.perception.ally(ref).orElse(null);
+        return ally != null && stack.minds.activeSample(node).filter(s -> s.region().equals(ally.region())).isPresent();
+    }
+    boolean trialFree() {
+        return stack.behavior.trialUnits().stream().noneMatch(ref -> !stack.legion.isDirect(ref) && connected(ref));
+    }
+    @Override public boolean directOrTrial(String ref) {
+        if (!connected(ref)) return false;
+        if (stack.legion.isDirect(ref)) return !stack.ledger.upkeep().frozen(stack.ledger.slots(config.current())).contains(ref);
+        return stack.minds.researchNode().filter(node -> inRegion(node,ref))
+                .filter(node -> trialFree() || stack.behavior.trialUnits().contains(ref)).isPresent();
+    }
+    @Override public JsonObject comparison(JsonObject filter) {
+        return stack.comparison(filter);
+    }
+    @Override public boolean roster(Set<String> army, Set<String> direct, Set<String> retired) {
+        return stack.ledger.upkeep().replace(army,direct,retired,ref -> tier(species(ref)),config.current(),
+                b -> stack.ledger.spend(b,0));
+    }
+    @Override public long normalPreparationTicks(String ref) {
+        var g = config.current();
+        int points = switch (tier(species(ref))) {
+            case EVOLVED -> g.hatchEvolved();
+            case HYPER, SPECIAL -> g.hatchHyper();
+            case CALAMITY -> g.hatchCalamity();
+            default -> g.hatchNormal();
+        };
+        long rate = g.hatchBaseRate() + (long) Math.min(g.hatchMaxCradles(),stack.production.activeCradles()) * g.hatchPerCradle();
+        if (rate <= 0) throw new ProtocolException(PublicError.NOT_AVAILABLE);
+        return (points * 1200L + rate - 1) / rate;
+    }
+
+    @Override public List<String> expand(String unitOrTeam) { return stack.legion.expand(unitOrTeam); }
+    @Override public boolean heatFits(float heat) { return stack.heat.fits(heat); }
+    @Override public boolean heat(float delta) { return stack.heat.post(delta); }
+    @Override public void debit(BudgetReservation ticket, long b, long e, float heat) {
+        if (b != 0 || e != 0) stack.ledger.debit(ticket,b,e);
+        if (!heat(heat)) review(ticket.requestId());
+    }
+    @Override public void unreserve(BudgetReservation ticket, long b, long e) {
+        if (b != 0 || e != 0) stack.ledger.unreserve(ticket,b,e);
+    }
+    @Override public void release(BudgetReservation ticket) {
+        if (ticket.reservedB()!=0 || ticket.reservedE()!=0) stack.ledger.release(ticket);
+    }
+
+    boolean producer(Object actor, OrganKind kind, SpawnParams p) {
+        if (!stack.active() || entity(p.producerRef()).orElse(null) != actor) return false;
+        boolean queen = p.producerRef().equals("queen");
+        if (!queen && (!online(p.producerRef()) || kind == OrganKind.RECONSTRUCTOR)) return false;
+        return stack.production.authorized(p) || !queen && p.equals(local) && kind == OrganKind.VERVA;
+    }
+    @Override public SpawnReceipt spawn(DeploymentQuoter.Plan plan, SpawnParams params) {
+        requireMainThread();
+        Object producer = entity(plan.site().producer()).orElse(null);
+        var level = level(plan.site().dimension()).orElse(null);
+        BlockPos at = plan.pos();
+        if (producer != null && level != null && "program".equals(string(plan.price().details(),"placement_mode")))
+            at = programSite(level,producer,at,plan.kind(),params.line());
+        if (producer == null || level == null || !producer(producer,plan.kind(),params) || at == null
+                || !isLoaded(level,at) || stack.adapters.isProtectedBlock(level,at,producer))
+            return new SpawnReceipt(params.orderId(),params.line(),params.attempt(),false,null,false,List.of(),PublicError.NOT_AVAILABLE);
+        return adapter().spawnControlledOrgan(level, plan.kind(), at, params);
+    }
+    /** Only program placement may choose another site. Explicit points remain authoritative. */
+    abstract BlockPos programSite(Object level, Object producer, BlockPos center, OrganKind kind, int line);
+    private SpawnReceipt reinforceAt(Object level, MindNetworkManager.Sample node, SpawnParams params) {
+        var actor = entity(node.ref()).orElse(null);
+        var at = programSite(level,actor,node.pos(),OrganKind.VERVA,params.line());
+        if (at == null || actor == null || stack.adapters.isProtectedBlock(level,at,actor))
+            return new SpawnReceipt(params.orderId(),params.line(),params.attempt(),false,null,false,List.of(),PublicError.NOT_AVAILABLE);
+        return adapter().spawnControlledOrgan(level,OrganKind.VERVA,at,params);
+    }
+    @Override public boolean bind(String unit, String template, int version) {
+        return stack.behavior.bindReserved(template,version,unit);
+    }
+
+    @Override public void alert(String region, String kind, long tick) { stack.alert(region,kind,tick); }
+    @Override public boolean capture(String node, JsonObject condition, long tick) {
+        if (!online(node)) return false;
+        String eye = condition.has("unit_ref") ? id(condition,"unit_ref") : stack.perception.eyes().stream()
+                .filter(ref -> inRegion(node,ref)).findFirst().orElse(null);
+        return eye != null && inRegion(node,eye) && stack.vision.requestCapture(eye,tick).isPresent();
+    }
+    @Override public long unitCost(String species, GovernanceSnapshot g) {
+        if (!SporeCapabilityCatalog.classify(species).directEligible()) return 0;
+        return GovernanceSnapshot.toFixed(DeploymentQuoter.unitPrice(tier(species),g));
+    }
+    @Override public int reinforce(String node, String species, int limit) {
+        var sample = stack.minds.activeSample(node).orElseThrow();
+        var level = level(sample.dimension()).orElse(null);
+        if (level == null || !online(node) || local != null) return 0;
+        int added = 0;
+        for (int i = 1; i <= limit; i++) {
+            // MindRuleEngine has already prepaid this leg from the local account.
+            local = new SpawnParams("local" + now, i, 1, node, species, null, null, null, 1);
+            try {
+                var receipt = reinforceAt(level,sample,local);
+                if (receipt.added() == null) {
+                    review(local.orderId());
+                    throw new ProtocolException(PublicError.PENDING_REVIEW);
+                }
+                if (receipt.added()) {
+                    stack.production.deliveries().register(local.orderId(),receipt.entityRef());
+                    added++;
+                }
+            } finally { local = null; }
+        }
+        return added;
+    }
+    @Override public boolean retreat(String node, String ref, String rally) {
+        var destination = stack.legion.rally(rally).orElse(null);
+        if (destination == null || !online(node) || !connected(ref) || !inRegion(node,ref)) return false;
+        var cmd = new LegionManager.Command(OrderType.RETREAT,null,destination,null,false,false,false);
+        return issue(ref,cmd,stack.legion.pathPermit(now)) == LegionManager.Execution.APPLIED;
+    }
+
+    private JsonObject pulse(MindNetworkManager.Sample node, String ability, JsonObject params) {
+        require(ability.equals("observe_pulse") && online(node.ref()));
+        only(params, "since_tick", "limit", "observer_ref", "target_ref");
+        var args = params.deepCopy();
+        args.addProperty("mode", "region");
+        args.addProperty("region_ref",node.region());
+        return args;
+    }
+    @Override public ToolQuote quote(ToolContext ctx, MindNetworkManager.Sample node, String ability, JsonObject params) {
+        return stack.tools.find("read_intel").orElseThrow().quote(ctx,pulse(node,ability,params));
+    }
+    @Override public ToolOutcome apply(ToolContext ctx, MindNetworkManager.Sample node, String ability,
+                                       JsonObject params, BudgetReservation ticket) {
+        return stack.tools.find("read_intel").orElseThrow().execute(ctx,pulse(node,ability,params),ticket);
+    }
+}

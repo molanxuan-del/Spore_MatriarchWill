@@ -1,0 +1,20 @@
+{
+  "provider": "opencode-go",
+  "model": "deepseekv4.1-flash",
+  "baseUrl": "https://opencode.ai/zen/go/v1",
+  "supportsImages": true,
+  "apiKey": "YOUR_API_KEY_OR_USE_ENV_MW_API_KEY",
+  "limits": {
+    "maxToolCallsPerTurn": 12,
+    "maxApiCallsPerHour": 120,
+    "dailyCostUsdCap": 2,
+    "requestTimeoutMs": 45000
+  },
+  "vision": {
+    "enabled": false,
+    "provider": "",
+    "model": "",
+    "apiKey": ""
+  },
+  "mode": "live"
+}

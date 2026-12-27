@@ -4,7 +4,13 @@
   "package": "dev.matriarchwill.hatch.mixin",
   "compatibilityLevel": "JAVA_17",
   "plugin": "dev.matriarchwill.forge.HookCheck",
-  "mixins": [],
+  "mixins": [
+    "MatriarchMixin",
+    "ProtoMixin",
+    "VerwaMixin",
+    "WombMixin",
+    "CradleMixin"
+  ],
   "injectors": {
     "defaultRequire": 0
   }

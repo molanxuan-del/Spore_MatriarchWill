@@ -1,0 +1,58 @@
+# Spore: Matriarch's Will（母皇意志）
+
+Minecraft Java **1.20.1** · Forge **47.4.10** · Fungal Infection: Spore **2.2.1b** 的 AI 母皇司令官附属 Mod。无需《百年战争》或其他内容 Mod。
+
+An AI commander for Spore. Local minds defend themselves without model calls until one Matriarch takes command. The server checks every order, including what the queen can see and afford. No additional content mods required.
+
+> **0.2.0 · B3.1 合编版**。共 [30 项工具](shared/tools-manifest.json)，其中 Java 桥接 24 项、Node 私有文档和 Skill 6 项。服主可调 [112 项 COMMON 配置](docs/SERVER-ADMIN-GUIDE.md)。本版完成离线合编，游戏内 Mixin、原生出手和眼位画面仍需实机验收。
+
+## 这场仗怎么打 · Gameplay
+
+- 先有独立心智，无母皇时零 API 消耗。唯一母皇接管后，能在总仓和心智间双向调配生物质，或让两座心智直接转账。查直属状态默认 0 精力。
+- 30 项原子工具覆盖情报、军令、生产和研发。母皇能组合破障、轰墙积木，也能用 `vent_heat` 主动开胸超频，暴露弱点换散热。每座在线未休眠心智默认每秒分担 1.5 热量。开胸按完好触手组数 / 4 再乘 10 散热，调用 `close` 后弱点默认再暴露 80 个有效刻。
+- 真眼位离屏原图不带 HUD。专服没有渲染端时拍摄和读图停用，扣费为零。常规看破看不到背包。进入母皇精神领域且没戴防精神头盔时，坐标和背包会暴露。要判断墙的粗略硬度，必须实际接触并回报手段与结果。
+- 每任母皇有私有档案、复盘和自写 Skill 攻略库。重生默认清档，可配置继承。玩家能读独立道具「菌丝回声」，也能从点对点音粒提示判断敌情，用 `/matriarchwill cues` 切换个人提示。
+- 箱子与床有 `standard`、`hardcore`、`safe_base` 三档保护。桌面观察台只读脱敏结果。开发者可通过 Tool / BehaviorBlock / Adapter / Config 四张注册表扩展。
+
+The queen can redistribute biomass, learn private tactics and trade exposed weak points for cooling. Real eye-level images require a renderer. A mental shield protects your inventory inside her domain. Choose a base protection mode before inviting players.
+
+```mermaid
+flowchart LR
+  S[Spore] <--> A[Adapter]
+  A <--> J[Forge 主线程 · Tool / BehaviorBlock / Config]
+  J <--> B[FileBridge]
+  B <--> P[母皇 Agent]
+  P <--> M[模型服务]
+  P <--> D[任期私有记忆]
+  B -->|公开投影| V[只读观察台]
+```
+
+## 三步开玩 · Quick start
+
+1. **装 Mod / Install.** 在上述版本的实例中，把整合包里的 `mods/matriarchwill-0.2.0.jar` 放进 `mods/`。多人服见[服主指南](docs/SERVER-ADMIN-GUIDE.md)。
+2. **启动母皇 Agent / Launch.** 解压 Windows 包，双击 `母皇 Agent\启动母皇.cmd`，选模型、输入 Key、选择实际世界存档目录。轻量包另装 Node 24。默认 **OpenCode Go + `deepseekv4.1-flash`** 预设按原生多模态配置，直接接收原图，自动注入 `x-opencode-session` 请求头。向导只把 Key 存在本地明文 `config.local.json`，勿上传或分享。实时调用可能产生费用，授权情报和原图可能发给模型提供商。
+3. **进世界 / Authorize.** 管理员执行一次 `/matriarchwill setup [standard|hardcore|safe_base]`，省略档位时跟随 COMMON。等待母皇自然诞生和世界刻推进，无需逐只绑定。Run setup once per world and wait for the Matriarch to appear.
+
+从[配置示例](agent/config.example.json)起步，以下每行是可替换的 JSON 片段。切换厂商时一并移除旧 `baseUrl` 和自定义头，再填对应的 Key。Custom 改用自己的兼容地址和模型名。
+
+```json
+[
+  {"provider":"opencode-go","model":"deepseekv4.1-flash","baseUrl":"https://opencode.ai/zen/go/v1","supportsImages":true},
+  {"provider":"openai","model":"gpt-4.1-mini"},
+  {"provider":"anthropic","model":"claude-sonnet-4-6"},
+  {"provider":"gemini","model":"gemini-2.5-flash"},
+  {"provider":"openai-compatible","model":"YOUR_MODEL","baseUrl":"https://example.org/v1","supportsImages":false}
+]
+```
+
+## 源码构建 · Build from source
+
+准备 Node 24、JDK 17、Gradle 8.13 和已预热的 ForgeGradle 用户缓存。在仓库根目录执行。
+
+```sh
+node build-source.cjs --jdk "<JDK17>" --gradle "<Gradle8.13>" --forge-cache "<GradleUserHome>"
+```
+
+产物 `output/libs/matriarchwill-0.2.0.jar`。构建会执行 Wave0 契约、领域测试、完整装配和 NBT 回归，并逐字节比对重混淆输出。Minecraft、Forge、Spore 版权依赖自行取得，不随源码仓分发。Game dependencies are not bundled. Project license: [GPL-3.0](LICENSE).
+
+[玩家反制](docs/PLAYER-COUNTERPLAY-GUIDE.md) · [服主配置](docs/SERVER-ADMIN-GUIDE.md) · [架构与验证](docs/B3.1-architecture.md) · [扩展指南](CONTRIBUTING.md)

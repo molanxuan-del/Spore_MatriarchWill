@@ -1,0 +1,328 @@
+package dev.matriarchwill.forge;
+
+import com.google.gson.*;
+import dev.matriarchwill.api.*;
+import dev.matriarchwill.behavior.*;
+import dev.matriarchwill.core.*;
+import dev.matriarchwill.core.Envelope.*;
+import dev.matriarchwill.core.OverviewToolHandlers.Entry;
+import dev.matriarchwill.economy.QueenLedger;
+import dev.matriarchwill.evolution.EvolutionLab;
+import dev.matriarchwill.feedback.FeedbackServiceImpl;
+import dev.matriarchwill.fire.BombardmentManager;
+import dev.matriarchwill.hatch.*;
+import dev.matriarchwill.mind.MindNetworkManager;
+import dev.matriarchwill.perception.*;
+import dev.matriarchwill.registry.*;
+import dev.matriarchwill.spore.*;
+import dev.matriarchwill.tactics.LegionManager;
+import dev.matriarchwill.vision.*;
+import java.io.IOException;
+import java.util.*;
+import static dev.matriarchwill.config.GovernanceSnapshot.toFixed;
+import static dev.matriarchwill.core.Protocol.*;
+
+/** One immutable authority scope. Both hosts create this exact graph, including free and paid tools. */
+final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoCloseable {
+    final RuntimeWorld world;
+    final ReignScopes scope;
+    final GovernanceProvider config;
+    final ToolRegistry tools;
+    final AdapterRegistry adapters = new AdapterRegistry();
+    final BehaviorBlockRegistry blocks = new BehaviorBlockRegistry();
+    final StructureGriefGuard guard;
+    final QueenLedger ledger;
+    final MindNetworkManager minds;
+    final ProductionManager production;
+    final PerceptionEngine perception;
+    private final SeeThroughEvaluator sight;
+    final VisionDesk vision;
+    final FeedbackServiceImpl feedback;
+    final BombardmentManager fire;
+    final LegionManager legion;
+    final BehaviorEngine behavior;
+    final EvolutionLab evolution;
+    final SporeCoolingController cooling;
+    final HeatPosting heat;
+    final QueenCore core;
+    private final DeskProjection desk;
+    private final Map<String,Long> received = new HashMap<>();
+    private final Set<String> listed = new HashSet<>();
+    private final Map<String,Deque<Event>> recent = new HashMap<>();
+    private final Set<String> priorOnline = new HashSet<>();
+    private SporeCoolingController.Saved suspended;
+    private boolean closed;
+    private long alertSeq;
+
+    QueenAssembly(RuntimeWorld world, IdempotencyLedger tickets, Map<String,JsonObject> saved) {
+        world.requireMainThread();
+        this.world = world;
+        scope = world.auth.scopes();
+        config = world.config;
+        world.stack = this;
+        try {
+            tools = ToolRegistry.fromManifest(Wire.manifest());
+        } catch (IOException missing) { throw new IllegalStateException("Missing shared tool manifest",missing); }
+        adapters.register(world.adapter());
+        guard = new StructureGriefGuard(world,adapters,world.surface(),config);
+        var state = new DomainState(saved);
+        ledger = new QueenLedger(tools,config,state.ledger());
+        minds = new MindNetworkManager(tools,config,ledger,world.accounts(),world,null);
+        production = new ProductionManager(tools,config,ledger,new DeploymentQuoter(minds,world),world::queenSite,world);
+        minds.support(production);
+        production.pulse(world);
+        feedback = new FeedbackServiceImpl(world.feedback());
+        vision = new VisionDesk(scope,tools,config,world::eye,world.localRenderer(),
+                new ExternalRendererBridge(world.root,System::currentTimeMillis,5000),world.root,1200,this::active);
+        sight = new SeeThroughEvaluator(world.sight());
+        perception = new PerceptionEngine(scope,tools,config,this,
+                new MentalDomainScanner(world.adapter(),"queen",world.inventory()),
+                sight,vision::rendererAvailable);
+        fire = new BombardmentManager(tools,world,guard,world,config);
+        legion = new LegionManager(tools,world,config,fire);
+        behavior = new BehaviorEngine(tools,blocks,world,guard,perception);
+        minds.trialFree(world::trialFree);
+        evolution = new EvolutionLab(tools,world,legion,new Random());
+        cooling = world.controller(minds::onlineCount);
+        heat = new HeatPosting(this);
+        ledger.telemetry(production::queueLength,
+                () -> world.entity("queen").flatMap(world.adapter()::readMatriarchHeat).orElse(null),
+                () -> status().map(s -> s.sample().heatOpening()).orElse(false));
+        ledger.cooling(this::coolingJson);
+        var services = new QueenCore.Services(ledger,minds,production,perception,vision,legion,fire,behavior,
+                evolution,feedback,new VentHeatToolHandler(tools,cooling));
+        core = new QueenCore(tools,blocks,adapters,config,world.auth,world,this,tickets,services,this,heat,ledger::totals);
+        core.registerHandlers();
+        desk = new DeskProjection(this);
+        state.restore(this);
+        if (active()) {
+            world.install();
+            if (suspended != null) {
+                cooling.restore(suspended);
+                suspended = null;
+            }
+        }
+    }
+
+    boolean active() { return !closed && world.auth.active() && scope.equals(world.auth.scopes()) && world.stack == this; }
+    private Optional<SporeCoolingController.Status> status() {
+        return cooling.status(world.now,SporeCoolingController.Settings.from(config.current()));
+    }
+    JsonObject coolingJson() {
+        var out = status().map(VentHeatToolHandler::status).orElseGet(JsonObject::new);
+        out.addProperty("research_online",minds.researchNode().isPresent());
+        return out;
+    }
+    void restoreVent(SporeCoolingController.Saved value) {
+        suspended = value;
+    }
+    SporeCoolingController.Saved saveVent() { return suspended == null ? cooling.save() : suspended; }
+
+    /** Keep private state on a transport rotation. A new reign receives only the world ledger. */
+    QueenAssembly current() {
+        if (scope.equals(world.auth.scopes())) return this;
+        var plan = core.overview().savePlan();
+        var saved = DomainState.snapshot(this);
+        close();
+        var next = new QueenAssembly(world,core.ledger(),saved);
+        if (scope.queenEpoch().equals(next.scope.queenEpoch())) next.core.overview().restorePlan(plan);
+        return next;
+    }
+
+    @Override public boolean manages(BudgetReservation hold) {
+        return production.manages(hold) || fire.manages(hold);
+    }
+    @Override public void cancel(String order, long tick) { legion.cancel(order,tick); }
+    @Override public void expire(long tick) {
+        world.now = tick;
+        fire.releaseStopped();
+        minds.connected(active());
+        if (!active()) return;
+        world.refresh(false);
+        ledger.towers(world.towers());
+        legion.beginPaths(tick);
+        cooling.tick(tick,SporeCoolingController.Settings.from(config.current()));
+        vision.tick(tick);
+        syncCatalog(tick);
+    }
+    @Override public void reconcile(long tick) {
+        if (!active()) return;
+        world.refresh(true);
+        vision.revokeInvalid(tick);
+        for (String ref : priorOnline) if (!minds.online(ref)) feedback.cue(FeedbackService.Cue.RELAY_LOST,ref,tick);
+        priorOnline.clear();
+        priorOnline.addAll(minds.onlineRefs());
+        recent.entrySet().removeIf(entry -> perception.ally(entry.getKey()).isEmpty());
+        world.evaluate();
+    }
+    @Override public void receipts(long tick) {
+        if (!active()) return;
+        syncCatalog(tick);
+        for (String order : production.pendingReview()) world.review(order);
+        for (String order : fire.ids()) if (fire.unknown(order)) world.review(order);
+    }
+    @Override public void revoke(ReignScopes old, long tick) {
+        if (!old.queenEpoch().equals(scope.queenEpoch())) return;
+        legion.stopAll(tick);
+        production.revoke();
+        minds.reignChanged();
+        cooling.close();
+        vision.close();
+        listed.forEach(core.overview()::revoke);
+        listed.clear();
+        recent.clear();
+    }
+    @Override public void close() {
+        if (closed) return;
+        closed = true;
+        world.uninstall();
+        cooling.close();
+        vision.close();
+    }
+
+    @Override public boolean offer(Event e) {
+        world.requireMainThread();
+        if (!active() || e.seenTick() > world.now || perception.ally(e.sourceRef()).isEmpty()) return false;
+        received.put(e.eventId(),world.now);
+        String node = e.nodeRef();
+        if (node != null && minds.online(node)) {
+            var facts = e.payload();
+            facts.addProperty("unit_ref",e.sourceRef());
+            facts.addProperty("kind",e.kind());
+            minds.rules().signal(node,e.eventId(),facts);
+        }
+        var queue = recent.computeIfAbsent(e.sourceRef(), key -> new ArrayDeque<>());
+        while (queue.size() >= Math.min(128,config.current().mindInboxCapacity())) queue.removeFirst();
+        queue.addLast(e);
+        world.evidence(e);
+        return true;
+    }
+    List<Event> recent(String ref) {
+        var entries = recent.get(ref);
+        return entries == null ? List.of() : entries.stream().filter(e -> world.now-e.seenTick() < 200).toList();
+    }
+    void sampleSight(String observer,String target) {
+        sight.sample(observer,target,world.now,perception.authorized(observer,SensoryChannel.SEE_THROUGH)
+                && world.sight().visible(world.entity(observer).orElse(null),world.entity(target).orElse(null)));
+    }
+    RuleEvalContext ruleContext(String ref, JsonObject facts) {
+        var channels = EnumSet.noneOf(SensoryChannel.class);
+        for (var c : SensoryChannel.values()) if (perception.authorized(ref,c)) channels.add(c);
+        var entries = recent(ref);
+        var hits = new JsonArray();
+        var losses = new JsonArray();
+        var contacts = new JsonArray();
+        for (Event event : entries) {
+            var age = new JsonObject();
+            age.addProperty("age",world.now - event.seenTick());
+            var data = event.payload();
+            if (event.kind().equals("damage") && channels.contains(SensoryChannel.SELF_DAMAGE_EVENT)) {
+                hits.add(age);
+                if (data.has("net_hp_loss")) {
+                    var loss = age.deepCopy();
+                    loss.add("loss",data.get("net_hp_loss"));
+                    losses.add(loss);
+                }
+            }
+            if (event.kind().equals("block_contact") && channels.contains(SensoryChannel.BLOCK_CONTACT)) {
+                contacts.add(age);
+                facts.add("outcome",data.get("outcome"));
+                facts.add("coarse_hardness",data.get("coarse_hardness"));
+            }
+        }
+        facts.add("hits",hits);
+        facts.add("losses",losses);
+        facts.add("contacts",contacts);
+        if (channels.contains(SensoryChannel.SQUAD_LEDGER))
+            legion.confirmedLossRatio(ref).ifPresent(value -> facts.addProperty("loss_ratio",value));
+        var ally = perception.ally(ref).orElse(null);
+        if (ally != null && channels.contains(SensoryChannel.SELF_HP)) {
+            facts.addProperty("hp",ally.hp());
+            facts.addProperty("hp_max",ally.max());
+        }
+        return new RuleEvalContext(ref,world.now,channels,ally == null ? Set.of() : ally.type().capabilities(),config.current(),facts);
+    }
+    JsonObject comparison(JsonObject filter) {
+        var rows = new JsonArray();
+        for (var key : recent.keySet()) {
+            if (filter.has("unit_ref") && !key.equals(id(filter,"unit_ref"))
+                    || filter.has("species") && !world.species(key).equals(string(filter,"species"))
+                    || !perception.authorized(key,SensoryChannel.NET_HP_LOSS)) continue;
+            var events = recent(key).stream().filter(e -> e.kind().equals("damage") && e.payload().has("net_hp_loss")).toList();
+            if (events.isEmpty()) continue;
+            var row = new JsonObject();
+            row.addProperty("unit_ref",key);
+            row.addProperty("trial",behavior.trialUnits().contains(key));
+            row.addProperty("hits",events.size());
+            row.addProperty("net_hp_loss",events.stream().mapToDouble(e -> reading(e.payload(),"net_hp_loss")).sum());
+            rows.add(row);
+            if (rows.size() == 20) break;
+        }
+        var out = new JsonObject();
+        out.add("samples",rows);
+        return out;
+    }
+    void alert(String ref, String kind, long now) {
+        String key = "alert" + ++alertSeq;
+        core.overview().deliver(new Entry(key,"alert",id(ref),now,now,now+1200,0,false),capacity());
+        if (minds.online(ref)) {
+            var facts = new JsonObject();
+            facts.addProperty("kind",id(kind));
+            minds.rules().signal(ref,key,facts);
+        }
+    }
+
+    private int capacity() {
+        return (int)Math.min(4096L, 256L + Math.min(128,config.current().mindInboxCapacity()) * (long)(1 + minds.onlineCount()));
+    }
+    private void syncCatalog(long now) {
+        Set<String> valid = new HashSet<>();
+        var index = core.overview();
+        for (var row : perception.catalog()) {
+            Long arrival = received.get(row.ref());
+            if (arrival == null || now >= arrival + 1200) continue;
+            valid.add(row.ref());
+            index.deliver(new Entry(row.ref(),"event",row.source(),row.seen(),arrival,arrival+1200,
+                    row.read() ? 0 : toFixed(config.current().costReadIntelBatchE()),row.read()),capacity());
+        }
+        for (var frame : vision.catalog(now)) {
+            String ref = id(frame,"image_id");
+            long seen = tick(frame,"captured_tick");
+            valid.add(ref);
+            index.deliver(new Entry(ref,"image",id(frame,"unit_ref"),seen,seen,tick(frame,"expires_tick"),
+                    amount(frame,"price_e"),flag(frame,"read")),capacity());
+        }
+        for (String old : listed) if (!valid.contains(old)) index.revoke(old);
+        listed.clear();
+        listed.addAll(valid);
+        received.keySet().retainAll(valid);
+        if (perception.gap()) index.markGap();
+    }
+    boolean canReplayCatalog(JsonObject page) { return core.overview().current(page); }
+
+    @Override public void committed(ToolRequest request, ToolResult result, long tick) {
+        if (!active()) return;
+        desk.record(request,result,tick);
+        if (!result.accepted() || result.replay()) return;
+        var data = result.privateResult();
+        boolean intel = request.op().equals("read_intel") || request.op().equals("support_mind")
+                && "observe_pulse".equals(string(request.args(),"ability"));
+        if (intel) {
+            var rows = data.getAsJsonArray(data.has("block_contacts") ? "block_contacts" : "events");
+            if (rows != null) for (var raw : rows) {
+                var row = raw.getAsJsonObject();
+                if (!core.overview().unread(id(row,"event_id"))) continue;
+                feedback.cue(FeedbackService.Cue.FIRST_RECEIPT,id(row,"unit_ref"),tick);
+                break;
+            }
+        }
+        if (request.op().equals("edit_behavior") && data.has("available") && flag(data,"available")
+                && (result.chargedE() > 0 || result.chargedB() > 0)) {
+            minds.researchNode().ifPresent(ref -> world.settlement(request.requestId(),ref));
+        }
+        if (request.orderId() != null && Set.of("order_force","bombard_point").contains(request.op()))
+            core.overview().deliver(new Entry(request.orderId(),"order","queen",tick,tick,request.expiresTick(),0,true),capacity());
+        if (request.op().equals("read_image") || intel) syncCatalog(tick);
+    }
+    @Override public JsonObject panels() { return desk.panels(); }
+}

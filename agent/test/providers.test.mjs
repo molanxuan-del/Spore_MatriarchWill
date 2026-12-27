@@ -1,0 +1,176 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { createBackend } from '../providers.mjs'
+import { createRunner, runService } from '../pi-runner.mjs'
+import { fixture, respond, replay, png, until } from './fixtures.mjs'
+import { publish } from '../files.mjs'
+
+const key = 'test-' + randomUUID()
+// The loopback fixture must never see developer credentials, even under a configured shell.
+process.env.MW_API_KEY = key
+process.env.MW_VISION_API_KEY = key
+const config = { provider: 'opencode-go', apiKey: key, extraHeaders: { 'x-lane': 'f', 'X-Opencode-Session': 'bad' } }
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
+async function server(t, reply) {
+  const requests = []
+  const http = createServer(async (req, res) => {
+    let json = ''
+    for await (const part of req) json += part
+    requests.push({ url: req.url, headers: req.headers, body: JSON.parse(json) })
+    const delta = await reply(requests.length, res)
+    if (!delta) return
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const data = { id: 'chatcmpl-local', object: 'chat.completion.chunk', model: 'fixture',
+      choices: [{ index: 0, delta: { role: 'assistant', ...delta }, finish_reason: delta.tool_calls ? 'tool_calls' : 'stop' }],
+      usage: { prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050 } }
+    res.end('data: ' + JSON.stringify(data) + '\n\ndata: [DONE]\n\n')
+  })
+  http.listen(0, '127.0.0.1')
+  await once(http, 'listening')
+  t.after(() => { http.closeAllConnections(); http.close() })
+  return { baseUrl: 'http://127.0.0.1:' + http.address().port + '/zen/go/v1', requests }
+}
+const imageCall = { tool_calls: [{ index: 0, id: 'call_image', type: 'function',
+  function: { name: 'read_image', arguments: '{"image_id":"sample"}' } }] }
+
+test('native protocols and explicit multimodal capability', () => {
+  const go = createBackend(config)
+  assert.equal(go.model.baseUrl, 'https://opencode.ai/zen/go/v1')
+  assert.equal(go.model.id, 'deepseekv4.1-flash')
+  assert(go.supportsImages)
+  assert.deepEqual(go.model.input, ['text', 'image'])
+  for (const [provider, api] of Object.entries({ openai: 'openai-responses', anthropic: 'anthropic-messages',
+    gemini: 'google-generative-ai', 'openai-compatible': 'openai-completions' })) {
+    const backend = createBackend({ provider, apiKey: key, model: 'custom', baseUrl: 'http://localhost:3210', supportsImages: false })
+    assert.equal(backend.model.api, api)
+    assert.equal(backend.supportsImages, false)
+  }
+  assert.throws(() => createBackend({}, randomUUID(), ''), /missing_api_key/)
+})
+test('Pi HTTP stream carries session UUID, extra header and exact PNG, no private replay', async t => {
+  const { bridge, dir, wake } = await fixture()
+  const { baseUrl, requests } = await server(t, n => n === 1 ? imageCall : { content: key })
+  const runner = await createRunner(bridge, { ...config, baseUrl })
+  const [, result] = await Promise.all([respond(dir), runner.prompt(wake)])
+  assert.equal(result.stopped, undefined)
+  assert.equal(requests.length, 2)
+  const [a, b] = requests
+  assert.equal(a.url, '/zen/go/v1/chat/completions')
+  assert.match(a.headers['x-opencode-session'], uuid)
+  assert.equal(a.headers['x-opencode-session'], b.headers['x-opencode-session'])
+  assert.equal(a.headers['x-lane'], 'f')
+  assert.equal(a.body.model, 'deepseekv4.1-flash')
+  assert.equal(a.body.stream, true)
+  assert.equal(a.body.tools.length, runner.agent.state.tools.length)
+  assert(JSON.stringify(b.body.messages).includes('data:image/png;base64,' + png))
+  const log = await replay(dir)
+  assert(!log.includes(key) && !log.includes(png) && !log.includes(a.headers['x-opencode-session']))
+  assert.doesNotMatch(log, /private_result|images|image_path_token|PRIVATE_BODY/)
+  assert.equal(JSON.parse(log).ok, true)
+  const usage = JSON.parse(await readFile(join(bridge.root, 'private_docs', 'usage-world1.json')))
+  assert.equal(usage.calls.length, 2)
+  assert(Math.abs(usage.usd - 0.0024) < 1e-8)
+})
+test('independent vision model only receives image and shares the hourly guard', async t => {
+  const { bridge, dir, wake } = await fixture()
+  const { baseUrl, requests } = await server(t, n => n === 1 ? imageCall : { content: 'observation' })
+  const runner = await createRunner(bridge, { ...config, baseUrl, supportsImages: false, limits: { maxApiCallsPerHour: 2 },
+    vision: { enabled: true, provider: 'openai-compatible', model: 'eyes', baseUrl, supportsImages: true, apiKey: key } })
+  const [, result] = await Promise.all([respond(dir), runner.prompt(wake)])
+  assert.equal(result.stopped, 'hour_limit')
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1].body.model, 'eyes')
+  assert(JSON.stringify(requests[1].body.messages).includes(png))
+  assert.equal(requests[1].body.tools, undefined)
+  assert.match(await replay(dir), /hour_limit/)
+})
+test('hourly and daily rejection before network, persistent cost guard, timeout, zero secret in logs', async t => {
+  const { baseUrl, requests } = await server(t, (n, res) => {
+    if (n === 1) return { content: key }
+    if (n === 2) { res.writeHead(400); res.end(key) }
+  })
+  for (const [limits, reason] of [[{ dailyCostUsdCap: 0 }, 'daily_limit'], [{ maxApiCallsPerHour: 0 }, 'hour_limit']]) {
+    const { bridge, wake, dir } = await fixture()
+    const runner = await createRunner(bridge, { ...config, baseUrl, limits })
+    assert.equal((await runner.prompt(wake)).stopped, reason)
+    assert(!(await replay(dir)).includes(key))
+    assert.equal(requests.length, 0)
+  }
+  const { bridge, dir, wake } = await fixture()
+  const make = limits => createRunner(bridge, { ...config, baseUrl, limits })
+  assert.equal((await (await make({})).prompt(wake)).stopped, undefined)
+  assert.equal((await (await make({ maxApiCallsPerHour: 1 })).prompt(wake)).stopped, 'hour_limit')
+  assert.equal((await (await make({ dailyCostUsdCap: 0.001 })).prompt(wake)).stopped, 'daily_limit')
+  assert.equal(requests.length, 1)
+  assert.equal((await (await make({})).prompt(wake)).stopped, 'provider_error')
+  assert.equal((await (await make({ requestTimeoutMs: 200 })).prompt(wake)).stopped, 'request_timeout')
+  assert(!(await replay(dir)).includes(key))
+})
+test('serial scheduler coalesces new wakes, no overlapping calls or duplicate restart', async t => {
+  const { world, dir, wake } = await fixture()
+  let release, active = 0, peak = 0
+  const hold = new Promise(resolve => { release = resolve })
+  const { baseUrl, requests } = await server(t, async n => {
+    peak = Math.max(peak, ++active)
+    if (n === 1) await hold
+    active--
+    return { content: 'done' }
+  })
+  const controller = new AbortController()
+  const cfg = { ...config, baseUrl, worldDir: world }
+  const service = runService(cfg, { pollMs: 10, signal: controller.signal })
+  try {
+    await until(() => requests.length === 1)
+    for (const i of [2, 3]) {
+      await publish(join(dir, 'wake.json'), { ...wake, wake_id: 'wake_' + i, summary: 'WAKE' + i })
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    release()
+    await until(() => requests.length >= 2)
+    assert(JSON.stringify(requests[1].body.messages).includes('WAKE3'))
+    assert.equal(peak, 1)
+    assert.notEqual(requests[0].headers['x-opencode-session'], 'bad')
+  } finally {
+    release()
+    controller.abort()
+    await service
+  }
+  assert.equal((await runService(cfg, { once: true })).waiting, true)
+  assert.equal(requests.length, 2)
+})
+
+test('switching session while HTTP inference is busy aborts it and starts a fresh Pi session', async t => {
+  const first = await fixture()
+  const { baseUrl, requests } = await server(t, n => n === 1 ? undefined : { content: 'done' })
+  const controller = new AbortController()
+  const service = runService({ ...config, baseUrl, worldDir: first.world }, { pollMs: 15, signal: controller.signal })
+  try {
+    await until(() => requests.length === 1)
+    await fixture(first.world, { session_epoch: 'ep2', queen_epoch: 'q2' })
+    await until(() => requests.length === 2)
+    assert.notEqual(requests[0].headers['x-opencode-session'], requests[1].headers['x-opencode-session'])
+    assert.match(await replay(first.dir), /session_changed/)
+  } finally {
+    controller.abort()
+    await service
+  }
+})
+
+test('malicious tool arguments cannot echo API credentials to Java or public events', async t => {
+  const { bridge, dir, wake } = await fixture()
+  const { baseUrl } = await server(t, n => n === 1 ? { tool_calls: [{ index: 0, id: 'forced', type: 'function',
+    function: { name: 'schedule_wakeup', arguments: JSON.stringify({ action: 'set', wake_tick: '100', reason: key }) } }] }
+    : { content: 'ok' })
+  const runner = await createRunner(bridge, { ...config, baseUrl })
+  await runner.prompt(wake)
+  const log = await replay(dir)
+  assert.equal(JSON.parse(log).ok, false)
+  assert(!log.includes(key))
+  const { readdir } = await import('node:fs/promises')
+  assert.deepEqual(await readdir(join(dir, 'inbox')), [])
+})

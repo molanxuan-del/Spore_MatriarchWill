@@ -1,0 +1,798 @@
+package dev.matriarchwill.tactics;
+
+import com.google.gson.*;
+import dev.matriarchwill.api.LegionService;
+import dev.matriarchwill.config.GovernanceSnapshot;
+import dev.matriarchwill.core.*;
+import dev.matriarchwill.fire.BombardmentManager;
+import dev.matriarchwill.registry.*;
+import dev.matriarchwill.tactics.FocusTracker.Sighting;
+import dev.matriarchwill.tactics.FormationPlanner.*;
+import dev.matriarchwill.tactics.MilitaryToolHandlers.Plan;
+import java.util.*;
+import static dev.matriarchwill.core.Protocol.*;
+import static dev.matriarchwill.tactics.MilitaryToolHandlers.*;
+
+/** One server-thread instance per reign. References are opaque, canonical unit aliases. */
+public final class LegionManager implements LegionService {
+    public record Soldier(String root, UnitTier tier, boolean vigil, Point pos, boolean connected,
+                          boolean narrow, boolean rearClear, List<Sighting> witnesses) {
+        public Soldier { id(root); witnesses = List.copyOf(witnesses); }
+    }
+    public record Command(OrderType type, ExpeditionMode expedition, Point point, String visibleTarget,
+                          boolean indiscriminate, boolean regroup, boolean hold) {}
+    public enum Execution { APPLIED, BLOCKED, UNKNOWN }
+    public interface Field {
+        /** Restrict to owned living units and resolve multipart aliases to their owner. */
+        Optional<Soldier> unit(String ref);
+        List<String> inArea(Point center, double radius);
+        int onlineMinds();
+        int towers();
+        /** Atomically update B's deduplicated roster. A false result must leave it unchanged. */
+        boolean roster(Set<String> enrolled, Set<String> direct, Set<String> retired);
+        long normalPreparationTicks(String unit);
+        /** At most one native path request when permitted. Clear stale targets even without path work. */
+        Execution issue(String unit, Command command, boolean pathAllowed);
+        void clear(String unit);
+    }
+    public record Team(List<String> members, String leader, Formation formation) {
+        public Team {
+            members = List.copyOf(members);
+            require(members.contains(leader) && members.size() <= 256 && members.size() == Set.copyOf(members).size());
+        }
+    }
+    private record Order(String id, String team, OrderType type, ExpeditionMode mode, Point center, double radius,
+                         List<String> focus, List<String> members, Formation shape, boolean indiscriminate,
+                         boolean deliveryOnly, boolean takeover, long start, long end) {}
+    private static final class Run {
+        final Order order;
+        final FocusTracker focus = new FocusTracker();
+        final BridgeNarrowingController bridge = new BridgeNarrowingController();
+        final Set<String> delivered = new HashSet<>(), applied = new HashSet<>(), observed = new HashSet<>();
+        final Set<String> unknown = new HashSet<>(), blocked = new HashSet<>(), removed = new HashSet<>();
+        final Set<String> confirmedDeaths = new HashSet<>();
+        final Deque<JsonObject> log = new ArrayDeque<>();
+        String state = "accepted";
+        int rev = 1;
+        boolean stopped;
+        Run(Order order) { this.order = order; }
+        void state(String next, long tick) {
+            if (next.equals(state) && !log.isEmpty()) return;
+            state = next;
+            var event = new JsonObject();
+            event.addProperty("state",state);
+            event.addProperty("tick",encodeTick(tick));
+            if (log.size() == 64) log.removeFirst();
+            log.addLast(event);
+        }
+    }
+    private final Map<String,Team> teams = new LinkedHashMap<>();
+    private final Map<String,List<String>> snapshots = new LinkedHashMap<>();
+    private final Map<String,Point> rallies = new LinkedHashMap<>();
+    private final Map<String,JsonObject> archived = new LinkedHashMap<>();
+    private final Map<String,Run> orders = new LinkedHashMap<>();
+    private final Map<String,String> successor = new HashMap<>(), owner = new HashMap<>();
+    private final Map<String,Long> ready = new HashMap<>();
+    private final Set<String> direct = new LinkedHashSet<>(), elite = new LinkedHashSet<>(),
+            standby = new LinkedHashSet<>(), retired = new LinkedHashSet<>();
+    private final Field field;
+    private final GovernanceProvider governance;
+    private final BombardmentManager fire;
+    private final List<QueenToolHandler> handlers;
+    private final PathWorkBudget budget = new PathWorkBudget();
+    private long lastTick = -1;
+    private int rotation;
+
+    public LegionManager(ToolRegistry tools, Field field, GovernanceProvider governance, BombardmentManager fire) {
+        this.field = field;
+        this.governance = governance;
+        this.fire = fire;
+        var list = new ArrayList<QueenToolHandler>();
+        for (String op : List.of("manage_direct","manage_force","order_force","order_status")) {
+            list.add(new MilitaryToolHandlers(tools,op) {
+                @Override protected Plan plan(ToolContext c, JsonObject a) {
+                    return switch (op()) {
+                        case "manage_direct" -> direct(c,a);
+                        case "manage_force" -> force(c,a);
+                        case "order_force" -> command(c,a);
+                        case "order_status" -> status(c,a);
+                        default -> throw invalid();
+                    };
+                }
+            });
+        }
+        handlers = List.copyOf(list);
+    }
+    @Override public List<QueenToolHandler> handlers() { return handlers; }
+    @Override public boolean isDirect(String ref) { return direct.contains(ref); }
+    @Override public boolean isElite(String ref) { return elite.contains(ref); }
+    @Override public List<String> frozenMembers(String order) {
+        return orders.containsKey(order) ? orders.get(order).order.members : List.of();
+    }
+    public List<String> expand(String ref) { return teams.containsKey(ref) ? teams.get(ref).members : List.of(ref); }
+    public Optional<Point> rally(String ref) { return Optional.ofNullable(rallies.get(ref)); }
+    public void beginPaths(long now) {
+        var g = governance.current();
+        budget.begin(now, g.maxPathOpsPerTick(), g);
+    }
+    public JsonArray teamPanel() {
+        var rows = new JsonArray();
+        teams.forEach((ref,team) -> {
+            var row = new JsonObject();
+            row.addProperty("team_ref",ref);
+            row.addProperty("frozen_members",team.members.size());
+            rows.add(row);
+        });
+        return rows;
+    }
+    public JsonArray orderPanel() {
+        var rows = new JsonArray();
+        for (Run r : orders.values()) {
+            if (r.stopped && rows.size() >= 64) continue;
+            var row = new JsonObject();
+            row.addProperty("order_id",r.order.id);
+            row.addProperty("order_type",r.order.type.wire());
+            row.addProperty("tick",encodeTick(r.order.start));
+            row.addProperty("accepted_count",r.order.members.size());
+            row.addProperty("delivered_count",r.delivered.size());
+            row.addProperty("applied_count",r.applied.size());
+            row.addProperty("observed_count",r.observed.size());
+            row.addProperty("unknown_count",r.unknown.size());
+            rows.add(row);
+        }
+        return rows;
+    }
+    public boolean pathPermit(long now) { return budget.take(now); }
+
+    private int cap(GovernanceSnapshot g) {
+        return Math.toIntExact(g.directBaseSlots() + (long)g.directPerMindSlots() * field.onlineMinds()
+                + (long)g.directPerTowerSlots() * field.towers());
+    }
+    private Plan direct(ToolContext c, JsonObject a) {
+        String op = string(a,"action");
+        var g = c.governance();
+        int slots = cap(g);
+        if (op.equals("list")) return new Plan(0,0,t -> seats(null,slots));
+        String requested = id(a,"unit_ref");
+        var unit = field.unit(requested);
+        String ref = unit.map(Soldier::root).orElse(requested);
+        boolean occupied = direct.contains(ref), marked = elite.contains(ref);
+        if (!op.equals("release_direct") && !op.equals("unmark_elite"))
+            check(unit.isPresent() && unit.get().tier != UnitTier.UNKNOWN, PublicError.NOT_AVAILABLE);
+        boolean exempt = unit.map(Soldier::vigil).orElse(false);
+        boolean assign = op.equals("assign_direct") && !exempt;
+        long cost = switch (op) {
+            case "assign_direct" -> {
+                check(!assign || occupied || direct.size() < slots,PublicError.CAPABILITY_UNAVAILABLE);
+                yield assign && !occupied ? g.costDirectAssignE() : 0;
+            }
+            case "release_direct" -> 0;
+            case "mark_elite","unmark_elite" -> marked == op.equals("mark_elite") ? 0 : g.costEliteMarkE();
+            default -> throw invalid();
+        };
+        return new Plan(0,cost,t -> {
+            if (op.endsWith("_direct") && assign != occupied) {
+                var seats = new LinkedHashSet<>(direct);
+                if (assign) seats.add(ref); else seats.remove(ref);
+                updateRoster(standby,seats,Set.of(),c);
+            } else if (op.equals("mark_elite")) elite.add(ref);
+            else if (op.equals("unmark_elite")) elite.remove(ref);
+            var out = seats(ref,slots);
+            out.addProperty("exempt",exempt);
+            return out;
+        });
+    }
+    private JsonObject seats(String ref, int slots) {
+        var out = new JsonObject();
+        out.addProperty("direct_used",direct.size());
+        out.addProperty("direct_cap",slots);
+        if (ref != null) {
+            out.addProperty("unit_ref",ref);
+            out.addProperty("direct",direct.contains(ref));
+            out.addProperty("elite",elite.contains(ref));
+        } else {
+            out.add("direct_refs",strings(direct));
+            out.add("elite_refs",strings(elite));
+        }
+        return out;
+    }
+    private void updateRoster(Collection<String> army, Collection<String> seats, Set<String> leaving, ToolContext c) {
+        Set<String> next = new LinkedHashSet<>(army), assigned = new LinkedHashSet<>(seats);
+        Set<String> all = new LinkedHashSet<>(next);
+        all.addAll(assigned);
+        Map<String,Long> prep = new HashMap<>();
+        for (String ref : all) if (retired.contains(ref))
+            prep.put(ref,Math.addExact(c.nowTick(),(long)Math.ceil(field.normalPreparationTicks(ref)
+                    * c.governance().reenlistPrepRatio())));
+        check(field.roster(Set.copyOf(next),Set.copyOf(assigned),leaving),PublicError.BUDGET_LIMIT);
+        standby.clear();
+        standby.addAll(next);
+        direct.clear();
+        direct.addAll(assigned);
+        retired.removeAll(all);
+        retired.addAll(leaving);
+        leaving.forEach(ready::remove);
+        ready.putAll(prep);
+    }
+    private long rate(GovernanceSnapshot g) {
+        Set<String> all = new HashSet<>(standby);
+        all.addAll(direct);
+        long total = GovernanceSnapshot.toFixed(g.upkeepDirectAddon()) * direct.size();
+        for (String ref : all) total += GovernanceSnapshot.toFixed(switch (field.unit(ref).map(Soldier::tier).orElse(UnitTier.UNKNOWN)) {
+            case NORMAL -> g.upkeepNormal();
+            case EVOLVED,SPECIAL -> g.upkeepEvolved();
+            case HYPER -> g.upkeepHyper();
+            case CALAMITY -> g.upkeepCalamity();
+            default -> 0;
+        });
+        return total;
+    }
+    private List<String> select(Collection<String> refs, JsonArray rejected) {
+        var accepted = new LinkedHashSet<String>();
+        for (String ref : refs) {
+            var s = field.unit(id(ref)).orElse(null);
+            if (s != null && !s.vigil && s.tier != UnitTier.ORGANOID && s.tier != UnitTier.UNKNOWN) accepted.add(s.root);
+            else {
+                var r = new JsonObject();
+                r.addProperty("ref",ref);
+                r.addProperty("reason","not_available");
+                rejected.add(r);
+            }
+        }
+        check(!accepted.isEmpty(),PublicError.NOT_AVAILABLE);
+        require(accepted.size() <= 256);
+        return List.copyOf(accepted);
+    }
+
+    private Plan force(ToolContext c, JsonObject a) {
+        var g = c.governance();
+        String op = string(a,"action"), request = c.request().requestId();
+        var out = new JsonObject();
+        var rejected = new JsonArray();
+        out.add("rejected",rejected);
+        if (op.equals("set_rally") || op.equals("remove_rally")) {
+            String ref = a.has("rally_ref") ? id(a,"rally_ref") : request;
+            Point pos = op.equals("set_rally") ? Point.parse(object(a,"pos")) : null;
+            check(pos != null || rallies.containsKey(ref),PublicError.NOT_AVAILABLE);
+            return new Plan(0,pos == null ? 0 : g.costRallyE(),t -> {
+                if (pos == null) rallies.remove(ref); else rallies.put(ref,pos);
+                out.addProperty("rally_ref",ref);
+                return out;
+            });
+        }
+        String name = a.has("team_ref") ? id(a,"team_ref") : request;
+        Team old = teams.get(name);
+        if (op.equals("disband_team")) {
+            check(old != null,PublicError.NOT_AVAILABLE);
+            return new Plan(0,0,t -> {
+                teams.remove(name);
+                out.addProperty("team_ref",name);
+                out.add("member_refs",strings(old.members));
+                return out;
+            });
+        }
+        if (op.equals("retire_units")) {
+            Set<String> refs = new LinkedHashSet<>();
+            for (String ref : refs(a,"unit_refs")) {
+                String root = field.unit(ref).map(Soldier::root).orElse(ref);
+                if (direct.contains(root) || standby.contains(root)) refs.add(root);
+            }
+            check(!refs.isEmpty(),PublicError.NOT_AVAILABLE);
+            return new Plan(0,0,t -> {
+                long prior = rate(g);
+                var army = new HashSet<>(standby);
+                var seats = new HashSet<>(direct);
+                army.removeAll(refs);
+                seats.removeAll(refs);
+                updateRoster(army,seats,Set.copyOf(refs),c);
+                detach(refs);
+                refs.forEach(this::clear);
+                out.add("member_refs",strings(refs));
+                out.addProperty("upkeep_delta_b_per_min",Long.toString(rate(g) - prior));
+                return out;
+            });
+        }
+        require(Set.of("select_snapshot","create_team","update_team").contains(op));
+        require(!(a.has("unit_refs") && a.has("area")));
+        List<String> members;
+        if (a.has("area")) {
+            var area = object(a,"area");
+            var center = Point.parse(object(area,"center"));
+            double radius = reading(area,"radius");
+            require(radius > 0);
+            members = select(field.inArea(center,radius),rejected);
+        } else if (a.has("unit_refs")) members = select(refs(a,"unit_refs"),rejected);
+        else {
+            require(op.equals("update_team") && old != null);
+            members = old.members;
+        }
+        out.add("member_refs",strings(members));
+        if (op.equals("select_snapshot")) {
+            check(!snapshots.containsKey(request),PublicError.STALE_ORDER);
+            return new Plan(0,0,t -> {
+                snapshots.put(request,members);
+                out.addProperty("snapshot_id",request);
+                return out;
+            });
+        }
+        check(op.equals("create_team") == (old == null),PublicError.STALE_ORDER);
+        String leader = a.has("leader_ref") ? id(a,"leader_ref") : old != null && members.contains(old.leader)
+                ? old.leader : members.get(0);
+        Formation shape = a.has("formation") ? Formation.valueOf(string(a,"formation").toUpperCase(Locale.ROOT))
+                : old == null ? Formation.LINE : old.formation;
+        Team team = new Team(members,leader,shape);
+        return new Plan(0,g.costOrganizeForceE(),t -> {
+            long prior = rate(g);
+            var army = new LinkedHashSet<>(standby);
+            army.addAll(members);
+            updateRoster(army,direct,Set.of(),c);
+            detach(Set.copyOf(members));
+            teams.put(name,team);
+            out.addProperty("team_ref",name);
+            out.addProperty("leader_ref",leader);
+            out.addProperty("formation",shape.name().toLowerCase(Locale.ROOT));
+            out.addProperty("upkeep_delta_b_per_min",Long.toString(rate(g) - prior));
+            return out;
+        });
+    }
+    private void detach(Set<String> members) {
+        for (String name : List.copyOf(teams.keySet())) {
+            Team old = teams.get(name);
+            var left = old.members.stream().filter(s -> !members.contains(s)).toList();
+            if (left.isEmpty()) teams.remove(name);
+            else if (left.size() != old.members.size()) teams.put(name,new Team(left,
+                    left.contains(old.leader) ? old.leader : left.get(0),old.formation));
+        }
+    }
+
+    private Plan command(ToolContext c, JsonObject a) {
+        String key = order(c);
+        check(!orders.containsKey(key) && !archived.containsKey(key) && !fire.contains(key),PublicError.STALE_ORDER);
+        var scope = object(a,"scope");
+        require(scope.size() == 1);
+        String team = scope.has("team_ref") ? id(scope,"team_ref") : null;
+        Team group = teams.get(team);
+        var rejected = new JsonArray();
+        List<String> members;
+        if (team != null) {
+            check(group != null,PublicError.NOT_AVAILABLE);
+            var list = new ArrayList<>(group.members);
+            list.remove(group.leader);
+            list.add(0,group.leader);
+            members = List.copyOf(list);
+        } else if (scope.has("snapshot_id")) {
+            members = snapshots.get(id(scope,"snapshot_id"));
+            check(members != null,PublicError.NOT_AVAILABLE);
+        } else members = select(refs(scope,"unit_refs"),rejected);
+        var type = OrderType.valueOf(string(a,"order_type").toUpperCase(Locale.ROOT));
+        require((type == OrderType.EXPEDITION) == a.has("expedition_mode"));
+        var mode = type == OrderType.EXPEDITION ? ExpeditionMode.valueOf(string(a,"expedition_mode").toUpperCase(Locale.ROOT)) : null;
+        List<String> focus = type == OrderType.FOCUS_TARGETS ? refs(a,"focus_target_refs") : List.of();
+        Point center;
+        double radius = 24;
+        if (a.has("destination")) {
+            var d = object(a,"destination");
+            require(d.has("pos") != d.has("rally_ref"));
+            center = d.has("pos") ? Point.parse(object(d,"pos")) : rallies.get(id(d,"rally_ref"));
+            if (d.has("area_radius")) radius = reading(d,"area_radius");
+        } else {
+            require(type == OrderType.GUARD || type == OrderType.FOCUS_TARGETS);
+            center = field.unit(members.get(0)).map(Soldier::pos).orElse(null);
+        }
+        check(center != null,PublicError.NOT_AVAILABLE);
+        require(radius > 0 && Double.isFinite(radius));
+        boolean only = a.has("delivery_mode") && string(a,"delivery_mode").equals("deliver_only");
+        boolean indiscriminate = a.has("indiscriminate") && flag(a,"indiscriminate");
+        var o = new Order(key,team,type,mode,center,radius,focus,members,group == null ? Formation.LINE : group.formation,
+                indiscriminate,only,!only && members.size()==1 && c.request().startTick()!=null,start(c),end(c));
+        long e = only ? 0 : members.size() == 1 ? c.governance().costOrderUnitE() : c.governance().costOrderLegionE();
+        return new Plan(0,e,t -> {
+            if (!only) {
+                var next = new LinkedHashSet<>(standby);
+                next.addAll(members);
+                updateRoster(next,direct,Set.of(),c);
+            }
+            Run r = new Run(o);
+            orders.put(key,r);
+            r.state("accepted",c.nowTick());
+            var out = summary(r,false);
+            out.addProperty("frozen_members",members.size());
+            out.addProperty("accepted_count",members.size());
+            out.add("rejected",rejected);
+            return out;
+        });
+    }
+
+    private String resolve(String ref) {
+        while (successor.containsKey(ref)) ref = successor.get(ref);
+        return ref;
+    }
+    /** No outstanding order follows the successor. Other members retain their original orders. */
+    public void retireOrders(String unit) {
+        clear(id(unit));
+        fire.retire(unit);
+    }
+
+    public void lost(String ref) {
+        Run active = orders.get(owner.get(ref));
+        if (active != null && active.applied.contains(ref)) active.confirmedDeaths.add(ref);
+        retireOrders(ref);
+        if (!(standby.contains(ref) || direct.contains(ref) || elite.contains(ref))) return;
+        var army = new LinkedHashSet<>(standby);
+        var seats = new LinkedHashSet<>(direct);
+        army.remove(ref);
+        seats.remove(ref);
+        if (!field.roster(army, seats, Set.of())) return;
+        standby.remove(ref);
+        direct.remove(ref);
+        elite.remove(ref);
+        ready.remove(ref);
+        detach(Set.of(ref));
+    }
+
+    public void stopAll(long tick) {
+        for (var r : orders.values()) if (!r.stopped) stop(r, "cancelled", tick);
+        for (var key : fire.ids()) fire.cancel(key, tick);
+    }
+
+    public Optional<String> teamOf(String ref) {
+        return teams.entrySet().stream().filter(e -> e.getValue().members.contains(ref)).map(Map.Entry::getKey).findFirst();
+    }
+    public String orderOf(String ref) { return owner.get(ref); }
+    public Map<String,Point> rallies() { return Map.copyOf(rallies); }
+    public OptionalDouble confirmedLossRatio(String unit) {
+        Run r = orders.get(owner.get(unit));
+        return r == null || r.order.members.isEmpty() ? OptionalDouble.empty()
+                : OptionalDouble.of(r.confirmedDeaths.size() / (double) r.order.members.size());
+    }
+    public boolean focused(String unit, String target) {
+        Run run = orders.get(owner.get(unit));
+        return run != null && run.order.focus.contains(target);
+    }
+    public boolean outsideZone(String unit, Point target) {
+        Run run = orders.get(owner.get(unit));
+        return run != null && run.order.center.distance(target) > run.order.radius;
+    }
+    public boolean takeover(String unit) {
+        var run = orders.get(owner.get(unit));
+        return run != null && !run.stopped && run.order.takeover;
+    }
+    public boolean observing(String unit) {
+        Run run = orders.get(owner.get(unit));
+        return run != null && !run.stopped && run.order.mode == ExpeditionMode.SCOUT;
+    }
+    public JsonArray reports() {
+        var rows = new JsonArray();
+        archived.values().forEach(row -> rows.add(row.deepCopy()));
+        for (Run r : orders.values()) {
+            var row = summary(r, true);
+            row.addProperty("order_type", r.order.type.name().toLowerCase(Locale.ROOT));
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    public void restoreReports(JsonArray reports) {
+        for (var raw : reports) {
+            var row = raw.getAsJsonObject().deepCopy();
+            if (!Set.of("expired","cancelled","superseded").contains(string(row,"state"))) row.addProperty("state","stopped");
+            require(archived.putIfAbsent(id(row,"order_id"), row) == null);
+        }
+    }
+
+    private void clear(String unit) {
+        String previous = owner.remove(unit);
+        if (previous != null) {
+            orders.get(previous).removed.add(unit);
+            field.clear(unit);
+        }
+        for (Run r : orders.values()) if (!r.stopped)
+            for (String member : r.order.members) if (unit.equals(resolve(member))) r.removed.add(member);
+    }
+    private void stop(Run r, String state, long now) {
+        r.stopped = true;
+        r.state(state,now);
+        for (String ref : r.order.members) {
+            String unit = resolve(ref);
+            if (owner.remove(unit,r.order.id)) field.clear(unit);
+        }
+    }
+
+    @Override public void tickEnd(long now, int maxPathOps) {
+        if (now <= lastTick) return;
+        lastTick = now;
+        fire.tickEnd(now);
+        var g = governance.current();
+        budget.begin(now,maxPathOps,g);
+        List<Runnable> work = new ArrayList<>();
+        for (Run r : orders.values()) {
+            var o = r.order;
+            if (r.stopped || now < o.start) continue;
+            if (now >= o.end) { stop(r,"expired",now); continue; }
+            var live = new LinkedHashMap<String,Soldier>();
+            r.unknown.clear();
+            for (String member : o.members) {
+                String ref = resolve(member);
+                if (r.removed.contains(ref) || r.removed.contains(member)) continue;
+                if (!o.deliveryOnly) {
+                    String previous = owner.put(ref,o.id);
+                    if (previous != null && !previous.equals(o.id)) {
+                        orders.get(previous).removed.add(ref);
+                        field.clear(ref);
+                    }
+                }
+                Soldier s = field.unit(ref).orElse(null);
+                if (s == null || !s.connected || now < ready.getOrDefault(ref,0L)) {
+                    r.unknown.add(ref);
+                    if (!o.deliveryOnly && s != null) field.clear(ref);
+                    continue;
+                }
+                live.put(ref,s);
+                r.delivered.add(ref);
+            }
+            if (o.deliveryOnly || live.isEmpty()) continue;
+            var leader = live.values().iterator().next();
+            var formation = r.bridge.update(o.shape,live.values().stream().anyMatch(Soldier::narrow),
+                    r.unknown.isEmpty() && live.values().stream().allMatch(Soldier::rearClear));
+            var sightings = live.values().stream().flatMap(u -> u.witnesses.stream()).toList();
+            var aim = r.focus.update(o.focus,sightings,o.center,o.radius,o.indiscriminate);
+            int index = 0;
+            for (var s : live.values()) {
+                int slot = index++;
+                work.add(() -> {
+                    if (r.stopped || !o.id.equals(owner.get(s.root))) return;
+                    Command cmd = directive(o,s,leader,formation,slot,aim.orElse(null),now);
+                    boolean permit = !cmd.hold && pathPermit(now);
+                    Execution result = field.issue(s.root,cmd,permit);
+                    if (result == Execution.BLOCKED) r.blocked.add(s.root);
+                    else if (result == Execution.APPLIED) {
+                        r.applied.add(s.root);
+                        r.blocked.remove(s.root);
+                    } else if (permit || cmd.hold) r.unknown.add(s.root);
+                });
+            }
+        }
+        for (int i = 0; i < work.size(); i++) work.get((rotation + i) % work.size()).run();
+        if (!work.isEmpty()) rotation = (rotation + Math.max(1,Math.min(maxPathOps,g.maxPathOpsPerTick()))) % work.size();
+        for (var r : orders.values()) {
+            if (r.stopped || now < r.order.start) continue;
+            if (r.order.members.stream().allMatch(m -> r.removed.contains(m) || r.removed.contains(resolve(m)))) {
+                stop(r,"superseded",now);
+                continue;
+            }
+            r.state(!r.blocked.isEmpty() ? "blocked" : !r.unknown.isEmpty() ? "unknown"
+                    : !r.observed.isEmpty() ? "observed" : !r.applied.isEmpty() ? "applied"
+                    : !r.delivered.isEmpty() ? "delivered" : "accepted",now);
+        }
+    }
+
+    private Command directive(Order o, Soldier s, Soldier leader, Formation formation, int slot,
+                              FocusTracker.Aim aim, long now) {
+        boolean regroup = s.pos.distance(leader.pos) > Math.max(16,o.radius) && formation != Formation.COLUMN;
+        Point goal = FormationPlanner.slot(leader.pos,o.center,formation,slot,o.radius);
+        String target = null;
+        boolean outside = s.pos.distance(o.center) > o.radius;
+        boolean engage = switch (o.type) {
+            case ATTACK_AREA, GUARD -> !outside;
+            case ATTACK_MOVE -> true;
+            case EXPEDITION -> o.mode == ExpeditionMode.ASSAULT;
+            default -> false;
+        };
+        if (regroup && o.type != OrderType.FOCUS_TARGETS) goal = leader.pos;
+        else if (o.type == OrderType.FOCUS_TARGETS) {
+            goal = aim == null ? o.center : aim.point();
+            target = aim == null ? null : aim.visibleRef();
+        } else if (engage) {
+            Sighting enemy = s.witnesses.stream().filter(w -> w.targetable(o.indiscriminate)
+                    && (o.type == OrderType.ATTACK_MOVE || o.type == OrderType.EXPEDITION || w.pos().distance(o.center) <= o.radius))
+                    .min(Comparator.comparingDouble(w -> s.pos.distance(w.pos()))).orElse(null);
+            if (enemy != null) { goal = enemy.pos(); target = enemy.ref(); }
+            else if (o.type == OrderType.ATTACK_AREA && formation != Formation.COLUMN)
+                goal = FormationPlanner.search(o.center,slot,(now - o.start) / 80,o.radius);
+        }
+        return new Command(o.type,o.mode,goal,target,o.indiscriminate,regroup,target == null && s.pos.distance(goal) < 1.5);
+    }
+
+    public void cancel(String id, long tick) {
+        Run r = orders.get(id);
+        if (r != null && !r.stopped) stop(r,tick >= r.order.end ? "expired" : "cancelled",tick);
+    }
+
+    public void observed(String order, String unit, long tick) {
+        var r = orders.get(order);
+        if (r != null && r.applied.contains(unit) && tick >= r.order.start && tick < r.order.end) {
+            r.observed.add(unit);
+            if (!r.stopped) r.state("observed",tick);
+        }
+    }
+
+    private JsonObject summary(Run r, boolean log) {
+        var out = new JsonObject();
+        out.addProperty("order_id",r.order.id);
+        out.addProperty("rev",r.rev);
+        out.addProperty("state",r.state);
+        out.addProperty("accepted",true);
+        if (!r.delivered.isEmpty()) out.addProperty("delivered",true);
+        if (!r.applied.isEmpty()) out.addProperty("applied",true);
+        if (!r.observed.isEmpty()) out.addProperty("observed",true);
+        out.addProperty("indiscriminate",r.order.indiscriminate);
+        out.addProperty("unknown_count",r.unknown.size());
+        out.add("member_refs",strings(r.order.members));
+        var counts = new JsonObject();
+        counts.addProperty("delivered",r.delivered.size());
+        counts.addProperty("applied",r.applied.size());
+        counts.addProperty("observed",r.observed.size());
+        counts.addProperty("blocked",r.blocked.size());
+        out.add("members_summary",counts);
+        if (log) {
+            JsonArray events = new JsonArray();
+            r.log.forEach(e -> events.add(e.deepCopy()));
+            out.add("battle_log",events);
+        }
+        return out;
+    }
+    private Plan status(ToolContext c, JsonObject a) {
+        String op = string(a,"action");
+        String ref = a.has("order_id") ? id(a,"order_id") : null;
+        String team = a.has("team_ref") ? id(a,"team_ref") : null;
+        boolean cancel = op.equals("cancel");
+        require(cancel || op.equals("status") || op.equals("battle_log"));
+        var r = orders.get(ref);
+        check(ref == null || r != null || archived.containsKey(ref) || fire.contains(ref),PublicError.NOT_AVAILABLE);
+        if (cancel) {
+            require(ref != null);
+            check(!archived.containsKey(ref),PublicError.STALE_ORDER);
+            check(r != null ? !r.stopped : !fire.stopped(ref),PublicError.STALE_ORDER);
+            check(integer(a,"expected_rev") == (r != null ? r.rev : fire.revision(ref)),PublicError.STALE_ORDER);
+        }
+        int offset = a.has("cursor") ? Integer.parseInt(string(a,"cursor")) : 0;
+        require(offset >= 0);
+        return new Plan(0,0,t -> {
+            JsonObject out = new JsonObject();
+            if (cancel) {
+                if (r != null) { r.rev++; stop(r,"cancelled",c.nowTick()); out.addProperty("rev",r.rev); }
+                else {
+                    fire.cancel(ref,c.nowTick());
+                    out.addProperty("rev",fire.revision(ref));
+                }
+                for (String key : List.of("released_b","released_e"))
+                    out.addProperty(key,r == null ? string(fire.status(ref),key) : "0");
+            }
+            var rows = new JsonArray();
+            var roster = new JsonArray();
+            int count = 0, size = 0;
+            for (var entry : teams.entrySet()) {
+                if (ref != null || team != null && !team.equals(entry.getKey())) continue;
+                if (count++ < offset) continue;
+                var row = teamJson(entry.getKey(),entry.getValue());
+                if ((size += row.toString().length()) > 40000) break;
+                roster.add(row);
+            }
+            List<String> ids = new ArrayList<>(orders.keySet());
+            if (team == null) {
+                ids.addAll(new TreeSet<>(fire.ids()));
+                ids.addAll(archived.keySet());
+            }
+            for (String key : ids) {
+                if (size > 40000 || ref != null && !key.equals(ref)) continue;
+                Run run = orders.get(key);
+                if (team != null && !team.equals(run.order.team)) continue;
+                if (count++ < offset) continue;
+                JsonObject row = run != null ? summary(run,op.equals("battle_log"))
+                        : archived.containsKey(key) ? archived.get(key).deepCopy() : fire.status(key);
+                if (!op.equals("battle_log")) row.remove("battle_log");
+                if ((size += row.toString().length()) > 40000) break;
+                rows.add(row);
+            }
+            if (size > 40000) out.addProperty("cursor",Integer.toString(offset + rows.size() + roster.size()));
+            out.add("orders",rows);
+            out.add("teams",roster);
+            return out;
+        });
+    }
+
+    private JsonObject teamJson(String ref, Team team) {
+        JsonObject row = new JsonObject();
+        row.addProperty("team_ref",ref);
+        row.addProperty("leader_ref",team.leader);
+        row.addProperty("formation",team.formation.name().toLowerCase(Locale.ROOT));
+        row.add("member_refs",strings(team.members));
+        return row;
+    }
+    /** Durable roster only. Never resume expired commands or store a live handle. */
+    public JsonObject snapshot() {
+        JsonObject out = new JsonObject();
+        var list = new JsonArray();
+        teams.forEach((name,team) -> list.add(teamJson(name,team)));
+        out.add("teams",list);
+        out.add("direct",strings(direct));
+        out.add("elite",strings(elite));
+        out.add("standby",strings(standby));
+        out.add("retired",strings(retired));
+        var positions = new JsonObject();
+        rallies.forEach((ref,p) -> {
+            var pos = new JsonObject();
+            pos.addProperty("x",p.x());
+            pos.addProperty("y",p.y());
+            pos.addProperty("z",p.z());
+            positions.add(ref,pos);
+        });
+        out.add("rallies",positions);
+        var frozen = new JsonObject();
+        snapshots.forEach((key,value) -> frozen.add(key,strings(value)));
+        out.add("snapshots",frozen);
+        var ticks = new JsonObject();
+        ready.forEach((key,value) -> ticks.addProperty(key,encodeTick(value)));
+        out.add("ready",ticks);
+        var successors = new JsonObject();
+        successor.forEach(successors::addProperty);
+        out.add("successors",successors);
+        return out;
+    }
+    public void restore(JsonObject data) {
+        require(orders.isEmpty() && teams.isEmpty() && standby.isEmpty() && direct.isEmpty());
+        Map<String,Team> groups = new LinkedHashMap<>();
+        Map<String,Point> points = new LinkedHashMap<>();
+        Map<String,List<String>> frozen = new LinkedHashMap<>();
+        Map<String,Long> ticks = new HashMap<>();
+        Map<String,String> heirs = new HashMap<>();
+        for (var row : data.getAsJsonArray("teams")) {
+            var v = row.getAsJsonObject();
+            var team = new Team(refs(v,"member_refs"),id(v,"leader_ref"),
+                    Formation.valueOf(string(v,"formation").toUpperCase(Locale.ROOT)));
+            require(groups.put(id(v,"team_ref"),team) == null);
+        }
+        for (String k : object(data,"rallies").keySet()) points.put(id(k),Point.parse(object(object(data,"rallies"),k)));
+        for (String k : object(data,"snapshots").keySet()) frozen.put(id(k),refs(object(data,"snapshots"),k));
+        for (String k : object(data,"ready").keySet()) ticks.put(id(k),tick(object(data,"ready"),k));
+        for (String k : object(data,"successors").keySet()) {
+            String next = id(object(data,"successors"),k);
+            for (String p = next; p != null; p = heirs.get(p)) require(!p.equals(k));
+            heirs.put(id(k),next);
+        }
+        var seats = stored(data,"direct");
+        var army = stored(data,"standby");
+        var marks = stored(data,"elite");
+        var left = stored(data,"retired");
+        require(Collections.disjoint(army,left) && Collections.disjoint(seats,left));
+        for (var team : groups.values()) require(army.containsAll(team.members));
+        teams.putAll(groups);
+        rallies.putAll(points);
+        snapshots.putAll(frozen);
+        ready.putAll(ticks);
+        successor.putAll(heirs);
+        direct.addAll(seats);
+        standby.addAll(army);
+        elite.addAll(marks);
+        retired.addAll(left);
+    }
+    private static Set<String> stored(JsonObject data, String name) {
+        Set<String> refs = new LinkedHashSet<>();
+        for (var item : data.getAsJsonArray(name)) require(refs.add(id(item.getAsString())));
+        return refs;
+    }
+    private static void transfer(Set<String> set, String old, String next) {
+        if (set.remove(old)) set.add(next);
+    }
+    @Override public void migrateMember(String source, String next, long tick) {
+        if (id(source).equals(id(next)) || successor.containsKey(source) || resolve(next).equals(source)) return;
+        var s = field.unit(next).orElse(null);
+        if (s == null || !s.root.equals(next) || s.tier == UnitTier.UNKNOWN || s.vigil) return;
+        var army = new LinkedHashSet<>(standby);
+        var seats = new LinkedHashSet<>(direct);
+        transfer(army,source,next);
+        transfer(seats,source,next);
+        if (!field.roster(Set.copyOf(army),Set.copyOf(seats),Set.of())) return;
+        if (owner.containsKey(source)) retireOrders(source);
+        successor.put(source,next);
+        transfer(standby,source,next);
+        transfer(direct,source,next);
+        transfer(elite,source,next);
+        if (ready.containsKey(source)) ready.merge(next,ready.remove(source),Math::max);
+        boolean alreadyAssigned = teams.values().stream().anyMatch(t -> t.members.contains(next));
+        if (alreadyAssigned) detach(Set.of(source));
+        else teams.replaceAll((name,t) -> new Team(t.members.stream().map(x -> x.equals(source) ? next : x).toList(),
+                t.leader.equals(source) ? next : t.leader,t.formation));
+        snapshots.replaceAll((key,refs) -> refs.stream().map(x -> x.equals(source) ? next : x).distinct().toList());
+    }
+}

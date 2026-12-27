@@ -134,6 +134,9 @@ public record GovernanceSnapshot(
         double heatPerEnergy,
         double takeoverEPerSec,
         double takeoverHeatPerSec,
+        double mindCoolingPerSec,
+        double chestOpenBonusCoolingPerSec,
+        int chestCloseDelayTicks,
         int maxCommandsPerTick,
         int maxPathOpsPerTick,
         int maxFeedbackPerTick,
@@ -157,7 +160,7 @@ public record GovernanceSnapshot(
             1, 4, 15, 6, 2, 1, 1, 2, 3,
             4, 12, 8, 8, 8, 12, 12, 12,
             6, 3, 12, 6, 20, 10, 4, 20, 0.5, 6, 2,
-            0.5, 1.0, 6.0, 8, 12, 16, 5, 64, 128, 128);
+            0.5, 1.0, 6.0, 1.5, 10.0, 80, 8, 12, 16, 5, 64, 128, 128);
 
     public GovernanceSnapshot {
         require(structureGriefMode != null && rendererMode != null && mycelialEchoMode != null);
@@ -200,9 +203,12 @@ public record GovernanceSnapshot(
                 costBehaviorAdvancedB, costBehaviorAdvancedE, templateFinalizeMult, mutationBatchSize,
                 mutationTotalCap, mutationCostFactorB, mutationCostFactorE);
         nonNegative(
-                heatPerEnergy, takeoverEPerSec, takeoverHeatPerSec, maxCommandsPerTick,
+                heatPerEnergy, takeoverEPerSec, takeoverHeatPerSec, mindCoolingPerSec,
+                chestOpenBonusCoolingPerSec, chestCloseDelayTicks, maxCommandsPerTick,
                 maxPathOpsPerTick, maxFeedbackPerTick, ruleEvalIntervalTicks, inboundCapacity,
                 outboundCapacity, mindInboxCapacity);
+        require(mindCoolingPerSec <= Float.MAX_VALUE / (2.0 * Integer.MAX_VALUE)
+                && chestOpenBonusCoolingPerSec <= Float.MAX_VALUE / 2.0);
         require(vaultInitialB <= vaultBaseCapB && energyInitial <= energyBaseCap);
         require(costUnitCalamityMin <= costUnitCalamityMax);
         require(batchMaxItems >= 1 && batchMaxItems <= 20);

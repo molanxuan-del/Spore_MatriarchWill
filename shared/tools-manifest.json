@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "0.2.0-b3.1",
+  "version": "0.2.0",
   "fixed_point_scale": 120000,
   "public_errors": ["invalid_request","capability_unavailable","renderer_unavailable","not_available","stale_order","budget_limit","protected_target","heat_limit","pending_review"],
   "tools": [
@@ -38,7 +38,7 @@
       "op": "balance",
       "group": "A",
       "layer": "java_bridge",
-      "description": "查看总仓、精力、预留、热量、直属席位、军费和孵化产能汇总。",
+      "description": "查看总仓、精力、预留、热量与散热、胸腔状态、联网心智、直属席位、军费和孵化产能汇总。",
       "parameters": {"type":"object","properties":{},"required":[],"additionalProperties":false},
       "mutates_state": false,
       "requires_queen": true,
@@ -93,6 +93,29 @@
       "pricing_mode": "free",
       "merged_legacy_ops": ["schedule_wakeup","local_plan"],
       "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order"]
+    },
+    {
+      "op": "vent_heat",
+      "group": "A",
+      "layer": "java_bridge",
+      "description": "主动开胸散热并暴露弱点，延迟关胸，或查询胸腔、触手与散热明细。默认闭合延迟 80 有效刻。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {"type":"string","enum":["open","close","status"]},
+          "reason": {"type":"string","minLength":1,"maxLength":256}
+        },
+        "required": ["action"],
+        "additionalProperties": false
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "free",
+      "merged_legacy_ops": ["vent_heat"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","pending_review"]
     },
     {
       "op": "doc_list",

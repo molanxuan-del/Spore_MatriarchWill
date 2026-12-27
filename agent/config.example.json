@@ -1,0 +1,18 @@
+{
+  "worldDir": "YOUR_MINECRAFT_SAVE_FOLDER",
+  "mode": "live",
+  "provider": "opencode-go",
+  "model": "deepseekv4.1-flash",
+  "baseUrl": "https://opencode.ai/zen/go/v1",
+  "apiKey": "YOUR_API_KEY_OR_USE_ENV_MW_API_KEY",
+  "supportsImages": true,
+  "extraHeaders": {},
+  "usdPerMillion": { "input": 1, "output": 4 },
+  "vision": { "enabled": false, "provider": "", "model": "", "apiKey": "" },
+  "limits": {
+    "maxToolCallsPerTurn": 12,
+    "maxApiCallsPerHour": 120,
+    "dailyCostUsdCap": 2,
+    "requestTimeoutMs": 45000
+  }
+}

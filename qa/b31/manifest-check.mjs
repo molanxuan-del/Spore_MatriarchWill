@@ -11,7 +11,7 @@ const errors = [
   'stale_order', 'budget_limit', 'protected_target', 'heat_limit', 'pending_review'
 ]
 const groups = {
-  A: ['catalog', 'balance', 'schedule_wakeup'],
+  A: ['catalog', 'balance', 'schedule_wakeup', 'vent_heat'],
   B: ['doc_list', 'doc_read', 'doc_write', 'doc_search', 'doc_organize', 'doc_archive'],
   C: ['get_units', 'query_units', 'read_intel', 'observe_unit', 'capture_image', 'list_images', 'read_image'],
   D: ['query_minds', 'transfer_biomass', 'set_mind_rule', 'assign_research', 'support_mind'],
@@ -74,10 +74,21 @@ function checkSchema(s, path, parentKeys) {
 }
 
 assert.equal(manifest.schema, 1)
-assert.equal(manifest.version, '0.2.0-b3.1')
+assert.equal(manifest.version, '0.2.0')
+const text = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8')
+assert.equal(JSON.parse(text('agent/package.json')).version, manifest.version)
+assert.equal(text('build.gradle').match(/^version = '([^']+)'/m)?.[1], manifest.version)
+assert.equal(text('src/main/resources/META-INF/mods.toml').match(/^version="([^"]+)"/m)?.[1], manifest.version)
+const documented = text('docs/B3.1-architecture.md').split(/\r?\n/).filter(line => /^\| [A-F] \| `/.test(line))
+assert.deepEqual(documented.map(line => line.split('`')[1]), manifest.tools.map(t => t.op))
 assert.equal(manifest.fixed_point_scale, 120000)
 assert.deepEqual(manifest.public_errors, errors)
-assert.equal(manifest.tools.length, 29)
+assert.equal(manifest.tools.length, 30)
+assert.equal(manifest.tools.filter(t => t.layer === 'java_bridge').length, 24)
+const vent = manifest.tools.find(t => t.op === 'vent_heat')
+assert(vent.mutates_state && vent.pricing_mode === 'free')
+assert.deepEqual(vent.parameters.properties.action.enum, ['open', 'close', 'status'])
+assert.deepEqual(vent.parameters.required, ['action'])
 const actual = manifest.tools.map(t => t.op)
 assert(uniqueStrings(actual), 'duplicate or empty op')
 assert.deepEqual(actual.toSorted(), names.toSorted())
@@ -107,8 +118,8 @@ for (const t of manifest.tools) {
   checkSchema(t.parameters, op)
 }
 assert.deepEqual(allErrors, new Set(errors))
-assert.equal(new Set(manifest.tools.flatMap(t => t.merged_legacy_ops)).size, 75, 'legacy coverage')
-console.log('Manifest OK: 29/29 tools, A–F 3/6/7/5/5/3, 23 bridge + 6 local, 9/9 errors')
+assert.equal(new Set(manifest.tools.flatMap(t => t.merged_legacy_ops)).size, 76, 'legacy coverage')
+console.log('Manifest OK: 30/30 tools, A–F 4/6/7/5/5/3, 24 bridge + 6 local, 9/9 errors')
 
 // Exercise the exact local validator used by Pi, without downloading anything in CI.
 const requireAgent = createRequire(new URL('../../agent/package.json', import.meta.url))
@@ -121,7 +132,7 @@ try {
 if (compile) {
   const examples = {
     catalog: {}, balance: {}, schedule_wakeup: {action: 'set', wake_tick: '9223372036854775807'},
-    doc_list: {category: 'skill'}, doc_read: {doc_id: 'd1'},
+    vent_heat: {action: 'open', reason: 'cooling'}, doc_list: {category: 'skill'}, doc_read: {doc_id: 'd1'},
     doc_write: {mode: 'create', section: 'S', body: 'text'}, doc_search: {query: 'a'},
     doc_organize: {doc_id: 'd1', expected_rev: 1, tags: []},
     doc_archive: {doc_id: 'd1', expected_rev: 1, action: 'restore'},
@@ -138,7 +149,7 @@ if (compile) {
     tune_mutation: {action: 'quote', node_ref: 'n1', source_species: 'spore:inf_human', target_species: 'spore:knight', level: 5}
   }
   const invalid = {
-    catalog: {limit: 51}, schedule_wakeup: {wake_tick: '9223372036854775808'},
+    vent_heat: {action: 'toggle'}, catalog: {limit: 51}, schedule_wakeup: {wake_tick: '9223372036854775808'},
     doc_write: {mode: 'append', doc_id: 'd1'}, query_units: {unit_refs: Array.from({length: 21}, (_, i) => 'u' + i)},
     read_intel: {limit: 21}, transfer_biomass: {transfers: [{from: 'vault', to: 'n1', amount_b: 1}]},
     order_force: {scope: {team_ref: 't1', snapshot_id: 's1'}}, bombard_point: {aim: {kind: 'XZ', x: 1, y: 2, z: 3}},
@@ -151,7 +162,7 @@ if (compile) {
     assert(!schema.Check({...example, session_epoch: 'e1'}), t.op + ' accepted bridge fields')
     if (invalid[t.op]) assert(!schema.Check({...example, ...invalid[t.op]}), t.op + ' accepted invalid args')
   }
-  console.log('Pi TypeBox OK: 29 valid payloads, 29 unknown fields and 9 invalid variants checked')
+  console.log('Pi TypeBox OK: 30 valid payloads, 30 unknown fields and 10 invalid variants checked')
 } else {
   console.log('Pi TypeBox not installed. Only the offline manifest/schema checks ran.')
 }

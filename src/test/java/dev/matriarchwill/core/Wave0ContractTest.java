@@ -35,7 +35,7 @@ public final class Wave0ContractTest {
         tools();
         blocks();
         adapters();
-        System.out.println("Wave0ContractTest OK: strict JSON, envelope, governance, 4 registries and 29 tools");
+        System.out.println("Wave0ContractTest OK: strict JSON, envelope, governance, 4 registries and 30 tools");
     }
 
     private static void check(boolean result, String message) {
@@ -146,7 +146,18 @@ public final class Wave0ContractTest {
     private static void governance() throws Exception {
         var g = GovernanceSnapshot.defaults();
         var json = g.toJson();
-        check(json.size() == 109 && json.size() == GovernanceSnapshot.class.getRecordComponents().length, "config coverage");
+        check(json.size() == 112 && json.size() == GovernanceSnapshot.class.getRecordComponents().length, "config coverage");
+        var guide = Path.of("docs","SERVER-ADMIN-GUIDE.md");
+        if (Files.exists(guide)) {
+            var listed = new JsonObject();
+            for (String line : Files.readAllLines(guide)) {
+                if (!line.startsWith("| `") || !line.contains("` | `")) continue;
+                var parts = line.split("`");
+                check(!listed.has(parts[1]), "duplicate governance documentation " + parts[1]);
+                listed.add(parts[1], com.google.gson.JsonParser.parseString(parts[3]));
+            }
+            check(json.equals(listed), "default values in admin guide do not match the governance snapshot");
+        }
         for (var component : GovernanceSnapshot.class.getRecordComponents()) {
             Object value = component.getAccessor().invoke(g);
             check(value != null, "missing " + component.getName());
@@ -168,6 +179,8 @@ public final class Wave0ContractTest {
                 && g.outOfRangeBMult() == 0.5 && g.outOfRangeBMin() == 8, "construction defaults");
         check(g.mutationCostFactorB() * 5 * 6 == 180 && g.mutationCostFactorE() * 5 * 6 == 60
                 && g.mutationBatchSize() == 20 && g.mutationTotalCap() == 0.50, "mutation defaults");
+        check(g.mindCoolingPerSec() == 1.5 && g.chestOpenBonusCoolingPerSec() == 10.0
+                && g.chestCloseDelayTicks() == 80, "cooling defaults");
         check(g.maxCommandsPerTick() == 8 && g.maxPathOpsPerTick() == 12 && g.maxFeedbackPerTick() == 16,
                 "tick budgets");
         check(GovernanceSnapshot.toFixed(g.energyInitial()) == 2_160_000
@@ -204,8 +217,8 @@ public final class Wave0ContractTest {
         if (ToolRegistry.class.getResource("/shared/tools-manifest.json") != null) {
             check(ToolRegistry.loadManifest().listSpecs().equals(registry.listSpecs()), "packaged manifest drift");
         }
-        check(registry.listSpecs().size() == 29 && registry.manifestNames().size() == 29, "tool inventory");
-        check(registry.listSpecs().stream().filter(t -> t.layer().equals(ToolSpec.JAVA_BRIDGE)).count() == 23,
+        check(registry.listSpecs().size() == 30 && registry.manifestNames().size() == 30, "tool inventory");
+        check(registry.listSpecs().stream().filter(t -> t.layer().equals(ToolSpec.JAVA_BRIDGE)).count() == 24,
                 "bridge count");
         var spec = registry.spec("catalog").orElseThrow();
         spec.parameters().remove("type");

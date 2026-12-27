@@ -21,7 +21,7 @@ jar {
     preserveFileTimestamps = false
     reproducibleFileOrder = true
     manifest {
-        attributes('MixinConfigs': 'matriarchwill.perception.mixins.json,matriarchwill.hatch.mixins.json,matriarchwill.fire.mixins.json,matriarchwill.natural.mixins.json,matriarchwill.evolution.mixins.json')
+        attributes('Implementation-Version': project.version, 'MixinConfigs': 'matriarchwill.perception.mixins.json,matriarchwill.hatch.mixins.json,matriarchwill.fire.mixins.json,matriarchwill.natural.mixins.json,matriarchwill.evolution.mixins.json')
     }
     finalizedBy('reobfJar')
 }
@@ -30,7 +30,16 @@ tasks.register('wave0ContractTest', JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'dev.matriarchwill.core.Wave0ContractTest'
+    enableAssertions = true
     maxHeapSize = '256m'
     systemProperty 'java.io.tmpdir', System.getProperty('java.io.tmpdir')
 }
-check.dependsOn('wave0ContractTest')
+tasks.register('offlineSuite', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.matriarchwill.forge.OfflineSuite'
+    enableAssertions = true
+    maxHeapSize = '512m'
+    systemProperty 'java.io.tmpdir', System.getProperty('java.io.tmpdir')
+}
+check.dependsOn('wave0ContractTest', 'offlineSuite')

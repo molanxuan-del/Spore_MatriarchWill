@@ -1,0 +1,57 @@
+const publicOps=new Set(typeof module==='undefined'?browserOps:require('../shared/tools-manifest.json').tools.map(x=>x.op))
+function project(row) {
+  const numeric = new Set(('tick heat heat_cap vault_b vault_reserved_b vault_cap_b energy energy_cap energy_reserved energy_regen_per_sec surviving_tendril_groups close_ready_tick native_per_sec mind_bonus_per_sec chest_open_bonus_per_sec total_per_sec balance_b reserved_b available_b amount_b vault_delta_b mind_delta_b direct_used direct_cap direct_free count tier rev version frozen_members accepted_count delivered_count applied_count observed_count unknown_count online_minds').split(' '))
+  const groups = new Set('balance cooling_breakdown minds transfers forces tiers orders templates blocks registries tools vent_heat tendrils'.split(' '))
+  const flags = new Set('online is_research research_online dormant heat_opening alive accepted delivered applied observed unknown ok'.split(' '))
+  const enums = {
+    tier:'normal evolved hyper special calamity organoid unknown',
+    vent_state:'closed open closing', structure_grief_mode:'standard hardcore safe_base',
+    renderer_status:'local_client external unavailable', reign_mode:'active waiting_matriarch waiting_setup paused',
+    order_type:'march attack_move attack_area focus_targets guard retreat expedition bombard_point',
+    direction:'to_mind to_vault vault_to_mind mind_to_vault',
+    stage:'accepted delivered applied observed unknown', status:'ready disabled unavailable active pending failed',
+    registry:'ToolRegistry BehaviorBlockRegistry AdapterRegistry GovernanceRegistry'
+  }
+  function clean(obj,depth=0) {
+    if (!obj || typeof obj!=='object'||depth>4) return {}
+    const out={}
+    for(const [k,v] of Object.entries(obj)) {
+      if(numeric.has(k) && ['string','number'].includes(typeof v) && /^-?\d{1,19}(\.\d{1,12})?$/.test(String(v))) out[k]=v
+      if(flags.has(k)&&typeof v==='boolean') out[k]=v
+      if(Object.hasOwn(enums,k)&&enums[k].split(' ').includes(v)) out[k]=v
+      if(typeof v!=='string' && groups.has(k)) out[k]=Array.isArray(v)?v.slice(-200).map(x=>clean(x,depth+1)):clean(v,depth+1)
+      if(typeof v!=='string') continue
+      if(k==='op' && publicOps.has(v) && /^[a-z][a-z_]{0,31}$/.test(v) && !/key|auth|private|session|skill|secret|token|bearer|uuid|^sk_/i.test(v)) out[k]=v
+      if(/^(node_ref|team_ref|order_id|template_ref|block_ref|snapshot_id)$/.test(k) &&
+        /^[a-z][\w-]{0,30}$/i.test(v) && !/key|auth|private|session|skill|secret|token|bearer|uuid|images|^sk[-_]|[a-f0-9]{20}/i.test(v)) out[k]=v
+    }
+    return out
+  }
+  return {...clean(row),...clean(row?.panels)}
+}
+function describe(input) {
+  const p=project(input), b={...p,...p.balance,...p.vent_heat}, c=b.cooling_breakdown||{}
+  const show=v=>v===undefined?'—':v===true?'是':v===false?'否':String(v)
+  const points=v=>v===undefined?'—':(Number(v)/120000).toLocaleString('zh-CN',{maximumFractionDigits:5})
+  const rows=(xs,fn)=>Array.isArray(xs)&&xs.length?xs.map(fn):['未上报']
+  const stages=['accepted','delivered','applied','observed','unknown']
+  return [
+    ['母皇总仓', '库存 '+points(b.vault_b)+'  /  '+points(b.vault_cap_b)+'    预留 '+points(b.vault_reserved_b),
+     '精力 '+points(b.energy)+'  /  '+points(b.energy_cap)+'    恢复 '+points(b.energy_regen_per_sec)+'/秒',
+     '保护 '+show(b.structure_grief_mode)+'   渲染 '+show(b.renderer_status)],
+    ['胸腔超频','热量 '+show(b.heat)+'    胸腔 '+show(b.vent_state)+'    弱点暴露 '+show(b.heat_opening),
+     '存活 '+show(b.surviving_tendril_groups)+' / 4    '+[0,1,2,3].map(i=>'组'+(i+1)+' '+show(b.tendrils?.[i]?.alive)).join('  '),
+     '散热 / 秒    原版 '+show(c.native_per_sec)+' + 心智 '+show(c.mind_bonus_per_sec)+' + 开胸 '+show(c.chest_open_bonus_per_sec)+' = '+show(c.total_per_sec)],
+    ['心智网络',...rows(p.minds,m=>show(m.node_ref)+'  在线 '+show(m.online)+'  研究 '+show(m.is_research)+'  余额 '+points(m.balance_b)+'  预留 '+points(m.reserved_b)+'  可用 '+points(m.available_b))],
+    ['双向调配',...rows(p.transfers,t=>{
+      const a=t.vault_delta_b,d=t.mind_delta_b
+      const valid=[a,d].every(x=>/^-?\d+$/.test(x)&&(typeof x==='string'||Number.isSafeInteger(x)))
+      return show(t.tick)+'  '+show(t.node_ref)+'  '+show(t.direction)+'  总仓 '+points(a)+'  心智 '+points(d)+'  '+(!valid?'待核对':BigInt(a)+BigInt(d)===0n?'守恒':'差额异常')
+    })],
+    ['兵力与直属','直属席 '+show(b.direct_used)+' / '+show(b.direct_cap),...rows(p.tiers,x=>'等级 '+show(x.tier)+' × '+show(x.count)),...rows(p.forces,x=>show(x.team_ref)+'  快照 '+show(x.snapshot_id)+'  成员 '+show(x.frozen_members))],
+    ['军令与空点轰炸',...rows(p.orders,x=>show(x.tick)+'  '+show(x.order_id)+'  '+show(x.order_type)+'  '+stages.map(s=>s+' '+show(x[s+'_count']??x[s]??(x.stage===s?true:undefined))).join(' → '))],
+    ['演化与注册表',...['ToolRegistry','BehaviorBlockRegistry','AdapterRegistry','GovernanceRegistry'].map(k=>k+'  '+show(Array.isArray(p.registries)?p.registries.find(x=>x.registry===k)?.status:undefined)),...rows(p.blocks,x=>'积木 '+show(x.block_ref)+' v'+show(x.version)),...rows(p.templates,x=>'模板 '+show(x.template_ref)+' v'+show(x.rev))],
+    ['工具时间线',...rows(p.tools??(p.op?[p]:[]),x=>show(x.tick)+'  '+show(x.op)+'  '+show(x.stage)+'  成功 '+show(x.ok))]
+  ]
+}
+if(typeof module!=='undefined') module.exports={project,describe}

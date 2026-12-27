@@ -31,7 +31,7 @@ public final class ToolRegistry {
         manifestBound = true;
         only(manifest, "schema", "version", "fixed_point_scale", "public_errors", "tools");
         require(integer(manifest, "schema") == SCHEMA && integer(manifest, "fixed_point_scale") == FIXED_SCALE);
-        require("0.2.0-b3.1".equals(string(manifest, "version")));
+        require("0.2.0".equals(string(manifest, "version")));
         require(ToolSpec.errors(manifest).equals(EnumSet.allOf(PublicError.class)));
         require(manifest.has("tools") && manifest.get("tools").isJsonArray());
         for (var entry : manifest.getAsJsonArray("tools")) {

@@ -4,7 +4,12 @@
   "package": "dev.matriarchwill.natural.mixin",
   "compatibilityLevel": "JAVA_17",
   "plugin": "dev.matriarchwill.forge.HookCheck",
-  "mixins": [],
+  "mixins": [
+    "ProtoIncomeMixin",
+    "ProtoScanMixin",
+    "EvolvingMigrationMixin",
+    "MatriarchVentMixin"
+  ],
   "injectors": {
     "defaultRequire": 0
   }
