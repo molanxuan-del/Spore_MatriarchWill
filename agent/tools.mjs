@@ -47,6 +47,16 @@ export function createTools({ manifest = loadManifest(), bridge, documents, supp
       jsonOnly(args)
       if (!validator.Check(args)) throw Object.assign(new Error('invalid_request'), { code: 'INVALID_ARGUMENT', hint: 'INVALID_ARGUMENT' })
       if (op === 'bombard_point' && args.aim.kind !== 'XYZ') check(args.aim.range_min < args.aim.range_max)
+      if (op === 'edit_behavior') for (const rule of args.rules ?? []) {
+        for (const {id,params:p} of rule.conditions) {
+          if (id === 'visible_target_dist_in' && p.min !== undefined && p.max !== undefined) check(p.min <= p.max)
+          if (id === 'self_hp_ratio_lt' || id === 'self_hp_lt' && p.ratio) check(p.value <= 1)
+        }
+        for (const {id,params:p} of rule.actions) {
+          if (id === 'kite_at_range') check(p.min_dist < p.max_dist)
+          if (id === 'emit_alert') check(p.tag.length <= 64)
+        }
+      }
       if (secrets.length) {
         const data = JSON.stringify(args)
         check(!secrets.some(value => data.includes(value)))

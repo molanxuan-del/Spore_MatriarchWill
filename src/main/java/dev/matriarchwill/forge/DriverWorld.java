@@ -174,6 +174,7 @@ final class DriverWorld extends RuntimeWorld implements BombardmentManager.Weapo
     }
     @Override SeeThroughEvaluator.Sight sight() { return this; }
     @Override VisionDesk.Renderer localRenderer() { return null; } // No physical client in the driver.
+    @Override boolean undoReadHeat(float delta) { return remove(delta); }
     @Override Optional<VisionDesk.Eye> eye(String ref) {
         Actor a = actors.get(ref);
         return a != null && a.linked && isAvailable() && stack.perception.authorized(ref,SensoryChannel.EYE_VIEW)

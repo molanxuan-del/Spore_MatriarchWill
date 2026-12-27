@@ -278,8 +278,9 @@ public final class Wave0ContractTest {
         var dynamic = new ToolRegistry();
         dynamic.register(handler);
         check(dynamic.manifestNames().equals(Set.of("catalog")), "dynamic registration");
-        String duplicate = new String(bytes, StandardCharsets.UTF_8).replace("\"op\": \"balance\"", "\"op\": \"catalog\"");
-        reject(() -> ToolRegistry.fromManifest(duplicate.getBytes(StandardCharsets.UTF_8)));
+        var duplicate = parse(bytes);
+        duplicate.getAsJsonArray("tools").get(1).getAsJsonObject().addProperty("op","catalog");
+        reject(() -> ToolRegistry.fromManifest(duplicate.toString().getBytes(StandardCharsets.UTF_8)));
 
         // Race registrations for a single name. The snapshot and live handler must agree.
         var concurrent = new ToolRegistry();

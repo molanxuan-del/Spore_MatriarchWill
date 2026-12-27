@@ -13,21 +13,35 @@ public final class ExternalRendererBridge implements VisionDesk.Renderer {
     private final Path dir;
     private final LongSupplier millis;
     private final long timeout;
+    private volatile long externalExpiresAtMs = Long.MIN_VALUE;
 
     public ExternalRendererBridge(Path root, LongSupplier millis, long timeoutMillis) {
         dir = root.resolve("renderer_bridge");
         this.millis = millis;
+        require(timeoutMillis>0);
         timeout = timeoutMillis;
     }
 
     @Override public boolean available() {
+        long expires = Long.MIN_VALUE;
         try {
             Path beat = dir.resolve("heartbeat");
             if (!Files.isDirectory(dir, NOFOLLOW_LINKS) || !Files.isRegularFile(beat, NOFOLLOW_LINKS)) return false;
             long modified = Files.getLastModifiedTime(beat, NOFOLLOW_LINKS).toMillis();
             long age = Math.subtractExact(millis.getAsLong(), modified);
-            return age >= 0 && age < timeout;
+            if (age < 0 || age >= timeout) return false;
+            expires = Math.addExact(modified, timeout);
+            return true;
         } catch (IOException | RuntimeException missing) { return false; }
+        finally { externalExpiresAtMs = expires; }
+    }
+
+    /** Main-thread probe. No file access and no extension by a late I/O completion. */
+    boolean current() {
+        long expires = externalExpiresAtMs;
+        if (expires == Long.MIN_VALUE) return false;
+        long now = millis.getAsLong();
+        return now < expires && now >= expires-timeout;
     }
 
     @Override public boolean submit(VisionDesk.Job job) {

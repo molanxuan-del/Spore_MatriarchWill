@@ -14,6 +14,13 @@ public record VisionToolHandlers(VisionDesk desk, ToolSpec spec) implements Quee
                 .<QueenToolHandler>map(op -> new VisionToolHandlers(desk, registry.spec(op).orElseThrow())).toList();
     }
 
+    private PublicError failedRead(ToolContext ctx,String image) {
+        desk.cancelRead(image,ctx.request().requestId());
+        // A heartbeat can expire between the availability probe and the prepared-frame check.
+        return desk.readable(image,ctx.nowTick())==null || desk.rendererAvailable(image)
+                ? NOT_AVAILABLE : RENDERER_UNAVAILABLE;
+    }
+
     @Override public ToolQuote quote(ToolContext ctx, JsonObject args) {
         ctx.world().requireMainThread();
         var gov = ctx.governance();
@@ -24,10 +31,13 @@ public record VisionToolHandlers(VisionDesk desk, ToolSpec spec) implements Quee
             if (!desk.canCapture(id(args, "unit_ref"))) return ToolQuote.denied(NOT_AVAILABLE);
             return desk.available(gov) ? ToolQuote.free(expires) : ToolQuote.denied(RENDERER_UNAVAILABLE);
         }
-        var f = desk.readable(id(args, "image_id"), ctx.nowTick());
-        if (f == null) return ToolQuote.denied(NOT_AVAILABLE);
-        if (!desk.available(gov)) return ToolQuote.denied(RENDERER_UNAVAILABLE);
-        if (!desk.ready(f, ctx.request().requestId(), ctx.nowTick())) return ToolQuote.denied(NOT_AVAILABLE);
+        String image=id(args, "image_id");
+        var f = desk.readable(image, ctx.nowTick());
+        if (f==null || !desk.available(gov)) {
+            desk.cancelRead(image,ctx.request().requestId());
+            return ToolQuote.denied(f==null ? NOT_AVAILABLE : RENDERER_UNAVAILABLE);
+        }
+        if (!desk.ready(f, ctx.request().requestId(), ctx.nowTick())) return ToolQuote.denied(failedRead(ctx,image));
         int points = f.read ? 0 : gov.costReadImageFirstE();
         return new ToolQuote(0, GovernanceSnapshot.toFixed(points), (float) (points * gov.heatPerEnergy()),
                 Math.min(f.expires, expires), null, new JsonObject());
@@ -51,7 +61,12 @@ public record VisionToolHandlers(VisionDesk desk, ToolSpec spec) implements Quee
                 yield data;
             }
         };
-        if (result == null) return ToolOutcome.rejected(NOT_AVAILABLE);
+        if (result == null) {
+            if (op().equals("read_image")) return ToolOutcome.rejected(failedRead(ctx,id(args,"image_id")));
+            if (capture && desk.canCapture(id(args,"unit_ref")) && !desk.available(gov))
+                return ToolOutcome.rejected(RENDERER_UNAVAILABLE);
+            return ToolOutcome.rejected(NOT_AVAILABLE);
+        }
         return new ToolOutcome(true, capture ? null : Boolean.TRUE, null, capture ? null : Boolean.TRUE,
                 null, 0, q.costE(), q.heatDelta(), null, new JsonObject(), result);
     }

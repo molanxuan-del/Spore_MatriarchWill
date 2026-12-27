@@ -43,6 +43,10 @@ public final class BombardmentManager implements BombardService {
             waiting.remove(actor);
             earliestNextFireTick.merge(actor,Math.addExact(now,Math.max(1,delay)),Math::max);
         }
+        private void prune(long now) {
+            earliestNextFireTick.values().removeIf(at -> at<=now);
+            waiting.values().removeIf(w -> w.last<now-1);
+        }
         private JsonObject snapshot() {
             var ticks=new JsonObject();
             earliestNextFireTick.forEach((uuid,at) -> ticks.addProperty(uuid.toString(),encodeTick(at)));
@@ -156,6 +160,10 @@ public final class BombardmentManager implements BombardService {
     }
 
     /** A restored mission may settle pending evidence, never re-fire a prior launch. */
+    public JsonArray snapshot(long now) {
+        roundClock.prune(now);
+        return snapshot();
+    }
     public JsonArray snapshot() {
         var saved = new JsonArray();
         var gson = new Gson();
@@ -278,6 +286,7 @@ public final class BombardmentManager implements BombardService {
             }
             if (p.pending.isEmpty() && p.coordinated.contains(p.round) && ++p.round > m.limit) stop(p);
         }
+        roundClock.prune(now);
     }
 
     @Override public void recordShot(BombardReceipt receipt, long now) {

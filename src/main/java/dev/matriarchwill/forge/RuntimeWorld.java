@@ -48,6 +48,7 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
     abstract MentalDomainScanner.Inventory inventory();
     abstract SeeThroughEvaluator.Sight sight();
     abstract VisionDesk.Renderer localRenderer();
+    abstract boolean undoReadHeat(float heat);
     abstract Optional<VisionDesk.Eye> eye(String ref);
     abstract SporeCoolingController controller(IntSupplier online);
     abstract DeploymentQuoter.Site queenSite();

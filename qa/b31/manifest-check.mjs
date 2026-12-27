@@ -4,8 +4,11 @@ import {readFileSync} from 'node:fs'
 import {createRequire} from 'node:module'
 
 const source = readFileSync(new URL('../../shared/tools-manifest.json', import.meta.url))
-assert(source.length <= 65536)
+assert(source.length < 55000, source.length + ' bytes')
 const manifest = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(source))
+const depth = x => x && typeof x === 'object' ? 1 + Math.max(0,...Object.values(x).map(depth)) : 0
+assert(depth(manifest) <= 13)
+console.log('Manifest size OK:', source.length, 'bytes, depth',depth(manifest))
 const errors = [
   'invalid_request', 'capability_unavailable', 'renderer_unavailable', 'not_available',
   'stale_order', 'budget_limit', 'protected_target', 'heat_limit', 'pending_review'
@@ -28,12 +31,30 @@ const keywords = new Set([
   'anyOf', 'allOf', 'oneOf', 'if', 'then', 'else', 'not', 'maxProperties', 'propertyNames'
 ])
 
+// Only acyclic, tool-local definitions. No remote reference or ignored sibling constraint.
+function expand({definitions = {},...root}) {
+  const seen = new Set()
+  function visit(x, stack = []) {
+    if (Array.isArray(x)) return x.map(child => visit(child, stack))
+    if (!object(x)) return x
+    if ('$ref' in x) {
+      const name = /^#\/definitions\/(\w+)$/.exec(x.$ref)?.[1]
+      assert(name && Object.hasOwn(definitions,name) && !stack.includes(name) && Object.keys(x).length === 1,x.$ref)
+      seen.add(name)
+      return visit(definitions[name],[...stack,name])
+    }
+    return Object.fromEntries(Object.entries(x).map(([key,value]) => [key,visit(value,stack)]))
+  }
+  const result = visit(root)
+  assert.deepEqual(seen,new Set(Object.keys(definitions)))
+  return result
+}
 // Reject typos and unconstrained, malformed or contradictory shapes in our Draft 7 subset.
 function checkSchema(s, path, parentKeys, parentProps) {
   assert(object(s) && Object.keys(s).length > 0, path)
   for (const k of Object.keys(s)) assert(keywords.has(k), path + '.' + k)
   if ('type' in s) assert(['object', 'array', 'string', 'integer', 'number', 'boolean'].includes(s.type), path)
-  if ('enum' in s) assert(uniqueStrings(s.enum) && s.enum.length && s.type === 'string', path)
+  if ('enum' in s) assert(uniqueStrings(s.enum) && s.enum.length && (!('type' in s) || s.type === 'string'), path)
   if ('const' in s) assert(['string','boolean'].includes(typeof s.const), path)
   if ('pattern' in s) {
     assert.equal(typeof s.pattern, 'string', path)
@@ -58,15 +79,15 @@ function checkSchema(s, path, parentKeys, parentProps) {
   } else if ('additionalProperties' in s) assert.equal(typeof s.additionalProperties, 'boolean', path)
   if (s.type === 'object' && !object(s.additionalProperties) && s.additionalProperties !== true) {
     assert.equal(s.additionalProperties, false, path)
-    assert(object(s.properties) && uniqueStrings(s.required), path)
+    assert(object(s.properties) && uniqueStrings(s.required ?? []), path)
   }
-  const props = s.type === 'object' && s.properties ? s.properties : parentProps
+  const props = (s.type === 'object' || s.additionalProperties === false) && s.properties ? s.properties : parentProps
   const keys = props ? Object.keys(props) : parentKeys
   if ('properties' in s) {
     assert(object(s.properties), path)
     for (const [key, child] of Object.entries(s.properties)) {
       assert(keys?.includes(key), path + '.' + key)
-      checkSchema(child, path + '.' + key, undefined, props?.[key]?.properties)
+      if (child !== false) checkSchema(child, path + '.' + key, undefined, props?.[key]?.properties)
     }
   }
   if ('required' in s) assert(uniqueStrings(s.required) && s.required.every(k => keys?.includes(k)), path)
@@ -131,13 +152,19 @@ assert(vent.mutates_state && vent.pricing_mode === 'free')
 assert.deepEqual(vent.parameters.properties.action.enum, ['open', 'close', 'status'])
 assert.deepEqual(vent.parameters.required, ['action'])
 const deploy = manifest.tools.find(t => t.op === 'deploy_and_produce').parameters
+const support = manifest.tools.find(t => t.op === 'support_mind').parameters.properties.params
+assert.deepEqual(support.properties.variant,deploy.properties.variant)
+for (const schema of [deploy,support]) {
+  const patterns = JSON.stringify(schema).match(/"pattern":"[^"]+"/g)
+  for (const pattern of patterns) assert(!pattern.includes('spore:'),'species-specific pattern '+pattern)
+}
 assert.deepEqual(deploy.required, ['action'])
 assert(deploy.properties.action.enum.includes('recycle_organ') && deploy.properties.unit_ref)
 assert.deepEqual(deploy.properties.count, {type: 'integer', minimum: 1, maximum: 32})
-const action = manifest.tools.find(t => t.op === 'edit_behavior').parameters
-  .properties.rules.items.properties.actions.items
-const filters = action.properties.params
-assert.deepEqual(action.then.properties.id.enum,['breach_path','bombard_wall'])
+const blocks = manifest.tools.find(t => t.op === 'edit_behavior').parameters.definitions
+const filters = blocks.targets
+assert.deepEqual(blocks.actions.anyOf.filter(b => b.properties.params.allOf?.some(s => s.$ref === '#/definitions/targets'))
+  .map(b => b.properties.id.const),['breach_path','bombard_wall'])
 assert.deepEqual(filters.properties.target_preference.enum,['blocking_only','visible_containers_or_beds','specific_blocks'])
 assert.deepEqual(filters.properties.target_blocks,{type:'array',maxItems:16,items:{
   type:'string',maxLength:128,pattern:'^#?[a-z0-9_.-]+:[a-z0-9_./-]+$'}})
@@ -150,6 +177,27 @@ assert(uniqueStrings(actual), 'duplicate or empty op')
 assert.deepEqual(actual.toSorted(), names.toSorted())
 assert.doesNotMatch(JSON.stringify(manifest), /[A-Za-z]:[\\/]|\/(?:home|Users)\/|sk-[A-Za-z0-9_-]{16,}/i)
 const allErrors = new Set()
+const standard = ['invalid_request','capability_unavailable','not_available']
+const query = [...standard,'stale_order']
+const paid = [...query,'budget_limit','heat_limit','pending_review']
+const allowed = new Map()
+function expectErrors(ops,codes) {
+  for (const op of ops.split(' ')) {
+    assert(!allowed.has(op),op)
+    allowed.set(op,new Set(codes))
+  }
+}
+expectErrors('doc_list doc_read doc_search',standard)
+expectErrors('catalog balance schedule_wakeup observe_unit list_images query_minds',query)
+expectErrors('vent_heat',[...standard,'pending_review'])
+expectErrors('doc_write doc_organize doc_archive',[...query,'budget_limit','pending_review'])
+expectErrors('math_sandbox',['invalid_request','not_available','budget_limit','pending_review'])
+expectErrors('capture_image',[...query,'renderer_unavailable'])
+expectErrors('read_image',[...paid,'renderer_unavailable'])
+expectErrors('order_status',[...query,'pending_review'])
+expectErrors('get_units query_units read_intel transfer_biomass set_mind_rule assign_research manage_direct manage_force tune_mutation',paid)
+expectErrors('support_mind order_force bombard_point deploy_and_produce edit_behavior',[...paid,'protected_target'])
+assert.equal(allowed.size,31)
 for (const t of manifest.tools) {
   const op = t.op
   assert(groups[t.group]?.includes(op), op)
@@ -164,6 +212,7 @@ for (const t of manifest.tools) {
   }
   assert(uniqueStrings(t.merged_legacy_ops) && (t.merged_legacy_ops.length || op === 'math_sandbox'), op)
   assert(uniqueStrings(t.public_errors) && t.public_errors.includes('invalid_request'), op)
+  assert.deepEqual(new Set(t.public_errors),allowed.get(op),op)
   for (const code of t.public_errors) {
     assert(errors.includes(code), op)
     allErrors.add(code)
@@ -171,7 +220,7 @@ for (const t of manifest.tools) {
   if (t.requires_renderer) assert(t.public_errors.includes('renderer_unavailable'), op)
   assert.equal(t.parameters.type, 'object', op)
   assert.equal(t.parameters.additionalProperties, false, op)
-  checkSchema(t.parameters, op)
+  checkSchema(expand(t.parameters), op)
 }
 assert.deepEqual(allErrors, new Set(errors))
 assert.equal(new Set(manifest.tools.flatMap(t => t.merged_legacy_ops)).size, 76, 'legacy coverage')
@@ -219,7 +268,24 @@ if (compile) {
     if (invalid[t.op]) assert(!schema.Check({...example, ...invalid[t.op]}), t.op + ' accepted invalid args')
   }
   const byName = op => compile(manifest.tools.find(t => t.op === op).parameters)
-  const {branches} = await import('../../agent/test/contract-cases.mjs')
+  const ruleLimit = byName('set_mind_rule')
+  for (const below_b of ['0','00','1','01','1000','9223372036854775806','9223372036854775807',
+      '9223372036854775808','9223372036900000000','9999999999999999999','10000000000000000000']) {
+    const input = {action:'upsert',node_ref:'n1',rule_kind:'low_balance_alert',condition:{below_b}}
+    assert.equal(ruleLimit.Check(input),/^[1-9][0-9]*$/.test(below_b) && BigInt(below_b)<=9223372036854775807n,below_b)
+  }
+  const {branches,builtins} = await import('../../agent/test/contract-cases.mjs')
+  const defaults = text('src/main/java/dev/matriarchwill/behavior/DefaultBehaviorBlocks.java')
+  for (const [side,count] of [['conditions',16],['actions',12]]) {
+    const pattern = side === 'conditions' ? /(?:condition\(r,|new Condition\()"([a-z_]+)"/g : /action\(r,"([a-z_]+)"/g
+    const expected = Array.from(defaults.matchAll(pattern),m => m[1])
+    assert.equal(expected.length,count)
+    assert.deepEqual(Object.keys(builtins[side]).sort(),expected.sort())
+    const names = blocks[side].anyOf.flatMap(({properties:{id}}) => id.enum ?? (id.const ? [id.const] : []))
+    if (side === 'conditions') expected.push('self_hp_ratio_lt')
+    assert.deepEqual(names.sort(),expected.sort())
+  }
+  console.log('Behavior and public error sets OK: 16 IF + 12 THEN, 31 tools')
   for (const [op,good,...bad] of branches) {
     const validator = byName(op)
     assert(validator.Check(good), op+' '+JSON.stringify(good))
@@ -250,7 +316,7 @@ if (compile) {
   }
   assert(byName('read_intel').Check({mode:'mental_domain'}))
   assert(deploy.properties.kind.enum.includes('sinker'))
-  const local = compile(manifest.tools.find(t=>t.op==='set_mind_rule').parameters.properties.contingency_action)
+  const local = compile(expand(manifest.tools.find(t=>t.op==='set_mind_rule').parameters).properties.contingency_action)
   for (const count of [0,1,10,11]) assert.equal(local.Check({kind:'local_reinforce',species:'spore:knight',count}), count===1||count===10)
   const rule = byName('edit_behavior')
   for (const id of ['breach_path','bombard_wall']) {

@@ -323,6 +323,12 @@ public final class QueenLedger implements EconomyService {
         energy+=e;
         return true;
     }
+    /** Only the current, synchronously settled read can be reversed before the next command. */
+    public boolean refundEnergy(long amount) {
+        if (amount<=0 || amount>Math.max(0,energyCap-energy)) return false;
+        energy+=amount;
+        return true;
+    }
     public boolean transferIn(long b) {
         require(b > 0);
         if (space() < b) return false;
@@ -375,6 +381,12 @@ public final class QueenLedger implements EconomyService {
         heldB -= b;
         heldE -= e;
         holds.put(t.reservationId(), new Hold(h.key, t, h.b-b, h.e-e, h.settled));
+    }
+    /** A cancelled legacy tail cannot be repriced. Keep only the still-owed product charges. */
+    public void retainPending(BudgetReservation t,long b,long e) {
+        var h=lookup(t);
+        require(h!=null && b>=0 && e>=0 && b<=h.b && e<=h.e);
+        unreserve(t,h.b-b,h.e-e);
     }
     @Override public void settle(BudgetReservation t, ToolOutcome out) {
         var h = lookup(t);

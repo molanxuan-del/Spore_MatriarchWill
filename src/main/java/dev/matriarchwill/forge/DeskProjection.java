@@ -31,6 +31,7 @@ final class DeskProjection {
         boolean ok=result.accepted() && result.error()==null;
         String stage=Boolean.TRUE.equals(result.observed()) ? "observed" : Boolean.TRUE.equals(result.applied())
                 ? "applied" : Boolean.TRUE.equals(result.delivered()) ? "delivered" : result.accepted() ? "accepted" : "unknown";
+        boolean invalidCounts=false;
         if (op.equals("transfer_biomass")) {
             var counts=result.publicResult();
             int sent=count(counts,"in_transit_count"), review=count(counts,"transfer_review_count");
@@ -40,10 +41,10 @@ final class DeskProjection {
                 row.addProperty("transfer_review_count",review);
                 if (review>0) stage="pending_review";
                 else if (sent>0 && ok) stage="in_transit";
-            }
+            } else invalidCounts=counts.has("in_transit_count") || counts.has("transfer_review_count");
             ok &= stage.equals("in_transit");
         }
-        if (result.error()==PublicError.PENDING_REVIEW) stage="pending_review";
+        if (result.error()==PublicError.PENDING_REVIEW && !invalidCounts) stage="pending_review";
         row.addProperty("ok",ok);
         row.addProperty("stage",stage);
         append(timeline,row);

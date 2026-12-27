@@ -62,9 +62,11 @@ public final class MentalDomainScanner {
     // Leave space for the result envelope, page metadata and separators, including maximal ticks and IDs.
     static final int ROW_BYTES = MAX_JSON_BYTES - 1024;
     private record Target(String ref, Object player) {}
-    private record Plan(List<Target> targets, int remaining) {}
+    private record Plan(List<Target> targets, int end) {}
     record Page(JsonObject data, List<String> refs) {}
     private final Map<ToolRequest,Plan> plans = new LinkedHashMap<>();
+    // An empty page may only advance past a revoked identity through an opaque, session-local token.
+    private final Map<String,String> emptyCursors = new LinkedHashMap<>();
     private long planTick = -1;
 
     void endTick() { plans.clear(); }
@@ -84,6 +86,10 @@ public final class MentalDomainScanner {
         boolean single = args.has("target_ref");
         String after = args.has("cursor") ? id(args,"cursor") : "";
         require(!single || after.isEmpty());
+        if (after.matches("mc_[0-9a-f]{24}")) {
+            after = emptyCursors.get(after);
+            if (after == null) return null;
+        }
         Plan plan = plans.remove(c.request());
         if (!quote && plan == null) return null;
         List<Target> candidates = new ArrayList<>();
@@ -96,18 +102,15 @@ public final class MentalDomainScanner {
                 if (player != null) candidates.add(new Target(ref, player));
             }
         } else candidates.addAll(plan.targets);
-        int remaining = plan == null ? 0 : plan.remaining;
-        int bytes = 0;
+        int end = plan == null ? Math.min(limit,candidates.size()) : Math.min(limit,plan.end);
+        int remaining = 0, bytes = 0;
         List<Target> selected = new ArrayList<>();
         var rows = new JsonArray();
         for (int i = 0; i < candidates.size(); i++) {
             Target target = candidates.get(i);
-            if (selected.size() >= limit) {
-                remaining += candidates.size() - i;
-                break;
-            }
             if (!live.contains(target.ref) || plan != null && authorizedPlayer(world,target.ref) != target.player) continue;
-            // At START retain identities only. Even a size probe would read inventory before END.
+            // Pin the START boundary. Recheck the tail for an accurate count, never read its inventory.
+            if (i >= end) { remaining++; continue; }
             if (quote) {
                 selected.add(target);
                 continue;
@@ -116,17 +119,19 @@ public final class MentalDomainScanner {
             if (row == null) continue;
             int size = row.toString().getBytes(StandardCharsets.UTF_8).length + 1;
             if (size > ROW_BYTES - bytes) {
-                remaining += candidates.size() - i;
-                break;
+                if (rows.isEmpty()) return null; // unrepresentable even on a fresh page
+                end = i;
+                remaining++;
+                continue;
             }
             bytes += size;
             rows.add(row);
             selected.add(target);
         }
-        if (single && selected.isEmpty() && remaining == 0) return null;
+        if (single && selected.isEmpty()) return null;
         if (quote) {
-            if (plans.size() >= 128) return null; // never evict another request's same-tick authority
-            plans.put(c.request(), new Plan(List.copyOf(selected), remaining));
+            if (plans.size() >= 128) return null;
+            plans.put(c.request(), new Plan(List.copyOf(candidates),end));
         }
         JsonObject data = new JsonObject();
         if (single && !rows.isEmpty()) data = rows.get(0).getAsJsonObject();
@@ -135,6 +140,12 @@ public final class MentalDomainScanner {
             data.addProperty("truncated", true);
             data.addProperty("remaining", remaining);
             if (!selected.isEmpty()) data.addProperty("next_cursor", selected.get(selected.size()-1).ref);
+            else if (!quote) {
+                String token = "mc_"+UUID.randomUUID().toString().replace("-","").substring(0,24);
+                if (emptyCursors.size()>=128) emptyCursors.remove(emptyCursors.keySet().iterator().next());
+                emptyCursors.put(token,candidates.get(end-1).ref);
+                data.addProperty("next_cursor",token);
+            }
         }
         return new Page(data, selected.stream().map(Target::ref).toList());
     }

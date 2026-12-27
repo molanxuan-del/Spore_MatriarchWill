@@ -89,6 +89,10 @@ public final class BehaviorToolHandler extends MilitaryToolHandlers {
     }
 
     private record Price(long b, long e) {}
+    private static void checkHitCapacity(List<PriorityRule> rules, int limit) {
+        for (var rule : rules) for (var block : rule.conditions())
+            if (block.id().equals("self_hit_count_ge")) require(integer(block.params(),"count") <= limit);
+    }
     private Price price(List<PriorityRule> old, List<PriorityRule> next, GovernanceSnapshot g) {
         if (same(old,next)) return new Price(0,0);
         PricingTier tier = next.size() > Math.max(old.size(),1) ? PricingTier.RULE : PricingTier.TWEAK;
@@ -110,7 +114,8 @@ public final class BehaviorToolHandler extends MilitaryToolHandlers {
         String action = string(a,"action");
         var g = c.governance();
         String species = a.has("species") ? string(a,"species") : null;
-        if (action.equals("list_blocks")) return new Plan(0,0,t -> engine.catalog(species,g.structureGriefMode()));
+        int hitLimit = Math.min(128,g.mindInboxCapacity());
+        if (action.equals("list_blocks")) return new Plan(0,0,t -> engine.catalog(species,g.structureGriefMode(),hitLimit));
         if (action.equals("compare")) {
             check(species==null || engine.known(species),PublicError.NOT_AVAILABLE);
             return new Plan(0,0,t -> engine.access.comparison(a.deepCopy()));
@@ -122,6 +127,7 @@ public final class BehaviorToolHandler extends MilitaryToolHandlers {
             check(engine.known(kind),PublicError.NOT_AVAILABLE);
             require(species == null || species.equals(kind));
             var rules = rules(a,kind,g.structureGriefMode());
+            checkHitCapacity(rules,hitLimit);
             var old = engine.trials.get(unit);
             Price fee = price(old == null || !kind.equals(old.species()) ? List.of() : old.rules(),rules,g);
             return new Plan(fee.b,fee.e,t -> {
@@ -138,10 +144,11 @@ public final class BehaviorToolHandler extends MilitaryToolHandlers {
         boolean create = action.equals("template_create");
         String name = create && !a.has("template_id") ? c.request().requestId() : id(a,"template_id");
         int rev = engine.latest.getOrDefault(name,0);
-        check(create ? rev == 0 && (!a.has("expected_rev") || integer(a,"expected_rev") == 0)
-                : rev > 0 && rev == integer(a,"expected_rev"),PublicError.STALE_ORDER);
         Version current = new Version(name,rev);
         Template old = engine.templates.get(current);
+        if (action.equals("template_update") && old!=null) check(engine.known(old.species()),PublicError.NOT_AVAILABLE);
+        check(create ? rev == 0 && (!a.has("expected_rev") || integer(a,"expected_rev") == 0)
+                : rev > 0 && rev == integer(a,"expected_rev"),PublicError.STALE_ORDER);
         if (action.equals("template_withdraw")) {
             check(!old.withdrawn(),PublicError.STALE_ORDER);
             int stopped = Math.addExact(rev,1);
@@ -168,11 +175,13 @@ public final class BehaviorToolHandler extends MilitaryToolHandlers {
         }
         require(create || action.equals("template_update"));
         String kind = create ? string(a,"species") : old.species();
+        if (create) check(engine.known(kind),PublicError.NOT_AVAILABLE);
         require(species == null || species.equals(kind));
         var pending = installments.get(name);
         var next = a.has("rules") ? rules(a,kind,g.structureGriefMode()) : pending != null ? pending.rules
                 : old == null ? List.<PriorityRule>of() : old.rules();
         require(!next.isEmpty());
+        checkHitCapacity(next,hitLimit);
         check(pending == null || pending.base == rev && pending.species.equals(kind) && same(next,pending.rules),
                 PublicError.STALE_ORDER);
         var prior = old == null ? List.<PriorityRule>of() : old.rules();

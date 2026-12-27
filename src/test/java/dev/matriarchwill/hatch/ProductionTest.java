@@ -156,9 +156,10 @@ public final class ProductionTest implements DeploymentQuoter.Catalog, Productio
         for(int i=0;i<5;i++) production.cradle("cradle"+i,true);
         production.tickStart(1);
         var rows=submit("list","queue_list","").privateResult().getAsJsonArray("queue");
-        assert rows.size()==3 && rows.get(0).getAsJsonObject().get("queue_id").getAsString().equals("other");
-        assert rows.get(0).getAsJsonObject().get("locked").getAsBoolean();
-        assert !rows.get(1).getAsJsonObject().get("locked").getAsBoolean();
+        assert rows.size()==3 && id(rows.get(2).getAsJsonObject(),"queue_id").equals("other");
+        assert flag(rows.get(2).getAsJsonObject(),"locked") && integer(rows.get(2).getAsJsonObject(),"priority")==0;
+        for (int i=0;i<2;i++) assert !flag(rows.get(i).getAsJsonObject(),"locked")
+                && id(rows.get(i).getAsJsonObject(),"queue_id").equals("batch");
         assert !submit("locked","queue_reorder",",'queue_id':'other','new_priority':10").accepted();
         assert submit("cancel","queue_cancel",",'queue_id':'batch'").accepted();
         assert f.ledger.availableB()==118*S && f.ledger.availableE()==18*S;
@@ -286,6 +287,50 @@ public final class ProductionTest implements DeploymentQuoter.Catalog, Productio
         var again=restore(gson.toJsonTree(copy.save()).getAsJsonObject(),wallet);
         again.recordProduct("e1","duplicate","spore:knight",402);
         assert again.deliveries().deliveredCount()==1 && again.save().orders().isEmpty() && wallet.availableB()==112*S;
+    }
+    private void mixedLegacy(boolean custom,boolean killed,boolean cancelFirst) {
+        singleSlot();
+        var config=f.config.toJson();
+        config.keySet().removeAll(Set.of("blind_species_discovery","cost_organ_sinker","cost_organ_sinker_e"));
+        assert config.size()==129;
+        f.config=dev.matriarchwill.config.GovernanceSnapshot.fromJson(config);
+        String area="{'action':'produce','count':2,'species':'spore:knight','placement':"
+                +"{'mode':'area','radius':8,'pos':{'x':10,'y':0,'z':0}}";
+        assert f.call("deploy_and_produce","mixed",area+(custom?",'template_id':'t','template_ver':1":"")+"}").accepted();
+        for(int i=1;i<=400;i++) production.tickStart(i);
+        assert calls==1 && production.queueLength()==1;
+        var gson=new com.google.gson.Gson();
+        var data=gson.toJsonTree(production.save()).getAsJsonObject();
+        var plan=object(object(object(data,"orders"),"mixed"),"plan");
+        plan.keySet().removeAll(Set.of("radius","center","local"));
+        object(object(plan,"price"),"details").remove("radius");
+        var wallet=new dev.matriarchwill.economy.QueenLedger(f.registry,()->f.config,f.ledger.save());
+        var copy=restore(data,wallet);
+        for(int i=401;i<=810;i++) copy.tickStart(i);
+        assert calls==1 && copy.needsReview("mixed") && copy.beforeProduct("e1","spore:knight",custom);
+        for (int step=0;step<2;step++) {
+            if (cancelFirst==(step==0)) {
+                var cancel=parse("{'action':'queue_cancel','queue_id':'mixed'}".replace((char)39,(char)34));
+                var result=copy.submit(f.context("deploy_and_produce","cancel",cancel),cancel,
+                        new dev.matriarchwill.core.Envelope.BudgetReservation("cancel","cancel",0,0,2000),null);
+                assert result.accepted() && integer(result.privateResult(),"cancelled_lines")==1;
+                assert integer(result.privateResult(),"native_carriers_kept")==(cancelFirst?1:0);
+                assert copy.queueLength()==0 && !copy.needsReview("mixed");
+                assert wallet.biomass()-wallet.availableB()==(custom&&cancelFirst?20*S:0);
+                assert wallet.energy()-wallet.availableE()==(custom&&cancelFirst?6*S:0);
+            } else {
+                if (killed) copy.recordCarrierLost("e1",true);
+                else copy.recordProduct("e1","child","spore:knight",811);
+                assert copy.deliveries().deliveredCount()==(killed?0:1) && copy.deliveries().failedCount()==(killed?1:0);
+            }
+            wallet=new dev.matriarchwill.economy.QueenLedger(f.registry,()->f.config,wallet.save());
+            copy=restore(gson.toJsonTree(copy.save()).getAsJsonObject(),wallet);
+        }
+        copy.recordCarrierLost("e1",true);
+        copy.recordProduct("e1","duplicate","spore:knight",812);
+        assert calls==1 && copy.save().orders().isEmpty() && wallet.save().holds().isEmpty();
+        assert wallet.biomass()==(custom&&!killed?88:108)*S && wallet.energy()==(custom&&!killed?10:16)*S;
+        assert binds==(custom&&!killed?1:0) && locked.getOrDefault("mixed",0)==0;
     }
     private void paused() {
         assert submit("running","produce",",'species':'spore:inf_human'").accepted();
@@ -534,24 +579,70 @@ public final class ProductionTest implements DeploymentQuoter.Catalog, Productio
         restored.restore(gson.fromJson(gson.toJson(children.save()),HatchOrders.State.class));
         assert restored.shellReceipts().size()==1 && restored.natural("a").orElseThrow().worker().equals("worker");
     }
+    private void queuePages() {
+        assert f.ledger.transferIn(500*S);
+        for (String id : List.of("w","z","b","a"))
+            assert submit(id,"produce",",'species':'spore:inf_human','count':32").accepted();
+        var records=production.deliveries();
+        for (int i=101;i>=1;i--) {
+            assert records.register("order","c"+i);
+            records.review("c"+i,"uuid"+i,"p"+i,"spore:knight","binding_pending");
+        }
+        Set<String> keys=new LinkedHashSet<>();
+        int page=0;
+        String after="";
+        do {
+            var data=submit("page"+(++page),"queue_list",after).privateResult();
+            var waiting=data.getAsJsonArray("queue");
+            var reviews=data.getAsJsonArray("product_reviews");
+            assert waiting.size()+reviews.size()==(page<3?100:29);
+            for (var item:waiting) {
+                var row=item.getAsJsonObject();
+                assert keys.add(id(row,"queue_id")+"/"+integer(row,"line"));
+            }
+            for (var item:reviews) assert keys.add(id(item.getAsJsonObject(),"carrier_ref"));
+            assert integer(data,"remaining")==229-keys.size();
+            if (page==1) {
+                assert keys.iterator().next().equals("a/1");
+                assert submit("offset","queue_list",",'cursor':'100','limit':1").privateResult()
+                        .getAsJsonArray("queue").get(0).getAsJsonObject().get("line").getAsInt()==5;
+                assert submit("priority","queue_reorder",",'queue_id':'z','new_priority':0").accepted();
+            }
+            after=data.has("next_cursor")?",'cursor':'"+string(data,"next_cursor")+"'":"";
+        } while (!after.isEmpty());
+        assert page==3 && keys.size()==229 && keys.contains("z/32") && keys.contains("c101");
+        assert !submit("overflow","queue_list",",'limit':101").accepted();
+        System.out.println("PASS A04 128 queue lines and 101 product reviews, stable 100/100/29 after reorder");
+    }
     private void deferredBinding(boolean pause) {
         assert submit("held","produce",",'species':'spore:knight','template_id':'t','template_ver':1").accepted();
         for(int tick=1;tick<=400;tick++) production.tickStart(tick);
         if (pause) production.pause();
         else refuseBind=true;
         assert production.beforeProduct("e1","spore:knight",true);
-        production.recordProduct("e1","uuid","child","spore:knight",401);
+        String uuid=UUID.randomUUID().toString();
+        production.recordProduct("e1",uuid,"child","spore:knight",401);
         production.recordCarrierFailed("e1","discarded");
         assert production.needsReview("held") && locked.get("held")==1 && binds==0;
         assert f.ledger.biomass()==112*S && f.ledger.availableB()==92*S && f.ledger.availableE()==12*S;
         assert !production.beforeProduct("e1","spore:knight",true);
-        production.resume();
+        if (pause) for (int tick=402;tick<1700;tick++) production.tickStart(tick);
+        var restored=restore(new com.google.gson.Gson().toJsonTree(production.save()).getAsJsonObject(),f.ledger);
+        assert restored.deliveries().reviewedIdentities().equals(Set.of(uuid,"child"));
+        restored.resume();
         refuseBind=false;
-        assert production.reconcileProduct("held","e1","uuid","child","spore:knight");
-        assert !production.needsReview("held") && binds==1 && f.ledger.biomass()==92*S;
-        assert !production.beforeProduct("e1","spore:knight",true);
+        assert !restored.reconcileProduct("held","e1",uuid,"other","spore:knight");
+        assert !restored.reconcileProduct("held","e1","other","child","spore:knight");
+        assert restored.reconcileProduct("held","e1",uuid,"child","spore:knight");
+        assert !restored.needsReview("held") && binds==1 && f.ledger.biomass()==92*S;
+        assert !restored.beforeProduct("e1","spore:knight",true) && restored.deliveries().reviewedIdentities().isEmpty();
+        if (pause) System.out.println("PASS E10 paused birth + 1298 ticks unloaded, UUID and alias roots, reload and one binding");
     }
     public static void main(String[] args) throws Exception {
+        new ProductionTest().queuePages();
+        for (boolean custom:List.of(true,false)) for (boolean killed:List.of(true,false))
+            for (boolean first:List.of(true,false)) new ProductionTest().mixedLegacy(custom,killed,first);
+        System.out.println("PASS E03 129-key mixed area, 8 combinations of cancel/birth/death/template and two reloads");
         new ProductionTest().deferredBinding(true);
         new ProductionTest().deferredBinding(false);
         for (int cap:new int[]{0,1,6}) {

@@ -1,4 +1,26 @@
 const publicOps=new Set(typeof module==='undefined'?browserOps:require('../shared/tools-manifest.json').tools.map(x=>x.op))
+// Counts describe one batch only. No count means unknown, never borrow totals from the live desk.
+function transferEvent(counts,stage,ok,error) {
+  const {in_transit_count:sent,transfer_review_count:review}=counts
+  const unknown={stage:'unknown',ok:false}
+  const supplied=Object.hasOwn(counts,'in_transit_count')||Object.hasOwn(counts,'transfer_review_count')
+  const valid=[sent,review].every(n=>Number.isInteger(n)&&n>=0)&&sent+review<=10
+  if ((supplied&&!valid)||(error&&error!=='pending_review')) return unknown
+  const pending=error==='pending_review'||stage==='pending_review'||review>0
+  const confirmed=ok===true&&stage==='in_transit'&&sent>0&&!pending
+  if (!pending&&!confirmed&&sent>0) return unknown
+  return {stage:pending?'pending_review':confirmed?'in_transit':'unknown',ok:confirmed,
+    ...(valid?{in_transit_count:sent,transfer_review_count:review}:{})}
+}
+function eventFrame(snapshot,event) {
+  const {in_transit_count,transfer_review_count,...panel}=snapshot
+  if (in_transit_count!==undefined||transfer_review_count!==undefined) {
+    panel.balance={...panel.balance}
+    if (in_transit_count!==undefined) panel.balance.in_transit_count=in_transit_count
+    if (transfer_review_count!==undefined) panel.balance.transfer_review_count=transfer_review_count
+  }
+  return {...panel,...event}
+}
 function project(row) {
   const numeric = new Set(('tick rounds_fired blocked_count arrived_count in_position_count heat heat_cap cooling_per_sec vault_b vault_reserved_b vault_cap_b energy energy_cap energy_reserved energy_regen_per_sec surviving_tendril_groups close_ready_tick native_per_sec mind_bonus_per_sec chest_open_bonus_per_sec total_per_sec balance_b reserved_b available_b amount_b vault_delta_b mind_delta_b direct_used direct_cap direct_free count tier rev version frozen_members accepted_count delivered_count applied_count observed_count unknown_count online_minds active_hatch_slots max_hatch_slots hatch_queue_len active_cradles suspended_cradles cradle_energy_upkeep_per_min refunded_b freed_energy_upkeep_per_min in_transit_count transfer_review_count in_transit_b relay_transfer_count vault_inbound_b distance_blocks path_blocks loss_ratio relay_hops start_tick arrive_tick origin_debited_b distance_loss_b net_deliver_b destination_credited_b abort_loss_b refund_b origin_refunded_b pending_refund_b pending_refund_count local_debited_b vault_credited_b').split(' '))
   const groups = new Set('balance production last_tribute cooling_breakdown minds transfers forces tiers orders templates blocks registries tools vent_heat tendrils'.split(' '))
@@ -34,17 +56,14 @@ function project(row) {
       if(k==='block_ref' && /^[a-z][a-z0-9_]{0,30}$/.test(v) && !/key|auth|private|session|skill|secret|token|bearer|uuid|images|^sk_|[a-f0-9]{20}/i.test(v)) out[k]=v
     }
     if (out.op==='transfer_biomass') {
-      if (obj.error==='pending_review'||out.stage==='pending_review'||Number(out.transfer_review_count)>0) {
-        out.stage='pending_review'
-        out.ok=false
-      } else if (out.stage==='in_transit' && !(Number(out.in_transit_count)>0)) {
-        out.stage='unknown'
-        out.ok=false
-      }
+      delete out.in_transit_count
+      delete out.transfer_review_count
+      Object.assign(out,transferEvent(obj,out.stage,out.ok,obj.error))
     }
     return out
   }
-  return {...clean(row),...clean(row?.panels)}
+  const event=clean(row), panel=clean(row?.panels)
+  return event.op||event.event?eventFrame(panel,event):{...event,...panel}
 }
 // Desk snapshots own the Java timeline. Interleave local events without projecting their payloads.
 function mergeFrame(previous,row) {
@@ -65,15 +84,21 @@ function mergeFrame(previous,row) {
     const {tick,op,stage,ok,event,in_transit_count,transfer_review_count}=next
     // A synchronous Java result may already be represented by the same desk snapshot.
     if(!next.tools?.some?.(x=>key(x)===key(next)))
-      tools.push({tick,op,stage,ok,event,in_transit_count,transfer_review_count})
+      tools.push({tick,op,stage,ok,event,...(in_transit_count===undefined?{}:{in_transit_count,transfer_review_count})})
   }
   const byTick=x=>/^\d{1,19}$/.test(x.tick)?BigInt(x.tick):0n
   tools.sort((a,b)=>Number(byTick(a)-byTick(b)))
   const base=snapshot?next:{...previous,tick:next.tick??previous.tick}
-  return {...base,tools:tools.slice(-200)}
+  const result={...base,tools:tools.slice(-200)}
+  if (base.op || base.event) for (const k of ['op','event','stage','ok','in_transit_count','transfer_review_count']) delete result[k]
+  return result
 }
 function describe(input) {
   const p=project(input), b={...p,...p.balance,...p.production,...p.vent_heat}, c=b.cooling_breakdown||{}
+  if (p.op==='transfer_biomass') {
+    b.in_transit_count=p.balance?.in_transit_count
+    b.transfer_review_count=p.balance?.transfer_review_count
+  }
   const show=v=>v===undefined?'—':v===true?'是':v===false?'否':String(v)
   const points=v=>v===undefined?'—':(Number(v)/120000).toLocaleString('zh-CN',{maximumFractionDigits:5})
   const rows=(xs,fn)=>Array.isArray(xs)&&xs.length?xs.map(fn):['未上报']
@@ -129,4 +154,4 @@ function describe(input) {
     ['工具时间线',...rows(p.tools??(p.op?[p]:[]),toolLine)]
   ]
 }
-if(typeof module!=='undefined') module.exports={project,describe,mergeFrame}
+if(typeof module!=='undefined') module.exports={project,describe,mergeFrame,eventFrame,transferEvent}

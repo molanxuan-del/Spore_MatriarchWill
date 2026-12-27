@@ -57,7 +57,7 @@ public final class VisionDesk implements VisionService, AutoCloseable {
             catch (IOException ignored) { /* no further use */ }
         }
     }
-    private record Check(Binding binding, CompletableFuture<Prepared> pending) {}
+    private record Check(Binding binding, CompletableFuture<Prepared> pending, CompletableFuture<Boolean> heartbeat) {}
     public interface Renderer {
         boolean available();
         boolean submit(Job job);
@@ -144,10 +144,15 @@ public final class VisionDesk implements VisionService, AutoCloseable {
         if ((mode == RendererMode.AUTO || mode == RendererMode.LOCAL_CLIENT)
                 && local != null && local.available()) return local;
         if ((mode == RendererMode.AUTO || mode == RendererMode.EXTERNAL)
-                && external != null && externalOnline) return external;
+                && external != null && externalOnline
+                && (!(external instanceof ExternalRendererBridge bridge) || bridge.current())) return external;
         return null;
     }
     @Override public boolean rendererAvailable() { return provider(governance.current()) != null; }
+    public boolean rendererAvailable(String image) {
+        Frame frame=frames.get(image);
+        return frame!=null && frame.renderer==provider(governance.current());
+    }
     public String rendererStatus() {
         Renderer current = provider(governance.current());
         return current == null ? "unavailable" : current == local ? "local_client" : "external";
@@ -162,9 +167,12 @@ public final class VisionDesk implements VisionService, AutoCloseable {
         if (!delivered) return true;
         if (!f.read || readable(image, now) != f || f.check == null) return false;
         if (!f.check.binding.request.equals(requestId)) return false;
-        boolean valid = ready(f, requestId, now) && publish(f);
-        clearCheck(f);
-        return valid;
+        try {
+            if (!ready(f,requestId,now)) return false;
+            validate(f,f.check,now);
+            return true;
+        } catch (ProtocolException denied) { return false; }
+        finally { clearCheck(f); }
     }
     /** When there is no renderer the pipeline still distinguishes an authorized retry from a revoked one. */
     public boolean replayAuthorized(String image, long now, boolean delivered) {
@@ -228,10 +236,6 @@ public final class VisionDesk implements VisionService, AutoCloseable {
         for (Frame frame : List.copyOf(frames.values())) {
             if (now >= frame.expires || !authorized(frame)) {
                 discard(frame);
-            } else if (frame.published && !frame.read) {
-                // A later pipeline gate aborted the settlement and never ran the read marker.
-                frame.published = false;
-                io.execute(() -> cleanup(images.resolve(frame.job.imageId() + ".png")));
             } else if (frame.readyAt >= 0 && frame.readyAt < now) {
                 clearCheck(frame);
             } else if (frame.captured < 0) {
@@ -361,25 +365,41 @@ public final class VisionDesk implements VisionService, AutoCloseable {
      * True means the normal quote path can now accept or reject it on this tick. */
     public boolean prepareRead(String image, String requestId, long now) {
         Frame f = readable(image, now);
-        if (f == null || provider(governance.current()) != f.renderer) return true;
+        if (f == null || provider(governance.current()) != f.renderer) {
+            cancelRead(image,requestId);
+            return true;
+        }
         Binding binding = new Binding(scopes.sessionEpoch(), image, requestId, f.digest, f.captured, f.read);
         if (f.check != null && f.check.binding.equals(binding) && (f.readyAt < 0 || f.readyAt == now)) {
             if (!f.check.pending.isDone()) return false;
+            // A writer may have backdated the heartbeat after sealing. Require a fresh I/O sample.
+            if (f.renderer==external && f.check.pending.getNow(null)!=null) {
+                if (f.check.heartbeat==null) {
+                    f.check=new Check(binding,f.check.pending,async(external::available,false));
+                    return false;
+                }
+                if (!f.check.heartbeat.isDone()) return false;
+                if (!f.check.heartbeat.getNow(false)) externalOnline=false;
+            }
             f.readyAt = now;
             return true;
         }
         if (f.check != null && !f.check.pending.isDone()) return false;
         clearCheck(f);
-        f.check = new Check(binding, async(() -> preflight(f, binding), null));
+        f.check = new Check(binding, async(() -> preflight(f, binding), null),null);
         return false;
+    }
+
+    void cancelRead(String image,String request) {
+        Frame frame=frames.get(image);
+        if (frame!=null && frame.check!=null && frame.check.binding.request.equals(request)) clearCheck(frame);
     }
 
     private void clearCheck(Frame f) {
         Check check = f.check;
         f.check = null;
         f.readyAt = -1;
-        if (check != null && !check.binding.repeat) io.execute(() -> {
-            Prepared p = check.pending.getNow(null);
+        if (check != null && !check.binding.repeat) check.pending.thenAccept(p -> {
             if (p != null) {
                 p.release();
                 cleanup(p.file);
@@ -435,37 +455,56 @@ public final class VisionDesk implements VisionService, AutoCloseable {
                         f.digest, f.captured, f.read)) && f.readyAt == now && f.check.pending.getNow(null) != null;
     }
 
-    /** Only bounded metadata checks and a same-volume rename on the server, never a PNG scan. */
-    private boolean publish(Frame f) {
-        Prepared p = f.check.pending.getNow(null);
+    /** No bytes leave the sealed spool during validation. Check identity before renderer status. */
+    private void validate(Frame f,Check check,long now) {
+        if (f.check!=check || f.revoked || readable(f.job.imageId(),now)!=f || f.readyAt!=now)
+            throw new ProtocolException(PublicError.NOT_AVAILABLE);
+        if (provider(governance.current())!=f.renderer)
+            throw new ProtocolException(PublicError.RENDERER_UNAVAILABLE);
+        Prepared p=check.pending.getNow(null);
+        try {
+            if (p!=null && Files.isDirectory(spool,NOFOLLOW_LINKS) && Files.isDirectory(images,NOFOLLOW_LINKS)
+                    && p.source.equals(Stamp.of(f.job.output())) && p.verified.equals(Stamp.of(p.file))
+                    && (check.binding.repeat || p.sealed!=null && p.sealed.isOpen()
+                    && Files.notExists(images.resolve(f.job.imageId()+".png"),NOFOLLOW_LINKS))) return;
+        } catch (IOException | SecurityException unavailable) { /* reject before any publication */ }
+        throw new ProtocolException(PublicError.NOT_AVAILABLE);
+    }
+
+    /** Heat, ledger and read marker have all committed. A failure here reverses only this read. */
+    private void publish(Frame f,Check check,long now) {
+        validate(f,check,now);
+        if (check.binding.repeat) { clearCheck(f); return; }
+        Prepared p=check.pending.getNow(null);
         Path dest = images.resolve(f.job.imageId() + ".png");
         boolean moved = false;
         try {
-            if (p == null || !Files.isDirectory(spool, NOFOLLOW_LINKS) || !Files.isDirectory(images, NOFOLLOW_LINKS)
-                    || !p.source.equals(Stamp.of(f.job.output())) || !p.verified.equals(Stamp.of(p.file))) return false;
-            if (!f.read) {
-                Files.move(p.file, dest);
-                moved = true;
+            try {
+                Files.move(p.file,dest,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                if (!Files.getFileStore(p.file).equals(Files.getFileStore(images))) throw unsupported;
+                Files.move(p.file,dest,StandardCopyOption.REPLACE_EXISTING);
             }
-            if (p.verified.equals(Stamp.of(dest)) && p.source.equals(Stamp.of(f.job.output())) && authorized(f)) {
-                f.published = true;
-                return true;
-            }
-        } catch (IOException | RuntimeException unavailable) { /* rejected before any charge */ }
-        finally { if (p != null) p.release(); }
-        if (moved) cleanup(dest);
-        return false;
+            moved=true;
+            if (!p.verified.equals(Stamp.of(dest))) throw new IOException("changed frame");
+            f.published=true;
+        } catch (IOException | RuntimeException unavailable) {
+            if (moved) cleanup(dest);
+            throw new ProtocolException(PublicError.NOT_AVAILABLE);
+        } finally { clearCheck(f); }
     }
 
     JsonObject deliver(Frame f, ToolContext ctx) {
         String requestId = ctx.request().requestId();
         long now = ctx.nowTick();
         if (!ready(f, requestId, now) || readable(f.job.imageId(), now) != f) return null;
-        if (!ctx.stageDelivery(() -> {
-            boolean delivered = ready(f, requestId, now) && readable(f.job.imageId(), now) == f && publish(f);
-            clearCheck(f);
-            return delivered;
-        })) return null;
+        Check check=f.check;
+        try {
+            ctx.stageDelivery(() -> validate(f,check,now), () -> publish(f,check,now), () -> {
+                f.read=check.binding.repeat;
+                if (f.check==check) clearCheck(f);
+            });
+        } catch (ProtocolException denied) { return null; }
         String image = f.job.imageId();
         JsonObject out = new JsonObject();
         out.addProperty("image_id", image);

@@ -19,7 +19,7 @@ public final class DefaultBehaviorBlocks {
     public static void register(BehaviorBlockRegistry r) {
         condition(r,"self_hp_lt",SELF_HP,"value:n ratio?:b");
         condition(r,"self_net_hp_loss_ge",NET_HP_LOSS,"window_ticks:i:1:200 ratio_or_hp:n");
-        condition(r,"self_hit_count_ge",SELF_DAMAGE_EVENT,"window_ticks:i:1:200 count:i:1");
+        condition(r,"self_hit_count_ge",SELF_DAMAGE_EVENT,"window_ticks:i:1:200 count:i:1:128");
         condition(r,"self_state_is",SELF_STATE,"flag:on_ground|in_water|on_fire|ability_ready");
         condition(r,"self_dist_from_rally_gt",SELF_POS,"rally_ref:s blocks:n");
         condition(r,"visible_target_dist_in",VISIBLE_TARGET,"min?:n max?:n");

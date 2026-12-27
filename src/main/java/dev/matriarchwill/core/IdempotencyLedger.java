@@ -190,9 +190,9 @@ public final class IdempotencyLedger {
         var data = new JsonObject();
         var receipts = new JsonArray();
         tickets.forEach((key, entry) -> {
+            if (temporary.contains(key)) return; // session-only, never serialize free read bodies
             var row = row(key);
             row.addProperty("fingerprint", entry.fingerprint);
-            if (temporary.contains(key)) row.addProperty("temporary", true);
             if (entry.pruned) row.addProperty("pruned", true);
             row.add("result", entry.pruned ? entry.result.toPublicJson() : entry.result.toJson());
             receipts.add(row);

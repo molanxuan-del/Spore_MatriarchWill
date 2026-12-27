@@ -124,7 +124,26 @@ public final class BidirectionalTransferService {
         this.ledger = ledger;
     }
     long inboundVault() { return inboundVault; }
-    public State save() { return new State(serial,List.copyOf(pending.values()),List.copyOf(closed),uncertain,List.copyOf(refunds.values()),debits,reviews); }
+    public State save() {
+        trimReplay();
+        return new State(serial,List.copyOf(pending.values()),List.copyOf(closed),uncertain,List.copyOf(refunds.values()),debits,reviews);
+    }
+    // The core ledger owns permanent paid fingerprints. Keep local payloads only while a leg is live or in recent history.
+    private void trimReplay() {
+        if (replay.isEmpty()) return;
+        var recent=new HashSet<String>();
+        closed.forEach(r -> recent.add(r.shipment.transferId));
+        replay.values().removeIf(receipt -> {
+            if (receipt.result.has("pending_review")) return false;
+            for (var item:receipt.result.getAsJsonArray("results")) {
+                var row=item.getAsJsonObject();
+                if (!row.has("transfer_id")) continue;
+                String ref=id(row,"transfer_id");
+                if (pending.containsKey(ref) || refunds.containsKey(ref) || recent.contains(ref)) return false;
+            }
+            return true;
+        });
+    }
     void restore(State state) {
         require(pending.isEmpty() && closed.isEmpty());
         serial=state.serial;
@@ -278,7 +297,7 @@ public final class BidirectionalTransferService {
             out.addProperty("pending_review",true);
             reviews.add(new ReviewReceipt(key,args.deepCopy(),out.deepCopy()));
         } else out.addProperty("total_conserved",beforeBatch.equals(balances(sources).add(BigInteger.valueOf(sent))));
-        replay.put(key,new Receipt(args.deepCopy(),out.deepCopy()));
+        if (sent>0 || review) replay.put(key,new Receipt(args.deepCopy(),out.deepCopy()));
         return out;
     }
     private long space(String ref) {
@@ -326,6 +345,8 @@ public final class BidirectionalTransferService {
             iterator.remove();
             payRefund(new Settlement(s,aborted,now,refund,refund),now);
         }
+        closed.removeIf(r -> now-r.tick>=1200);
+        trimReplay();
     }
     private void payRefund(Settlement r,long now) {
         var s=r.shipment;

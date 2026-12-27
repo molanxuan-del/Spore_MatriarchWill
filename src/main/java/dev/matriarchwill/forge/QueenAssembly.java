@@ -51,6 +51,7 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
     int publicationErrors() { return publicationErrors; }
     private final Set<String> listed = new HashSet<>();
     private final Map<String,Deque<Event>> recent = new HashMap<>();
+    private final Map<String,Deque<Event>> wounds = new HashMap<>();
     private final Set<String> priorOnline = new HashSet<>();
     private SporeCoolingController.Saved suspended;
     private boolean closed;
@@ -185,6 +186,7 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
         priorOnline.clear();
         priorOnline.addAll(minds.onlineRefs());
         recent.entrySet().removeIf(entry -> perception.ally(entry.getKey()).isEmpty());
+        wounds.keySet().retainAll(recent.keySet());
         contactBursts.keySet().removeIf(node -> !minds.online(node));
     }
     @Override public void evaluate(long tick) {
@@ -217,6 +219,7 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
         listed.forEach(core.overview()::revoke);
         listed.clear();
         recent.clear();
+        wounds.clear();
     }
     @Override public void close() {
         if (closed) return;
@@ -252,14 +255,23 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
             }
             feedback.firstReceipt(node,world.now);
         }
-        var queue = recent.computeIfAbsent(e.sourceRef(), key -> new ArrayDeque<>());
-        while (queue.size() >= Math.min(128,config.current().mindInboxCapacity())) queue.removeFirst();
-        queue.addLast(e);
+        remember(recent,e);
+        // Vibration and contact bursts must not evict paid hit-count evidence.
+        if (e.kind().equals("damage")) remember(wounds,e);
         return true;
     }
+    private void remember(Map<String,Deque<Event>> history, Event e) {
+        var queue = history.computeIfAbsent(e.sourceRef(), key -> new ArrayDeque<>());
+        while (queue.size() >= Math.min(128,config.current().mindInboxCapacity())) queue.removeFirst();
+        queue.addLast(e);
+    }
     List<Event> recent(String ref) {
-        var entries = recent.get(ref);
-        return entries == null ? List.of() : entries.stream().filter(e -> world.now-e.seenTick() < 200).toList();
+        return window(recent.get(ref));
+    }
+    private List<Event> window(Deque<Event> entries) {
+        if (entries==null) return List.of();
+        while (entries.size()>Math.min(128,config.current().mindInboxCapacity())) entries.removeFirst();
+        return entries.stream().filter(e -> world.now-e.seenTick() < 200).toList();
     }
     void sampleSight(String observer,String target) {
         sight.sample(observer,target,world.now,perception.authorized(observer,SensoryChannel.SEE_THROUGH)
@@ -268,27 +280,27 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
     RuleEvalContext ruleContext(String ref, JsonObject facts) {
         var channels = EnumSet.noneOf(SensoryChannel.class);
         for (var c : SensoryChannel.values()) if (perception.authorized(ref,c)) channels.add(c);
-        var entries = recent(ref);
         var hits = new JsonArray();
         var losses = new JsonArray();
         var contacts = new JsonArray();
-        for (Event event : entries) {
+        if (channels.contains(SensoryChannel.SELF_DAMAGE_EVENT)) for (Event event : window(wounds.get(ref))) {
             var age = new JsonObject();
             age.addProperty("age",world.now - event.seenTick());
             var data = event.payload();
-            if (event.kind().equals("damage") && channels.contains(SensoryChannel.SELF_DAMAGE_EVENT)) {
-                hits.add(age);
-                if (data.has("net_hp_loss")) {
-                    var loss = age.deepCopy();
-                    loss.add("loss",data.get("net_hp_loss"));
-                    losses.add(loss);
-                }
+            hits.add(age);
+            if (data.has("net_hp_loss")) {
+                var loss = age.deepCopy();
+                loss.add("loss",data.get("net_hp_loss"));
+                losses.add(loss);
             }
-            if (event.kind().equals("block_contact") && channels.contains(SensoryChannel.BLOCK_CONTACT)) {
-                contacts.add(age);
-                facts.add("outcome",data.get("outcome"));
-                facts.add("coarse_hardness",data.get("coarse_hardness"));
-            }
+        }
+        if (channels.contains(SensoryChannel.BLOCK_CONTACT)) for (Event event : recent(ref)) {
+            if (!event.kind().equals("block_contact")) continue;
+            var age = new JsonObject();
+            age.addProperty("age",world.now - event.seenTick());
+            contacts.add(age);
+            facts.add("outcome",event.payload().get("outcome"));
+            facts.add("coarse_hardness",event.payload().get("coarse_hardness"));
         }
         facts.add("hits",hits);
         facts.add("losses",losses);
@@ -325,7 +337,7 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
             if (filter.has("unit_ref") && !key.equals(id(filter,"unit_ref"))
                     || filter.has("species") && !world.species(key).equals(string(filter,"species"))
                     || !perception.authorized(key,SensoryChannel.NET_HP_LOSS)) continue;
-            var events = recent(key).stream().filter(e -> e.kind().equals("damage") && e.payload().has("net_hp_loss")).toList();
+            var events = window(wounds.get(key)).stream().filter(e -> e.payload().has("net_hp_loss")).toList();
             if (events.isEmpty()) continue;
             var row = new JsonObject();
             row.addProperty("unit_ref",key);

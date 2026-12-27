@@ -5,6 +5,26 @@ const read=f=>readFileSync(new URL(f,import.meta.url),'utf8').replaceAll('\r\n',
 const sample=readDeskPanels(read('sample-replay.jsonl'))
 const lines=describe(sample).flat().join(' ')
 assert.equal(describe(sample).length,8)
+for (const [sent,review] of [[9,9],[10,1],[1,-1],[0.5,0],[2,'1'],[null,0],[1,undefined]]) {
+  const event={op:'transfer_biomass',stage:'pending_review',ok:true,in_transit_count:sent,transfer_review_count:review}
+  for (const frame of [event,{panels:{tools:[event]}}]) {
+    const row=readDeskPanels(frame).tools[0]
+    assert.equal(row.stage,'unknown')
+    assert.equal(row.ok,false)
+    assert(!Object.hasOwn(row,'in_transit_count')&&!Object.hasOwn(row,'transfer_review_count'))
+  }
+}
+const denied={tick:'5',op:'transfer_biomass',stage:'unknown',ok:false,error:'budget_limit'}
+const totals={in_transit_count:3,transfer_review_count:0}
+for (const input of [{...denied,panels:totals},{...denied,balance:totals},
+  [JSON.stringify({tick:'5',panels:totals}),JSON.stringify(denied)].join('\n')]) {
+  const panel=readDeskPanels(input)
+  assert.equal(panel.tools[0].stage,'unknown')
+  assert(!Object.hasOwn(panel.tools[0],'in_transit_count'))
+  assert.match(describe(panel).flat().join(' '),/在途 3 笔/)
+  assert.doesNotMatch(describe(panel).at(-1)[1],/已发出 3/)
+}
+assert.equal(readDeskPanels({...denied,error:'pending_review'}).tools[0].stage,'pending_review')
 for (const [sent,review] of [[0,1],[2,1],[2,0]]) {
   const event={tick:'5',op:'transfer_biomass',stage:'in_transit',ok:true,
     in_transit_count:sent,transfer_review_count:review,private_result:{secret:'redact'}}

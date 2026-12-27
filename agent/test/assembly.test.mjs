@@ -2,10 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createHash } from 'node:crypto'
-import { spawn } from 'node:child_process'
-import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { spawn, execFileSync } from 'node:child_process'
+import { mkdir, readdir, readFile, rename, stat, utimes, writeFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
-import { delimiter, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
 import { publish, readJson } from '../files.mjs'
 import { readSession, active, BridgeClient } from '../bridge-client.mjs'
@@ -222,14 +222,25 @@ test('Pi and Java agree on bound production, live camera, local principal and ta
 
 // Observe the sealed private copy, then take the source away before the next admission tick.
 // Waiting for images/*.png here would test a post-delivery loss, not the preflight race.
-for (const ms of [50, 100]) test('R30 real file bridge, ' + ms + 'ms removal after preflight', {
+for (const ms of [50, 100]) for (const heartbeat of [false,true]) test(
+  'R30 real file bridge, ' + ms + (heartbeat ? 'ms heartbeat expiry and revocation' : 'ms removal after preflight'), {
   skip: !(java && gson) && 'Set MW_TEST_JAVA and MW_TEST_GSON', timeout: 30000
 }, async t => {
   const world = await temp()
   const classes = process.env.MW_TEST_CLASSES ?? join(root, 'build-work/lane-i/classes')
-  const child = spawn(java, ['-XX:-UsePerfData', '-ea', '-cp', [classes, gson, root].join(delimiter),
-    'dev.matriarchwill.forge.CoreDriver', '--world', world, '--tick-ms', String(ms), '--ticks', '48'],
-  { cwd: work, windowsHide: true, stdio: ['ignore', 'inherit', 'inherit'] })
+  const cp = [classes,gson,root].join(delimiter)
+  let host = ['-cp',cp,'dev.matriarchwill.forge.CoreDriver','--world',world,'--tick-ms',String(ms),'--ticks','48']
+  if (heartbeat) {
+    const fixtures = process.env.MW_TEST_SUPPLY_SOURCE ? dirname(process.env.MW_TEST_SUPPLY_SOURCE)
+      : join(root,'src/test/java/dev/matriarchwill/forge')
+    const source = process.env.MW_TEST_R30_SOURCE ?? join(fixtures,'R30BridgeHost.java')
+    const javac = join(dirname(java),process.platform==='win32'?'javac.exe':'javac')
+    // Only the test host is compiled. The file bridge, renderer, ticker and service graph come from the tested artifact.
+    execFileSync(javac,['-J-XX:-UsePerfData','--release','17','-encoding','UTF-8','-proc:none','-cp',cp,'-d',world,source],
+      {cwd:world,windowsHide:true,timeout:20000})
+    host = ['-cp',world+delimiter+cp,'dev.matriarchwill.forge.R30BridgeHost',world,String(ms)]
+  }
+  const child = spawn(java,['-XX:-UsePerfData','-ea',...host],{cwd:work,windowsHide:true,stdio:['ignore','inherit','inherit']})
   const exit = once(child, 'exit')
   t.after(() => { if (child.exitCode === null) child.kill() })
   const session = await until(async () => {
@@ -237,7 +248,7 @@ for (const ms of [50, 100]) test('R30 real file bridge, ' + ms + 'ms removal aft
     return active(h) && h
   })
   const manifest = loadManifest()
-  const bridge = new BridgeClient(world, session, { manifestHash: manifest.sha256, timeoutMs: 5000 })
+  const bridge = new BridgeClient(world, session, { manifestHash: manifest.sha256, timeoutMs: 12000 })
   const renderer = join(bridge.root, 'renderer_bridge')
   await mkdir(renderer)
   const pulse = () => writeFile(join(renderer, 'heartbeat'), 'alive')
@@ -263,19 +274,42 @@ for (const ms of [50, 100]) test('R30 real file bridge, ' + ms + 'ms removal aft
   const source = join(spool, image_id + '.png')
   const dest = join(bridge.dir, 'images', image_id + '.png')
   const part = async () => (await readdir(spool)).find(name => /^read-.*\.part$/.test(name))
-  for (const fault of ['move', 'crc', 'swap']) {
+  for (const fault of heartbeat ? ['injected','natural','revoked'] : ['move', 'crc', 'swap']) {
     await pulse()
     await until(async () => !await part())
+    await until(async () => (await bridge.verifySession()).renderer_status === 'external')
+    const beat = join(renderer,'heartbeat')
+    const expires = (await stat(beat)).mtimeMs + 5000
+    // Let the bridge claim and stage the request normally. Only subsequent drains wait for our file signal.
+    if (heartbeat) await writeFile(join(world,'hold'),fault,{flag:'wx'})
     const [receipt, changed] = await Promise.all([call('read_image', { image_id }, fault), (async () => {
       const end = Date.now() + 4000
       while (true) {
         const name = await part()
-        if (name && (await stat(join(spool, name))).size === bytes.length) break
-        assert(Date.now() < end, 'no private read stage')
+        if (name && (await stat(join(spool, name)).catch(()=>null))?.size === bytes.length) break
+        assert(Date.now() < end, fault + ': no private read stage')
         await delay(2)
       }
       await assert.rejects(stat(dest), { code: 'ENOENT' })
-      if (fault === 'move') await rename(source, source + '.moved')
+      if (heartbeat) {
+        const staged = BigInt((await bridge.verifySession()).tick)
+        assert(Date.now()<expires,'preflight must finish with a live renderer')
+        if (fault === 'natural') {
+          // No timestamp edits: the original pulse must age out while the same live bridge keeps ticking.
+          while (Date.now()<expires) await delay(Math.max(1,expires-Date.now()))
+          assert.equal((await stat(beat)).mtimeMs+5000,expires)
+        } else {
+          const past = new Date(Date.now()-10000)
+          await utimes(beat,past,past)
+        }
+        assert(Date.now()-(await stat(beat)).mtimeMs>=5000)
+        assert(await part(),'the staged read must survive until the fault is applied')
+        await assert.rejects(stat(dest), {code:'ENOENT'})
+        const changed = (await bridge.verifySession()).tick
+        if (fault === 'natural') assert(BigInt(changed)>staged,'the real tick clock must continue')
+        await rename(join(world,'hold'),join(world,fault==='revoked'?'unlink':fault))
+        return changed
+      } else if (fault === 'move') await rename(source, source + '.moved')
       else {
         const other = raster(fault === 'swap' ? 127 : 0)
         if (fault === 'crc') other[30] ^= 1
@@ -285,19 +319,29 @@ for (const ms of [50, 100]) test('R30 real file bridge, ' + ms + 'ms removal aft
     })()])
     assert(BigInt(changed) < BigInt(receipt.received_tick))
     assert.equal(receipt.accepted, false)
-    assert.equal(receipt.error, 'not_available')
+    assert.equal(receipt.error, heartbeat && fault!=='revoked' ? 'renderer_unavailable' : 'not_available')
     assert.equal(receipt.charged_b, '0')
     assert.equal(receipt.charged_e, '0')
     assert.equal(receipt.heat_delta, 0)
     await assert.rejects(stat(dest), { code: 'ENOENT' })
     const row = await frame()
+    assert.equal((await bridge.snapshot('state')).balance.energy_reserved, '0')
+    if (fault==='revoked') {
+      assert.equal(row,undefined)
+      t.diagnostic(ms+'ms revoked with lost heartbeat, not_available 0/0 reserved=0 hidden')
+      continue
+    }
     assert.equal(row.image_id, image_id)
     assert.equal(row.read, false)
     assert.equal(row.price_e, '960000')
-    assert.equal((await bridge.snapshot('state')).balance.energy_reserved, '0')
     t.diagnostic(ms + 'ms ' + fault + ' tick ' + changed + ' < ' + receipt.received_tick +
-      ', accepted=false charged_e=0 heat_delta=0 reserved=0 unread')
-    await writeFile(source, bytes)
+      ', accepted=false charged_e=0 heat_delta=0 reserved=0 unread ' + receipt.error)
+    if (!heartbeat) await writeFile(source, bytes)
+  }
+  if (heartbeat) {
+    await writeFile(join(world,'stop'),'done')
+    assert.equal((await exit)[0],0)
+    return
   }
   const retry = await call('read_image', { image_id }, 'retry')
   assert(retry.accepted && retry.charged_e === '960000' && retry.heat_delta === 4)

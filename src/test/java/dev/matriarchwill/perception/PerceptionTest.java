@@ -561,7 +561,8 @@ public final class PerceptionTest {
         var single = JsonParser.parseString("{mode:'mental_domain',target_ref:'p10',limit:1}").getAsJsonObject();
         quantity[0]=2000;
         var tooBig = run(registry,ctx(SCOPE,"read_intel",single,++tick,config));
-        assert tooBig.chargedE()==0 && flag(tooBig.privateResult(),"truncated") && !service.seen(tick,"mental_domain/p10");
+        assert !tooBig.accepted() && tooBig.error()==NOT_AVAILABLE && tooBig.chargedE()==0
+                && tooBig.privateResult().size()==0 && !service.seen(tick,"mental_domain/p10");
         quantity[0]=1;
         var read = ctx(SCOPE,"read_intel",batch,++tick,config);
         assert PerceptionEngine.requiresDomainRecheck(read.request());

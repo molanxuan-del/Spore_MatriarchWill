@@ -160,7 +160,18 @@ public final class HatchOrders {
     boolean orderUnderReview(String order) {
         return review.stream().anyMatch(ref -> order.equals(carriers.get(ref)));
     }
-    public List<ProductReview> reviews() { return List.copyOf(evidence.values()); }
+    public List<ProductReview> reviews() {
+        return evidence.values().stream().sorted(Comparator.comparing(ProductReview::carrier)).toList();
+    }
+    /** Either key can be the only surviving link while a joined product is unloaded. */
+    public Set<String> reviewedIdentities() {
+        var roots=new HashSet<String>();
+        for (var proof:evidence.values()) {
+            if (proof.uuid!=null) roots.add(proof.uuid);
+            if (proof.product!=null) roots.add(proof.product);
+        }
+        return roots;
+    }
     public int reviewCount() { return review.size(); }
     public int deliveredCount() { return results.size(); }
     public int failedCount() { return failures.size(); }

@@ -130,6 +130,18 @@ public final class MindNetworkTest {
         f.minds.tickEnd(100);
         assert f.captures==2;
         assert f.call("set_mind_rule","retreat",contingency+"{'kind':'unit_retreat','unit_ref':'u','rally_ref':'r'}}").accepted();
+        var live=r.save();
+        long paid=f.ledger.energy();
+        var replacement=contingency.replace("'hp_ratio_lt':0.4","'kind':'constructor_paid'")
+                .replace("'node_ref'","'rule_id':'retreat','node_ref'")+"{'kind':'unit_retreat','unit_ref':'u','rally_ref':'r'}}";
+        for (String input : java.util.List.of(replacement,
+                "{'action':'upsert','rule_kind':'low_balance_alert','node_ref':'n1','rule_id':'retreat','condition':{'below_b':'0'}}")) {
+            var invalid=f.call("set_mind_rule","refused",input);
+            assert !invalid.accepted() && invalid.error()==PublicError.INVALID_REQUEST
+                    && invalid.chargedB()==0 && invalid.chargedE()==0 && invalid.heatDelta()==0;
+            assert paid==f.ledger.energy() && r.save().equals(live);
+        }
+        System.out.println("PASS E06 constructor without unit and below_b=0 refused, old rule retained, 0/0");
         var low=parse("{'unit_ref':'u','hp_ratio':0.3}".replace((char)39,(char)34));
         r.signal("n1","ev1",low,104);
         f.minds.tickEnd(105);

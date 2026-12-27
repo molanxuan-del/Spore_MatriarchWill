@@ -153,6 +153,7 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
     }
 
     @Override public void nativeHeatUnresolved() { review("heat"+now); }
+    @Override boolean undoReadHeat(float delta) { return spore.removeHeat(get("queen"),delta); }
     ContactFeedbackTracker contacts() { return capture==null ? null : capture.contacts; }
     @Override public long tick() { return now; }
     @Override public void requireMainThread() {
@@ -227,6 +228,7 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         if (inactive.isEmpty()) return;
         var carry=accounts.carry();
         var managed=stack.behavior.managed();
+        var reviewed=stack.production.deliveries().reviewedIdentities();
         var it=inactive.entrySet().iterator();
         while (it.hasNext()) {
             var entry=it.next();
@@ -234,7 +236,8 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
             UUID uuid=entry.getKey();
             String ref=aliases.get(uuid);
             if (ref==null) { it.remove(); continue; }
-            if (attempts.containsKey(uuid) || stack.legion.holdsIdentity(ref)
+            if (attempts.containsKey(uuid) || reviewed.contains(ref) || reviewed.contains(uuid.toString())
+                    || stack.legion.holdsIdentity(ref)
                     || stack.production.deliveries().pending(ref).isPresent()
                     || stack.production.deliveries().natural(ref).filter(n->Set.of("offline","pending").contains(n.status())).isPresent()
                     || accounts.frozen(ref) || carry.getOrDefault(ref,0L)!=0 || stack.minds.hasNode(ref)

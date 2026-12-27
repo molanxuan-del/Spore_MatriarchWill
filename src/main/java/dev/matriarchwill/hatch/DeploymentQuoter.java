@@ -166,21 +166,38 @@ public final class DeploymentQuoter {
     }
     private record Draw(dev.matriarchwill.core.Envelope.ReignScopes scope,String request,String pool) {}
     private record Offer(Draw draw,String token,String choice,Site site,JsonObject placement,int count,
-                         long b,long e,float heat,long expires,boolean quoted) {}
+                         long b,long e,float heat,long expires) {}
     private final Map<Draw,Offer> offers=new LinkedHashMap<>();
+    private final long drawSeed=java.util.concurrent.ThreadLocalRandom.current().nextLong();
     private Offer offer(ToolContext c,String pool,String variant,Site site,JsonObject args,int count) {
         if ("random".equals(variant)) {
             var same=offers.get(new Draw(c.scopes(),c.request().requestId(),pool));
+            if (same!=null && same.expires<=c.nowTick()) same=null;
             if (same!=null || "quote".equals(string(args,"action"))) return same;
             // Existing clients repeat variant=random. Reuse their most recent matching quote.
             Offer latest=null;
             for (var o:offers.values()) if (o.draw.scope.equals(c.scopes()) && o.draw.pool.equals(pool)
-                    && o.quoted && o.site.equals(site) && o.count==count && o.placement.equals(object(args,"placement")))
+                    && o.expires>c.nowTick() && o.site.equals(site) && o.count==count && o.placement.equals(object(args,"placement")))
                 latest=o;
             return latest;
         }
         return offers.values().stream().filter(o -> o.token.equals(variant) && o.draw.scope.equals(c.scopes())
                 && o.draw.pool.equals(pool)).findFirst().orElseThrow(()->new ProtocolException(PublicError.STALE_ORDER));
+    }
+    /** Only a successful explicit quote may allocate or evict a binding. */
+    void commitOffer(ToolContext c,JsonObject args,Plan plan) {
+        var price=plan.price;
+        var details=price.details();
+        if (!details.has("quote_token")) return;
+        var key=new Draw(c.scopes(),c.request().requestId(),string(details,"native_pool"));
+        var offer=new Offer(key,string(details,"quote_token"),plan.species,plan.site,object(args,"placement").deepCopy(),
+                plan.count,price.costB(),price.costE(),price.heatDelta(),price.expiresTick());
+        c.afterRead(()->{
+            offers.values().removeIf(o->o.expires<=c.nowTick());
+            if (offers.values().stream().anyMatch(o -> o.token.equals(offer.token))) return;
+            offers.put(key,offer);
+            if (offers.size()>256) offers.remove(offers.keySet().iterator().next());
+        });
     }
     void consume(Plan plan) {
         var d=plan.price.details();
@@ -193,10 +210,14 @@ public final class DeploymentQuoter {
                     default -> false;
                 }).toList();
     }
-    private String draw(String pool,Offer offer) {
+    private String draw(ToolContext c,String pool,Offer offer) {
         var choices=candidates(pool);
         if (choices.isEmpty()) throw new ProtocolException(PublicError.CAPABILITY_UNAVAILABLE);
-        if (offer==null) return choices.get(java.util.concurrent.ThreadLocalRandom.current().nextInt(choices.size()));
+        // The same request gets the same weighted sample in quote and execute, without storing a draft.
+        if (offer==null) {
+            var key=new Draw(c.scopes(),c.request().requestId(),pool);
+            return choices.get(new java.util.SplittableRandom(drawSeed ^ key.hashCode()).nextInt(choices.size()));
+        }
         if (!choices.contains(offer.choice)) throw new ProtocolException(PublicError.STALE_ORDER);
         return offer.choice;
     }
@@ -219,8 +240,9 @@ public final class DeploymentQuoter {
         String species = a.has("species") ? string(a,"species") : null;
         String variant = a.has("variant") ? string(a,"variant") : null;
         boolean random="random".equals(variant) || variant!=null && variant.startsWith("random:");
-        if (carrier && species!=null && !random && !catalog.discovered(species))
+        if (carrier && species!=null && !"spore:random".equals(species) && !catalog.discovered(species))
             throw new ProtocolException(PublicError.NOT_AVAILABLE);
+        if (random || "spore:random".equals(species)) require(random && "spore:random".equals(species));
         String nativePool=random ? species : null;
         Offer offer=null;
         if (variant!=null && !random) {
@@ -237,7 +259,7 @@ public final class DeploymentQuoter {
             if (random) {
                 require(template == null && kind==OrganKind.VERVA);
                 offer=offer(c,species,variant,site,a,count);
-                species = draw(species,offer);
+                species = draw(c,species,offer);
                 variant = null;
             }
             if (!catalog.discovered(species) && !(random && g.blindSpeciesDiscovery())) throw new ProtocolException(PublicError.NOT_AVAILABLE);
@@ -315,17 +337,14 @@ public final class DeploymentQuoter {
         details.addProperty("placement_mode",mode);
         if (nativePool!=null) {
             float heat=(float)(e/(double)FIXED_SCALE*g.heatPerEnergy());
-            if (offer==null) {
-                var draw=new Draw(c.scopes(),c.request().requestId(),nativePool);
-                offer=new Offer(draw,"random:"+java.util.UUID.randomUUID(),species,site,placement.deepCopy(),count,b,e,heat,until,action.equals("quote"));
-                offers.put(draw,offer);
-                if (offers.size()>256) offers.remove(offers.keySet().iterator().next());
-            } else if (c.nowTick()>=offer.expires || !site.equals(offer.site) || !placement.equals(offer.placement)
-                    || count!=offer.count || b!=offer.b || e!=offer.e || heat!=offer.heat)
-                throw new ProtocolException(PublicError.STALE_ORDER);
-            until=Math.min(until,offer.expires);
+            if (offer!=null) {
+                if (c.nowTick()>=offer.expires || !site.equals(offer.site) || !placement.equals(offer.placement)
+                        || count!=offer.count || b!=offer.b || e!=offer.e || heat!=offer.heat)
+                    throw new ProtocolException(PublicError.STALE_ORDER);
+                until=Math.min(until,offer.expires);
+                details.addProperty("quote_token",offer.token);
+            } else if (action.equals("quote")) details.addProperty("quote_token","random:"+java.util.UUID.randomUUID());
             details.addProperty("native_pool",nativePool);
-            details.addProperty("quote_token",offer.token);
         }
         if (mode.equals("area")) {
             details.add("center",object(placement,"pos").deepCopy());

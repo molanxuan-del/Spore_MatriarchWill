@@ -23,6 +23,12 @@ final class HeatPosting extends ToolPipeline.NativeGates {
         return stack.active() && stack.scope.equals(ctx.scopes()) && stack.world.entity("queen").isPresent()
                 && stack.world.primary().isAvailable();
     }
+    @Override public boolean undoImageCharge(ToolContext ctx,long energy,float heat) {
+        if (!ctx.request().op().equals("read_image") || !ctx.scopes().equals(stack.scope) || stack.world.stack!=stack)
+            return false;
+        boolean restored=energy==0 || stack.ledger.refundEnergy(energy);
+        return (heat==0 || stack.world.undoReadHeat(heat)) && restored;
+    }
 
     @Override public boolean canReplay(ToolContext ctx, ToolResult receipt) {
         if (!capable(ctx)) return false;
@@ -38,8 +44,10 @@ final class HeatPosting extends ToolPipeline.NativeGates {
                 String image = id(data,"image_id");
                 boolean read = op.equals("read_image");
                 if (!stack.vision.replayAuthorized(image, ctx.nowTick(), read)) yield false;
-                if (!renderer(ctx)) throw new ProtocolException(PublicError.RENDERER_UNAVAILABLE);
-                yield stack.vision.canReplay(image, ctx.nowTick(), read, ctx.request().requestId());
+                boolean replay=stack.vision.canReplay(image,ctx.nowTick(),read,ctx.request().requestId());
+                if (!replay && stack.vision.replayAuthorized(image,ctx.nowTick(),read) && !stack.vision.rendererAvailable(image))
+                    throw new ProtocolException(PublicError.RENDERER_UNAVAILABLE);
+                yield replay;
             }
             case "list_images" -> {
                 boolean allowed = data.has("images");

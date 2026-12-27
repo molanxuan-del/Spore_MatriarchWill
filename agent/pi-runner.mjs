@@ -9,7 +9,7 @@ import { check, regular, readJson, publish, publishText, shortId, amount } from 
 import { openDocuments } from './documents.mjs'
 import { createBackend, Meter, mockStream } from './providers.mjs'
 import { assertWhitelist, createTools, loadManifest } from './tools.mjs'
-import { project } from '../dashboard/panels.mjs'
+import { project, eventFrame, transferEvent } from '../dashboard/panels.mjs'
 import { systemPrompt } from './system-prompt.mjs'
 
 const stops = new Set(['tool_limit', 'hour_limit', 'daily_limit', 'request_timeout', 'provider_error', 'session_changed'])
@@ -48,15 +48,9 @@ export function toolEvent(op,r,isError) {
   const row = { op, ok: !isError && r?.accepted === true && !r.error,
     stage: ['observed','applied','delivered','accepted'].find(s => r?.[s] === true) ?? 'unknown' }
   if (op === 'transfer_biomass') {
-    const {in_transit_count:sent,transfer_review_count:review} = r?.public_result ?? {}
-    if ([sent,review].every(n => Number.isInteger(n) && n >= 0) && sent + review <= 10) {
-      row.in_transit_count = sent
-      row.transfer_review_count = review
-    }
-    row.stage = row.ok && row.in_transit_count > 0 ? 'in_transit' : 'unknown'
-    row.ok &&= row.in_transit_count > 0
+    return {op,...transferEvent(r?.public_result ?? {},'in_transit',row.ok,r?.error)}
   }
-  if (r?.error === 'pending_review' || row.transfer_review_count > 0) {
+  if (r?.error === 'pending_review') {
     row.stage = 'pending_review'
     row.ok = false
   }
@@ -96,7 +90,7 @@ export async function createRunner(bridge, config = {}, manifest = loadManifest(
     progress = signature
     const at = /^\d{1,19}$/.test(safe.tick) ? safe.tick : tick
     const event = { ...row, tick: row?.tick ?? at }
-    let line = JSON.stringify({...safe,...event})
+    let line = JSON.stringify(row ? eventFrame(safe,event) : {...safe,...event})
     if (Buffer.byteLength(line) > 262144) line = JSON.stringify(event)
     history.push(line)
     let size = history.reduce((n,s)=>n+Buffer.byteLength(s)+1,0)
@@ -155,7 +149,9 @@ export async function createRunner(bridge, config = {}, manifest = loadManifest(
     if (event.type !== 'tool_execution_end' || !names.has(event.toolName)) return
     const r = event.result?.details
     const row = toolEvent(event.toolName,r,event.isError)
-    if (manifest.public_errors.includes(r?.error)) row.error = r.error
+    // A malformed batch must stay unknown when the next process projects this replay again.
+    const invalidBatch = row.op === 'transfer_biomass' && row.stage === 'unknown' && r?.error === 'pending_review'
+    if (!invalidBatch && manifest.public_errors.includes(r?.error)) row.error = r.error
     if (typeof r?.received_tick === 'string' && /^\d{1,19}$/.test(r.received_tick)) row.tick = r.received_tick
     await log(row)
   })

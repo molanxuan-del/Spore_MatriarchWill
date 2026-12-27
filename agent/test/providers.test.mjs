@@ -279,6 +279,11 @@ test('restart only resumes before dispatch, never after inbox, receipt or retent
 })
 
 test('transfer timeline exports counts only and review always wins', () => {
+  for (const [sent,review] of [[9,9],[-1,0],[0,0.5],[1,'2'],[null,1],[1,undefined]]) {
+    const row=toolEvent('transfer_biomass',{accepted:true,error:'pending_review',
+      public_result:{in_transit_count:sent,transfer_review_count:review}})
+    assert.deepEqual(row,{op:'transfer_biomass',ok:false,stage:'unknown'})
+  }
   for (const sent of [0,1,2]) {
     const review = sent<2 ? 1 : 0
     const row = toolEvent('transfer_biomass',{accepted:true,delivered:true,error:review?'pending_review':null,
@@ -289,4 +294,29 @@ test('transfer timeline exports counts only and review always wins', () => {
     assert.equal(row.transfer_review_count,review)
     assert(!JSON.stringify(row).includes('hidden'))
   }
+})
+
+test('Pi replay separates a rejected batch from three active transfers in the same desk frame',async t => {
+  const { bridge, dir, wake, session }=await fixture()
+  const args={transfers:[{from:'vault',to:'m1',amount_b:'1'}]}
+  const {baseUrl}=await server(t,n=>n===1?{tool_calls:[{index:0,id:'local_batch',type:'function',
+    function:{name:'transfer_biomass',arguments:JSON.stringify(args)}}]}:{content:'ok'})
+  await publish(join(dir,'desk.json'),{...session,panels:{in_transit_count:3,transfer_review_count:0,tools:[]}})
+  const runner=await createRunner(bridge,{...config,baseUrl})
+  await Promise.all([respond(dir,{accepted:false,error:'budget_limit',received_tick:session.tick}),runner.prompt(wake)])
+  const event=JSON.parse(await replay(dir))
+  assert.equal(event.op,'transfer_biomass')
+  assert.equal(event.error,'budget_limit')
+  assert.equal(event.ok,false)
+  assert.equal(event.stage,'unknown')
+  assert(!Object.hasOwn(event,'in_transit_count')&&!Object.hasOwn(event,'transfer_review_count'))
+  assert.equal(event.balance.in_transit_count,3)
+  assert.equal(event.balance.transfer_review_count,0)
+  const repeat=await server(t,n=>n===1?{tool_calls:[{index:0,id:'invalid_batch',type:'function',
+    function:{name:'transfer_biomass',arguments:JSON.stringify(args)}}]}:{content:'ok'})
+  const another=await createRunner(bridge,{...config,baseUrl:repeat.baseUrl})
+  await Promise.all([respond(dir,{error:'pending_review',public_result:{in_transit_count:9,transfer_review_count:9}}),
+    another.prompt({...wake,wake_id:'second'})])
+  const latest=JSON.parse((await replay(dir)).trim().split('\n').at(-1))
+  assert.deepEqual([latest.ok,latest.stage,latest.error,latest.in_transit_count],[false,'unknown',undefined,undefined])
 })

@@ -9,6 +9,7 @@ import static dev.matriarchwill.core.UnitTier.*;
 public final class LegionTest {
     private static final String DEST = ",'destination':{'pos':{'x':50,'y':0,'z':0},'area_radius':10}";
     public static void main(String[] args) throws Exception {
+        formations();
         LaneDWorld w = new LaneDWorld();
         var l = w.legion;
         w.units.put("arm",w.units.get("u"));
@@ -227,6 +228,42 @@ public final class LegionTest {
         w.legion.tickEnd(1,12);
         assert w.takeoverEnergy==6000 && w.issues==1 && "latest".equals(w.legion.orderOf("u"));
         System.out.println("PASS caps 0/5999/6000/221999/222000, reload, cancel, parallel and superseding orders");
+    }
+
+    static void formations() throws Exception {
+        for (String shape:List.of("line","reserve")) {
+            var w=new LaneDWorld();
+            w.ok("manage_force","{'action':'create_team','team_ref':'pair','unit_refs':['u','v'],'leader_ref':'u','formation':'"+shape+"'}");
+            String march="{'order_type':'march','scope':{'team_ref':'pair'},'destination':{'pos':{'x':0,'y':160,'z':0},'area_radius':10}}";
+            assert w.call("order_force",march,"up",6200).accepted();
+            w.legion.tickEnd(1,12);
+            var lead=w.commands.get("u").point();
+            var wing=w.commands.get("v").point();
+            assert lead.equals(new Point(0,160,0)) && wing.distance(lead)>1.5;
+            assert wing.equals(FormationPlanner.slot(new Point(0,0,0),lead,Formation.valueOf(shape.toUpperCase(Locale.ROOT)),1,10));
+            w.continuing=true;
+            boolean inRange=shape.equals("reserve");
+            w.units.put("u",new Soldier("u",NORMAL,false,lead,inRange,false,true,List.of()));
+            w.units.put("v",new Soldier("v",NORMAL,false,wing,inRange,false,true,List.of()));
+            w.legion.tickEnd(2,12);
+            if (inRange) for (int tick=2;tick<=10;tick++) {
+                w.legion.tickEnd(tick,12);
+                for (String ref:List.of("u","v")) assert w.legion.observed("up",1,ref,"arrived",null,tick);
+            }
+            assert integer(w.legion.orderPanel().get(0).getAsJsonObject(),"arrived_count")==2;
+            var log=w.legion.reports().get(0).getAsJsonObject().getAsJsonArray("battle_log");
+            assert log.asList().stream().filter(e -> e.toString().contains("\"stage\":\"arrived\"")).count()==2 : log;
+            assert !w.legion.mayContinueFlight("v","up",1);
+        }
+        var w=new LaneDWorld();
+        w.add("v",50);
+        assert w.call("order_force","{'order_type':'march','scope':{'unit_refs':['u','v']}"+DEST+"}","lag",6200).accepted();
+        w.legion.tickEnd(1,12);
+        assert w.commands.get("v").regroup() && !w.legion.observed("lag",1,"v","arrived",null,1);
+        w.legion.disconnected("v");
+        w.legion.tickEnd(2,12);
+        assert w.legion.orderOf("v")==null && !w.legion.observed("lag",1,"v","arrived",null,2);
+        System.out.println("PASS N02 line +160 and reserve slots, one arrival per member, regroup and disconnect");
     }
 
     static void continuity() throws Exception {

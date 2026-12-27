@@ -21,6 +21,8 @@ public final class ToolPipeline {
         /** Pure probe, independent of the native consuming method. */
         default boolean heatFits(ToolContext ctx, float delta) { return delta == 0; }
         default boolean applyHeat(ToolContext ctx, float delta) { return delta == 0; }
+        /** Reverse only confirmed debits of an image that never became public. */
+        default boolean undoImageCharge(ToolContext ctx,long energy,float heat) { return energy==0 && heat==0; }
     }
 
     /** Native limits belong to the adapter, not a hard-coded heat constant in the core. */
@@ -166,7 +168,10 @@ public final class ToolPipeline {
         if (!spec.mutatesState()) return false;
         if (request.orderId() != null) return true;
         return switch (spec.op()) {
-            case "set_mind_rule" -> !"list".equals(string(request.args(),"action"));
+            case "set_mind_rule","manage_direct" -> !"list".equals(string(request.args(),"action"));
+            case "order_status" -> !Set.of("status","battle_log").contains(string(request.args(),"action"));
+            case "edit_behavior" -> !Set.of("list_blocks","compare").contains(string(request.args(),"action"));
+            case "vent_heat" -> !"status".equals(string(request.args(),"action"));
             case "deploy_and_produce" -> !"queue_list".equals(string(request.args(),"action"));
             case "schedule_wakeup" -> !"read".equals(string(request.args(),"action"));
             default -> true;
@@ -208,6 +213,9 @@ public final class ToolPipeline {
                         Math.min(request.expiresTick(), quote.expiresTick()));
         if (reservation == null) throw new ProtocolException(BUDGET_LIMIT);
         boolean uncertain = false;
+        var marks = new ToolContext.ReadBatch();
+        float postedHeat=0;
+        long settledEnergy=0;
         try {
             if (!reservation.requestId().equals(request.requestId()) || reservation.expiresTick() <= now
                     || reservation.reservedB() != quote.costB() || reservation.reservedE() != quote.costE())
@@ -222,7 +230,6 @@ public final class ToolPipeline {
                         || (changes && cursor.expectedRev() == Integer.MAX_VALUE)) throw new ProtocolException(STALE_ORDER);
             }
             if (!auth.active() || !auth.scopes().equals(ctx.scopes())) throw new ProtocolException(NOT_AVAILABLE);
-            var marks = new ToolContext.ReadBatch();
             var preview = new ToolContext(ctx.scopes(), request, now, ctx.governance(), world, events, marks);
             uncertain = mutating(spec, request);
             var outcome = handler.execute(preview, request.args(), reservation);
@@ -258,21 +265,43 @@ public final class ToolPipeline {
                 return rejection(ctx.scopes(), request.requestId(), now, NOT_AVAILABLE);
             }
             if (!auth.active() || !auth.scopes().equals(ctx.scopes())) throw new ProtocolException(NOT_AVAILABLE);
-            if (!marks.deliver()) return rejection(ctx.scopes(), request.requestId(), now, NOT_AVAILABLE);
-            uncertain = true;
-            if (outcome.heatDelta() > 0) require(gates.applyHeat(ctx, outcome.heatDelta()));
-            if (paid) economy.settle(reservation, outcome);
+            marks.validate();
+            uncertain = !marks.staged();
+            if (outcome.heatDelta() > 0) {
+                if (!gates.applyHeat(ctx, outcome.heatDelta())) throw new ProtocolException(HEAT_LIMIT);
+                postedHeat=outcome.heatDelta();
+                marks.validate();
+            }
+            if (paid) {
+                economy.settle(reservation, outcome);
+                settledEnergy=outcome.chargedE();
+            }
+            // A smaller END read owns no future work. Release any unused quote immediately.
+            boolean completedRead = paid && request.op().equals("read_intel") && outcome.error()==null
+                    && outcome.chargedE()<reservation.reservedE();
+            if (completedRead) economy.release(reservation);
             marks.mark();
-            ledger.track(ctx.scopes(), request, outcome, paid ? reservation : null);
+            marks.publish();
+            uncertain = true;
+            ledger.track(ctx.scopes(), request, outcome, paid && !completedRead ? reservation : null);
             if (changes) ledger.advance(ctx.scopes(), cursor.orderId(), revision);
             return result;
         } catch (RuntimeException failure) {
+            if (!uncertain && marks.staged()) {
+                if ((settledEnergy!=0 || postedHeat!=0) && !gates.undoImageCharge(ctx,settledEnergy,postedHeat)) {
+                    ledger.pending(ctx.scopes(),request,cursor,null);
+                    return rejection(ctx.scopes(),request.requestId(),now,PENDING_REVIEW);
+                }
+                return rejection(ctx.scopes(),request.requestId(),now,
+                        failure instanceof ProtocolException denied ? denied.error() : NOT_AVAILABLE);
+            }
             if (!uncertain) throw failure;
             // Unknown native effects must not be retried or refunded on a guess.
             ledger.pending(ctx.scopes(), request, cursor, paid ? reservation : null);
             return rejection(ctx.scopes(), request.requestId(), now, PENDING_REVIEW);
         } finally {
-            if (paid && !uncertain) economy.release(reservation);
+            try { marks.abort(); }
+            finally { if (paid && !uncertain) economy.release(reservation); }
         }
     }
 
@@ -297,6 +326,15 @@ public final class ToolPipeline {
 
     /** Draft-7 subset used by the frozen manifest, including conditional required fields and axis exclusions. */
     private static boolean matches(JsonObject schema, JsonElement value) {
+        return matches(schema.getAsJsonObject("definitions"),schema,value);
+    }
+    private static boolean matches(JsonObject definitions, JsonObject schema, JsonElement value) {
+        // The manifest gate verifies local, acyclic references inside this tool only.
+        if (schema.has("$ref")) {
+            String ref=string(schema,"$ref");
+            if (definitions==null || !ref.startsWith("#/definitions/")) return false;
+            return matches(definitions,object(definitions,ref.substring("#/definitions/".length())),value);
+        }
         if (schema.has("const") && !value.equals(schema.get("const"))) return false;
         if (schema.has("enum") && !schema.getAsJsonArray("enum").contains(value)) return false;
         if (schema.has("type")) {
@@ -320,7 +358,8 @@ public final class ToolPipeline {
             var props = schema.getAsJsonObject("properties");
             for (var field : obj.entrySet()) {
                 if (props != null && props.has(field.getKey())) {
-                    if (!matches(props.getAsJsonObject(field.getKey()), field.getValue())) return false;
+                    var rule=props.get(field.getKey());
+                    if (!rule.isJsonObject() || !matches(definitions,rule.getAsJsonObject(),field.getValue())) return false;
                 } else if (schema.has("additionalProperties") && !flag(schema, "additionalProperties")) return false;
             }
         } else if (value.isJsonArray()) {
@@ -328,7 +367,7 @@ public final class ToolPipeline {
             if (schema.has("maxItems") && list.size() > integer(schema, "maxItems")
                     || schema.has("minItems") && list.size() < integer(schema, "minItems")) return false;
             if (schema.has("uniqueItems") && flag(schema, "uniqueItems") && new HashSet<>(list.asList()).size() != list.size()) return false;
-            if (schema.has("items")) for (var item : list) if (!matches(object(schema, "items"), item)) return false;
+            if (schema.has("items")) for (var item : list) if (!matches(definitions,object(schema, "items"), item)) return false;
         } else if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
             String text = value.getAsString();
             int length = text.codePointCount(0, text.length());
@@ -342,16 +381,16 @@ public final class ToolPipeline {
                     || schema.has("exclusiveMinimum") && number.compareTo(schema.get("exclusiveMinimum").getAsBigDecimal()) <= 0)
                 return false;
         }
-        if (schema.has("not") && matches(object(schema, "not"), value)) return false;
+        if (schema.has("not") && matches(definitions,object(schema, "not"), value)) return false;
         if (schema.has("if")) {
-            String branch=matches(object(schema,"if"),value) ? "then" : "else";
-            if (schema.has(branch) && !matches(object(schema,branch),value)) return false;
+            String branch=matches(definitions,object(schema,"if"),value) ? "then" : "else";
+            if (schema.has(branch) && !matches(definitions,object(schema,branch),value)) return false;
         }
         for (String key : List.of("allOf", "anyOf", "oneOf")) {
             if (!schema.has(key)) continue;
             int hits = 0;
             var alternatives = schema.getAsJsonArray(key);
-            for (var item : alternatives) if (matches(item.getAsJsonObject(), value)) hits++;
+            for (var item : alternatives) if (matches(definitions,item.getAsJsonObject(), value)) hits++;
             if (hits == 0 || key.equals("allOf") && hits != alternatives.size() || key.equals("oneOf") && hits != 1) return false;
         }
         return true;

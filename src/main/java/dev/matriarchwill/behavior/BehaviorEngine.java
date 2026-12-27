@@ -517,7 +517,7 @@ public final class BehaviorEngine implements BehaviorService {
         perception.stage(new EventBusSink.Event("contact" + ++seq,"block_contact",unit,contact.node,result.tick,data));
     }
 
-    JsonObject catalog(String species, GriefMode mode) {
+    JsonObject catalog(String species, GriefMode mode, int hitLimit) {
         var out = new JsonObject();
         var conditions = new JsonArray();
         var actions = new JsonArray();
@@ -525,7 +525,10 @@ public final class BehaviorEngine implements BehaviorService {
             var entry = new JsonObject();
             entry.addProperty("id",c.id());
             if (c.id().equals("self_hp_lt")) entry.addProperty("ratio_alias","self_hp_ratio_lt");
-            entry.add("params",c.paramSchema());
+            var schema = c.paramSchema().deepCopy();
+            if (c.id().equals("self_hit_count_ge"))
+                schema.getAsJsonObject("properties").getAsJsonObject("count").addProperty("maximum",hitLimit);
+            entry.add("params",schema);
             entry.add("channels",strings(c.requiredChannels().stream().map(SensoryChannel::wire).sorted().toList()));
             conditions.add(entry);
         }

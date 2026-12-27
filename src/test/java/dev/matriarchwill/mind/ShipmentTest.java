@@ -320,6 +320,27 @@ public final class ShipmentTest {
             }
         }
     }
+    private static void replayRetention() throws Exception {
+        var f=network();
+        var config=f.config.toJson();
+        config.addProperty("cost_transfer_e",0);
+        f.config=GovernanceSnapshot.fromJson(config);
+        var service=f.minds.transfers();
+        var input=parse(args("m1","m2",1).replace((char)39,(char)34));
+        for (int i=0;i<1000;i++) {
+            assert f.call("transfer_biomass","move"+i,args("m1","m2",1)).accepted();
+        }
+        assert service.replay(f.context("transfer_biomass","move0",input),input);
+        long arrival=service.save().pending().get(0).arrive();
+        service.advance(arrival);
+        var state=service.save();
+        assert state.pending().isEmpty() && state.recent().size()==16;
+        assert !service.replay(f.context("transfer_biomass","move0",input),input);
+        assert service.replay(f.context("transfer_biomass","move999",input),input);
+        service.advance(arrival+1200);
+        assert service.save().recent().isEmpty() && !service.replay(f.context("transfer_biomass","move999",input),input);
+        System.out.println("PASS A06 1000 settled transfers, latest 16, expired payloads trimmed");
+    }
     private static void lock() throws Exception {
         var f=network();
         var x=f.config.toJson();
@@ -337,6 +358,7 @@ public final class ShipmentTest {
         assert amount(r,"distance_loss_b")==10800;
     }
     public static void main(String[] args) throws Exception {
+        replayRetention();
         principalCaps();
         intercepted("m4");
         intercepted("m2");

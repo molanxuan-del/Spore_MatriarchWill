@@ -180,15 +180,17 @@ public final class MindRuleEngine {
             case "net_hp_loss_ge","net_hp_loss_ratio_ge" -> require(reading(c,key)>0 &&
                     (!key.endsWith("ratio_ge") || reading(c,key)<=1));
             case "contact_burst_ge" -> require(integer(c,key)>0 && integer(c,key)<=MAX_EVENTS);
-            case "below_b" -> amount(c,key);
+            case "below_b" -> require(rule.kind==RuleKind.LOW_BALANCE_ALERT && amount(c,key)>0);
             case "hit" -> require(flag(c,key));
             case "unit_ref","target_ref" -> id(c,key);
             case "camera_ref" -> { require(rule.kind==RuleKind.AUTO_CAPTURE); id(c,key); }
             case "channel","kind" -> string(c,key);
             default -> throw invalid();
         }
-        if (rule.kind==RuleKind.LOW_BALANCE_ALERT) only(c,"below_b");
-        else require(signalsMatch(c));
+        if (rule.kind==RuleKind.LOW_BALANCE_ALERT) {
+            only(c,"below_b");
+            require(c.has("below_b"));
+        } else require(signalsMatch(c,rule.action!=null && "unit_retreat".equals(string(rule.action,"kind"))));
         if (rule.kind==RuleKind.AUTO_CAPTURE && (g.rendererMode()==dev.matriarchwill.core.RendererMode.DISABLED
                 || !actions.captureAvailable(node,camera(c)))) throw new ProtocolException(PublicError.CAPABILITY_UNAVAILABLE);
         if (rule.kind==RuleKind.LOCAL_CONTINGENCY) {
@@ -209,7 +211,7 @@ public final class MindRuleEngine {
         return c.has("camera_ref") ? id(c,"camera_ref") : c.has("unit_ref") ? id(c,"unit_ref") : null;
     }
     // QueenAssembly.offer, behaviorAlert and the native constructor receipt.
-    private static boolean signalsMatch(JsonObject c) {
+    private static boolean signalsMatch(JsonObject c,boolean needsUnit) {
         boolean loss=c.has("net_hp_loss_ge") || c.has("net_hp_loss_ratio_ge");
         for (String channel:List.of("net_hp_loss","self_damage_event","block_contact","visible_target",
                 "vibration","mind_signal","constructor_paid")) {
@@ -221,7 +223,7 @@ public final class MindRuleEngine {
             };
             if (c.has("kind") && !kind.equals(string(c,"kind"))) continue;
             if (c.has("channel") && (!channel.equals(string(c,"channel")) || kind.equals("constructor_paid"))) continue;
-            if (kind.equals("constructor_paid") && c.has("unit_ref")) continue;
+            if (kind.equals("constructor_paid") && (needsUnit || c.has("unit_ref"))) continue;
             if (loss && !channel.equals("net_hp_loss")) continue;
             if ((c.has("hit") || c.has("hp_ratio_lt")) && !kind.equals("damage")) continue;
             if (c.has("target_ref") && !kind.equals("enemy")) continue;

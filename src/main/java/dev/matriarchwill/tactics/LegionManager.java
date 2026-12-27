@@ -82,6 +82,7 @@ public final class LegionManager implements LegionService {
         final Map<String,Long> appliedAt = new HashMap<>();
         final Map<String,String> targets = new HashMap<>();
         final Map<String,Point> flightDestinations = new HashMap<>();
+        final Map<String,Point> arrivalDestinations = new HashMap<>();
         final QueenHeat control = new QueenHeat();
         long controlledTicks, controlEnergy;
         long remainingCapE() { return order.capE-controlEnergy; }
@@ -559,7 +560,7 @@ public final class LegionManager implements LegionService {
     /** Use for a proven disconnect between END phases. A continuing flight is not a disconnect. */
     public void disconnected(String unit) {
         revokeTrial.accept(id(unit));
-        clear(unit);
+        retireOrders(unit);
     }
     /** No outstanding order follows the successor. Other members retain their original orders. */
     public void retireOrders(String unit) {
@@ -764,6 +765,11 @@ public final class LegionManager implements LegionService {
                     boolean expansion = o.mode == ExpeditionMode.EXPAND && s.pos.distance(o.center) <= o.radius
                             && field.canExpand(s.root);
                     if (expansion && r.expanded.contains(s.root)) return;
+                    // Hold releases the owned flight path. Verify its last authorized slot while it still exists.
+                    boolean reached=prior!=null && s.pos.distance(prior)<1.5 && !cmd.regroup && cmd.visibleTarget==null;
+                    if (!s.connected && cmd.hold && reached && mayContinueFlight(s.root,o.id,r.issuedRev)
+                            && field.continuesLeg(s.root,o.id,r.issuedRev))
+                        recordObservation(r,s.root,"arrived",null,now);
                     Execution result = expansion ? field.expandAt(s.root,cmd) : field.issue(s.root,cmd,permit);
                     if (o.takeover && result != Execution.APPLIED) field.clear(s.root,o.id,r.rev);
                     if (result == Execution.BLOCKED) r.blocked.add(s.root);
@@ -783,14 +789,12 @@ public final class LegionManager implements LegionService {
                         if (r.applied.add(s.root)) r.evidence(s.root,cmd.hold ? "holding" : "departed",now,null);
                         r.appliedAt.put(s.root,now);
                         r.targets.put(s.root,cmd.visibleTarget);
+                        if (!cmd.regroup && cmd.visibleTarget==null)
+                            r.arrivalDestinations.put(s.root,reached ? prior : cmd.point);
+                        else r.arrivalDestinations.remove(s.root);
                         if (o.movement() && cmd.visibleTarget==null && !cmd.hold && !cmd.regroup)
                             r.flightDestinations.put(s.root,cmd.point);
                         else r.flightDestinations.remove(s.root);
-                        // The exact owned flight leg was verified above. Holding clears that path.
-                        // Seal arrival now, before the next tick, without granting any sensory channel.
-                        if (!s.connected && o.movement() && cmd.hold && cmd.visibleTarget==null
-                                && !cmd.regroup && s.pos.distance(o.center)<1.5 && !r.arrived.contains(s.root))
-                            recordObservation(r,s.root,"arrived",null,now);
                         if (expansion && r.expanded.add(s.root)) r.evidence(s.root,"expanded",now,null);
                         r.blocked.remove(s.root);
                     } else if (permit || cmd.hold) r.unknown.add(s.root);
@@ -856,7 +860,8 @@ public final class LegionManager implements LegionService {
         if (source == null) return false;
         boolean accepted = switch (kind) {
             case "entered_area" -> target == null && source.pos.distance(r.order.center) <= r.order.radius;
-            case "arrived" -> target == null && source.pos.distance(r.order.center) < 1.5;
+            case "arrived" -> target == null && r.arrivalDestinations.containsKey(unit)
+                    && source.pos.distance(r.arrivalDestinations.get(unit)) < 1.5;
             case "retreated" -> target == null && r.order.type == OrderType.RETREAT
                     && source.pos.distance(r.order.center) <= r.order.radius;
             case "engaged","target_hit","target_killed" -> target != null && target.equals(r.targets.get(unit));
@@ -869,8 +874,8 @@ public final class LegionManager implements LegionService {
     }
 
     private void recordObservation(Run r,String unit,String kind,String target,long tick) {
+        if (kind.equals("arrived") && !r.arrived.add(unit)) return;
         r.observed.add(unit);
-        if (kind.equals("arrived")) r.arrived.add(unit);
         r.lastObserved = tick;
         r.evidence(unit,kind,tick,target);
         r.state("observed",tick);

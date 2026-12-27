@@ -30,6 +30,13 @@ public final class BombardmentTest {
             assert FireSupport.point(negative,1,1).toString().contains("-34.0");
         }
         var shooter=java.util.UUID.randomUUID();
+        var clocks=new LaneDWorld();
+        for (int i=0;i<3000;i++) clocks.fire.roundClock().fired(java.util.UUID.randomUUID(),1,20);
+        clocks.fire.roundClock().fired(shooter,1,40);
+        assert clocks.fire.snapshot(21).get(0).getAsJsonObject().getAsJsonObject("earliestNextFireTick").size()==1;
+        clocks.fire.tickEnd(41);
+        assert clocks.fire.snapshot().isEmpty();
+        System.out.println("PASS A06 3000 expired cooldowns trimmed, active retained until deadline");
         var clock = w.fire.roundClock();
         var point = new FireSupport.Point(2,4,6);
         var cfg = new dev.matriarchwill.registry.BombardConfig("fire",1,false,w.config);

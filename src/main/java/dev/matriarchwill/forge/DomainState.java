@@ -136,7 +136,7 @@ final class DomainState {
         saved.put("posts",fields(legion,"rallies"));
         var orders = new JsonObject();
         orders.add("reports",a.legion.reports());
-        orders.add("bombardment",a.fire.snapshot());
+        orders.add("bombardment",a.fire.snapshot(a.world.now));
         saved.put("orders",orders);
         saved.put("templates",a.behavior.snapshot());
         saved.put("mutation_batches",a.evolution.snapshot());
