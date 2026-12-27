@@ -401,31 +401,50 @@ public final class Wave4DAssemblyTest {
             String assignment="{'action':'assign','node_ref':'m1'}";
             assert send(a,"assign_research","paid",assignment,900).chargedE()>0;
             a.core.end();
-            String[] tools={"manage_direct","order_status","order_status","edit_behavior","edit_behavior","vent_heat"};
-            String[] actions={"list","status","battle_log","list_blocks","compare","status"};
+            String[] tools={"manage_direct","order_status","order_status","edit_behavior","edit_behavior","vent_heat",
+                    DEPLOY,DEPLOY,DEPLOY,"tune_mutation"};
+            String[] payloads={"{'action':'list'}","{'action':'status'}","{'action':'battle_log'}",
+                    "{'action':'list_blocks'}","{'action':'compare'}","{'action':'status'}",
+                    "{'action':'queue_list'}",PRODUCE.replace("produce","quote"),
+                    RANDOM.replace("produce","quote"),MUTATE.replace("bias","quote")};
             int n=0;
+            String lastRandomId=null;
+            long lastRandomExpiry=0;
+            JsonObject lastRandomQuote=null;
             var tickets=a.core.ledger();
             for (int tick=2;tick<=49;tick++) {
                 a.core.start(tick);
                 for (int i=0;i<64;i++,n++) {
                     int k=n%tools.length;
-                    var receipt=ok(a,tools[k],"free"+n,"{'action':'"+actions[k]+"'}");
+                    String id="free"+n;
+                    var receipt=ok(a,tools[k],id,payloads[k]);
                     assert receipt.chargedB()==0 && receipt.chargedE()==0 && receipt.heatDelta()==0;
+                    if (k==8) {
+                        lastRandomId=id;
+                        lastRandomExpiry=tick+200L;
+                        lastRandomQuote=object(receipt.privateResult(),"quote");
+                        assert lastRandomQuote.has("quote_token");
+                    }
                 }
                 a.core.end();
                 assert tickets.size()<=129;
             }
             var saved=tickets.save();
-            int bytes=saved.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
-            assert saved.getAsJsonArray("receipts").size()==1 && !saved.toString().contains("free0") && bytes<2048;
+            String dump=saved.toString();
+            int bytes=dump.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            assert saved.getAsJsonArray("receipts").size()==1 && !dump.contains("free") && bytes<2048;
             assert IdempotencyLedger.restore(saved).size()==1;
             a.core.start(50);
+            var replay=send(a,DEPLOY,lastRandomId,payloads[8],lastRandomExpiry);
+            assert replay.accepted() && replay.replay() && object(replay.privateResult(),"quote").equals(lastRandomQuote);
+            String bound=RANDOM.replace("'random'","'"+string(lastRandomQuote,"quote_token")+"'");
+            assert object(ok(a,DEPLOY,"useBound",bound).privateResult(),"quote").equals(lastRandomQuote);
             long energy=a.ledger.energy();
             rejected(send(a,"assign_research","paid",assignment,900),NOT_AVAILABLE);
             assert a.ledger.energy()==energy;
             a.core.end();
             a.core.start(1249);
-            assert tickets.size()==1;
+            assert tickets.size()==2;
             a.core.end();
             System.out.println("PASS A06 "+n+" mixed reads, 128 temporary, TTL, 1 paid fingerprint, "+bytes+" saved bytes");
         }

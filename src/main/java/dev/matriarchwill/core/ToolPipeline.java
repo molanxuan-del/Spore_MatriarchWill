@@ -172,8 +172,9 @@ public final class ToolPipeline {
             case "order_status" -> !Set.of("status","battle_log").contains(string(request.args(),"action"));
             case "edit_behavior" -> !Set.of("list_blocks","compare").contains(string(request.args(),"action"));
             case "vent_heat" -> !"status".equals(string(request.args(),"action"));
-            case "deploy_and_produce" -> !"queue_list".equals(string(request.args(),"action"));
+            case "deploy_and_produce" -> !Set.of("queue_list", "quote").contains(string(request.args(), "action"));
             case "schedule_wakeup" -> !"read".equals(string(request.args(),"action"));
+            case "tune_mutation" -> !"quote".equals(string(request.args(), "action"));
             default -> true;
         };
     }
