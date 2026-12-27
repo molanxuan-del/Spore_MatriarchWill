@@ -39,11 +39,13 @@ public final class ProtoIncomeTest implements ProtoIncome.Access {
             nativeStore.receive(mind,1);
         }
         assert f.ledger.biomass()==124*FIXED_SCALE && nativeStore.balance==1109;
+        f.ledger.cradle("ref",true);
+        f.ledger.advance(1,0,1);
         for(int i=0;i<12;i++) {
             nativeStore.tick+=100;
             nativeStore.receive(IncomeSource.CRADLE,1);
         }
-        assert f.ledger.biomass()==130*FIXED_SCALE && nativeStore.balance==1115;
+        assert f.ledger.biomass()==130*FIXED_SCALE+2000 && nativeStore.balance==1115;
         assert f.ledger.transferIn(f.ledger.space());
         nativeStore.tick++;
         nativeStore.receive(mind,1);

@@ -9,6 +9,7 @@ import dev.matriarchwill.core.EchoMode;
 import dev.matriarchwill.core.GriefMode;
 import dev.matriarchwill.core.Protocol;
 import dev.matriarchwill.core.RendererMode;
+import dev.matriarchwill.core.UnitTier;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import static dev.matriarchwill.core.Protocol.require;
@@ -31,7 +32,9 @@ public record GovernanceSnapshot(
         int vaultPerMindCapB,
         int queenPassiveBPerMin,
         int mindTributeBPerMin,
-        int cradleTributeBPerMin,
+        double cradleTributeTier1BPerMin,
+        double cradleTributeTier2BPerMin,
+        double cradleTributeTier3BPerMin,
         int chargeProtoConstructorBiomass,
         // Energy and command seats
         int energyInitial,
@@ -75,6 +78,9 @@ public record GovernanceSnapshot(
         int costOrganBraurei,
         int costOrganDelusioner,
         int costOrganCradle,
+        int costOrganCradleE,
+        double cradleEnergyUpkeepPerMin,
+        double cradleRecycleRefundRatio,
         int costOrganHivetumor,
         int costOrganProto,
         // Placement and out-of-range surcharge
@@ -92,13 +98,15 @@ public record GovernanceSnapshot(
         int shellBaseE,
         int wombUnitB,
         int wombUnitE,
-        int hatchBaseRate,
-        int hatchPerCradle,
-        int hatchMaxCradles,
-        int hatchNormal,
-        int hatchEvolved,
-        int hatchHyper,
-        int hatchCalamity,
+        int hatchBaseSlots,
+        int hatchSlotsPerMind,
+        int hatchSlotsPerCradle,
+        int hatchMaxConcurrentSlots,
+        int hatchTimeNormalSec,
+        int hatchTimeEvolvedSec,
+        int hatchTimeSpecialSec,
+        int hatchTimeHyperSec,
+        int hatchTimeCalamitySec,
         // Mind transfers, local rules and management
         int costTransferE,
         int costAssignResearchE,
@@ -149,14 +157,14 @@ public record GovernanceSnapshot(
 
     private static final GovernanceSnapshot DEFAULTS = new GovernanceSnapshot(
             GriefMode.STANDARD, false, RendererMode.AUTO, false, EchoMode.ITEM,
-            120, 1800, 300, 20, 4, 6, 20,
+            120, 1800, 300, 20, 4, 6.0, 3.0, 1.5, 20,
             18, 100, 20, 0.2, 0.05, 2, 2, 0,
             0, 0, 1, 1, 20, 8, 4,
             0.03, 0.08, 0.2, 0.6, 0.3, 0.25, 0.6,
             2, 8, 24, 30, 100, 200, 28, 6,
-            30, 40, 45, 35, 50, 55, 80, 150, 300,
+            30, 40, 45, 35, 50, 55, 80, 10, 1.0, 0.60, 150, 300,
             0, 0, 4, 2, 10, 5, 0.5, 8, 6,
-            40, 6, 60, 4, 6, 2, 3, 1, 2, 4, 12,
+            40, 6, 60, 4, 3, 2, 1, 0, 10, 20, 25, 40, 120,
             1, 4, 15, 6, 2, 1, 1, 2, 3,
             4, 12, 8, 8, 8, 12, 12, 12,
             6, 3, 12, 6, 20, 10, 4, 20, 0.5, 6, 2,
@@ -166,7 +174,8 @@ public record GovernanceSnapshot(
         require(structureGriefMode != null && rendererMode != null && mycelialEchoMode != null);
         nonNegative(
                 vaultInitialB, vaultBaseCapB, vaultPerMindCapB, queenPassiveBPerMin,
-                mindTributeBPerMin, cradleTributeBPerMin, chargeProtoConstructorBiomass);
+                mindTributeBPerMin, cradleTributeTier1BPerMin, cradleTributeTier2BPerMin,
+                cradleTributeTier3BPerMin, chargeProtoConstructorBiomass);
         nonNegative(
                 energyInitial, energyBaseCap, energyPerMindCap, energyBaseRegenPerSec,
                 energyPerMindRegenPerSec, directBaseSlots, directPerMindSlots, directPerTowerSlots);
@@ -181,7 +190,8 @@ public record GovernanceSnapshot(
                 costUnitCalamityMin, costUnitCalamityMax, costUnitCustomEvolvedB, costUnitCustomEvolvedE);
         nonNegative(
                 costOrganMound, costOrganVigil, costOrganUsurper, costOrganUmarmed,
-                costOrganBraurei, costOrganDelusioner, costOrganCradle, costOrganHivetumor,
+                costOrganBraurei, costOrganDelusioner, costOrganCradle, costOrganCradleE,
+                cradleEnergyUpkeepPerMin, cradleRecycleRefundRatio, costOrganHivetumor,
                 costOrganProto);
         nonNegative(
                 placementProgramB, placementProgramE, placementAreaB, placementAreaE,
@@ -189,8 +199,7 @@ public record GovernanceSnapshot(
                 outOfRangeE);
         nonNegative(
                 shellBaseB, shellBaseE, wombUnitB, wombUnitE,
-                hatchBaseRate, hatchPerCradle, hatchMaxCradles, hatchNormal,
-                hatchEvolved, hatchHyper, hatchCalamity);
+                hatchBaseSlots, hatchSlotsPerMind, hatchSlotsPerCradle, hatchMaxConcurrentSlots);
         nonNegative(
                 costTransferE, costAssignResearchE, costDirectAssignE, costOrganizeForceE,
                 costEliteMarkE, costRallyE, costRuleAlertE, costRuleAutoCaptureE,
@@ -214,13 +223,36 @@ public record GovernanceSnapshot(
         require(batchMaxItems >= 1 && batchMaxItems <= 20);
         require(reenlistPrepRatio <= 1 && recycleRefundCap <= 1 && mutationTotalCap <= 0.5);
         require(templateFinalizeMult >= 1 && mutationBatchSize > 0);
-        require(hatchNormal > 0 && hatchEvolved > 0 && hatchHyper > 0 && hatchCalamity > 0);
+        require(cradleRecycleRefundRatio <= 0.60);
+        require(cradleTributeTier1BPerMin <= 12 && cradleTributeTier2BPerMin <= cradleTributeTier1BPerMin
+                && cradleTributeTier3BPerMin <= cradleTributeTier2BPerMin);
+        require(toFixed(cradleEnergyUpkeepPerMin) <= (Long.MAX_VALUE-1200)/Integer.MAX_VALUE);
+        for (int seconds : new int[]{hatchTimeNormalSec, hatchTimeEvolvedSec, hatchTimeSpecialSec,
+                hatchTimeHyperSec, hatchTimeCalamitySec}) require(seconds > 0 && seconds <= Integer.MAX_VALUE/20);
         require(maxCommandsPerTick > 0 && maxPathOpsPerTick > 0 && ruleEvalIntervalTicks > 0);
         require(inboundCapacity > 0 && outboundCapacity > 0 && mindInboxCapacity > 0);
     }
 
     private static void nonNegative(double... numbers) {
         for (double value : numbers) require(Double.isFinite(value) && value >= 0);
+    }
+
+    public int hatchSlots(int onlineMinds, int maintainedCradles) {
+        require(onlineMinds >= 0 && maintainedCradles >= 0);
+        long slots = hatchBaseSlots + (long) onlineMinds * hatchSlotsPerMind
+                + (long) maintainedCradles * hatchSlotsPerCradle;
+        return (int)Math.min(slots, hatchMaxConcurrentSlots == 0 ? Integer.MAX_VALUE : hatchMaxConcurrentSlots);
+    }
+
+    public int hatchTicks(UnitTier tier) {
+        return 20 * switch (tier) {
+            case NORMAL -> hatchTimeNormalSec;
+            case EVOLVED -> hatchTimeEvolvedSec;
+            case SPECIAL -> hatchTimeSpecialSec;
+            case HYPER -> hatchTimeHyperSec;
+            case CALAMITY -> hatchTimeCalamitySec;
+            default -> throw Protocol.invalid();
+        };
     }
 
     public static GovernanceSnapshot defaults() { return DEFAULTS; }

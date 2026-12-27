@@ -8,7 +8,7 @@ public record SpawnParams(String orderId, int line, int attempt, String producer
     public SpawnParams {
         id(orderId);
         id(producerRef);
-        require(line >= 0 && attempt >= 0 && count >= 1 && count <= 10);
+        require(line >= 0 && attempt >= 0 && count >= 1 && count <= 32);
         require((templateId == null) == (templateVer == null));
         if (templateId != null) {
             id(templateId);

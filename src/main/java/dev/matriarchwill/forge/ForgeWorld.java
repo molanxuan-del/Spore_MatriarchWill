@@ -161,6 +161,7 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
                 stack.minds.lost(ref);
                 stack.legion.lost(ref);
                 produced.remove(e.getUUID());
+                if (OrganKind.recyclable(species(e))) stack.ledger.recycle(ref,true);
             } else stack.minds.offline(ref);
             stack.production.cradle(ref,false);
             if (e instanceof dev.matriarchwill.evolution.MutationDraw.Host) spore.bindMutation(e,null,null,null,this::tick);
@@ -245,9 +246,50 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         return queen!=null && live(e) && (produced.contains(e.getUUID()) || MindNetworkManager.inside(
                 block(queen.blockPosition()),block(e.blockPosition()),256,64));
     }
+    private static final String FACILITY_OWNER="matriarchwill:facility_reign";
+    private String facilityOwner() { return stack.scope.worldKey()+"/"+stack.scope.queenEpoch(); }
+    private boolean friendly(LivingEntity e) {
+        var queen=get("queen");
+        return queen!=null && (e.getTeam()==null || queen.isAlliedTo(e));
+    }
+    /** A wild cradle may join the local network only when there is a single unambiguous queen. */
+    private boolean admitCradle(LivingEntity e) {
+        if (!friendly(e)) return false;
+        var tag=e.getPersistentData();
+        if (!tag.contains(FACILITY_OWNER)) {
+            if (!produced.contains(e.getUUID()) && loaded.values().stream().anyMatch(other ->
+                    live(other) && species(other).equals("spore:matriarch") && !managedQueen(other)
+                            && MindNetworkManager.inside(block(other.blockPosition()),block(e.blockPosition()),256,64)))
+                return false;
+            tag.putString(FACILITY_OWNER,facilityOwner());
+        }
+        return facilityOwner().equals(tag.getString(FACILITY_OWNER));
+    }
+    @Override public boolean discardOrgan(String ref) {
+        requireMainThread();
+        var e=get(ref);
+        if (!stack.active() || !live(e) || !friendly(e) || !OrganKind.recyclable(species(e))
+                || !isLoaded(e.level(),block(e.blockPosition())) || !domain(e)
+                || !facilityOwner().equals(e.getPersistentData().getString(FACILITY_OWNER))
+                || e.isPassenger() || e.isVehicle() || e.isDeadOrDying()) return false;
+        boolean cradle=species(e).equals(OrganKind.CRADLE.id());
+        if (cradle ? !priorCradles.contains(ref) && !produced.contains(e.getUUID())
+                : !produced.contains(e.getUUID())) return false;
+        if (stack.adapters.isProtectedBlock(e.level(),block(e.blockPosition()),get("queen"))
+                || get(ref)!=e || !stack.active()) return false;
+        dispatcher.recycling(e,now);
+        e.discard();
+        if (e.getRemovalReason()!=Entity.RemovalReason.DISCARDED) return false;
+        produced.remove(e.getUUID());
+        attempts.remove(e.getUUID());
+        priorCradles.remove(ref);
+        if (species(e).equals(OrganKind.PROTO.id())) stack.minds.lost(ref);
+        return true;
+    }
     private String authorizedNode(Entity e) {
         if (!stack.active() || !(e instanceof LivingEntity living) || !domain(living)
                 || !Set.of("spore:proto","spore:cradle").contains(species(e))) return null;
+        if (species(e).equals(OrganKind.CRADLE.id()) && !admitCradle(living)) return null;
         return ref(e);
     }
     @Override MindNetworkManager.Accounts accounts() {
@@ -411,6 +453,8 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
             return;
         }
         produced.add(child.getUUID());
+        if (OrganKind.recyclable(species(child)) && managedQueen(parent))
+            child.getPersistentData().putString(FACILITY_OWNER,facilityOwner());
         if (route==HatchHooks.Route.CONSTRUCTOR && localCost>0) stack.alert(ref(parent),"constructor_paid",now);
     }
 
@@ -445,6 +489,13 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         dispatch=p;
         try {
             var receipt=super.spawn(plan,p);
+            if (Boolean.TRUE.equals(receipt.added()) && !plan.shell() && !plan.carrier()) {
+                var e=get(receipt.entityRef());
+                if (live(e) && species(e).equals(plan.kind().id()) && OrganKind.recyclable(species(e))) {
+                    e.getPersistentData().putString(FACILITY_OWNER,facilityOwner());
+                    produced.add(e.getUUID());
+                }
+            }
             if (receipt.added()!=null) {
                 data.reconcile(p.orderId(),true);
                 attempts.values().removeIf(p::equals);
@@ -456,7 +507,11 @@ final class ForgeWorld extends RuntimeWorld implements HatchHooks.Port, NaturalL
         for (var item : Map.copyOf(attempts).entrySet()) {
             var e=loaded.get(item.getKey());
             var p=item.getValue();
-            if (!live(e) || !species(e).equals(OrganKind.VERVA.id()) || !stack.production.needsReview(p.orderId())) continue;
+            if (!live(e) || p.species()==null || !stack.production.needsReview(p.orderId())) continue;
+            boolean directed=tier(p.species())==UnitTier.CALAMITY;
+            if (directed ? !species(e).equals(OrganKind.RECONSTRUCTOR.id())
+                    || !p.species().equals(e.getPersistentData().getString(HatchHooks.DIRECTED_WOMB))
+                    : !species(e).equals(OrganKind.VERVA.id())) continue;
             var receipt=new SpawnReceipt(p.orderId(),p.line(),p.attempt(),true,ref(e),false,List.of(),null);
             if (stack.production.reconcile(receipt,now)) {
                 if ("awaiting_entity".equals(data.pendingOrders().get(p.orderId()))) data.reconcile(p.orderId(),true);

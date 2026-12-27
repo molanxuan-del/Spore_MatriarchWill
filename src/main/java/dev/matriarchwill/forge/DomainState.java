@@ -19,7 +19,19 @@ final class DomainState {
 
     QueenLedger.State ledger() {
         var vault = sections.get("vault");
-        return vault == null ? null : STORAGE.fromJson(object(vault,"ledger"), QueenLedger.State.class);
+        if (vault==null) return null;
+        var ledger=object(vault,"ledger").deepCopy();
+        if (!ledger.has("cradleRemainder")) {
+            // Legacy cradle tribute saved twelfths. New rates can be fractional.
+            object(ledger,"sources").entrySet().forEach(e -> {
+                if (!e.getKey().startsWith("CRADLE/")) return;
+                var source=e.getValue().getAsJsonObject();
+                int old=integer(source,"fraction");
+                require(old>=0 && old<12);
+                source.addProperty("fraction",old*FIXED_SCALE);
+            });
+        }
+        return STORAGE.fromJson(ledger, QueenLedger.State.class);
     }
 
     void restore(QueenAssembly a) {
@@ -28,6 +40,7 @@ final class DomainState {
         if (!epoch.equals(a.scope.queenEpoch())) {
             // Balances and unresolved holds are world-wide. Military authority never crosses a reign.
             require(a.world.roster(Set.of(),Set.of(),Set.of()));
+            a.ledger.newReign();
             a.world.newReign(object(sections.get("mind_receipts"),"native"));
             return;
         }
@@ -49,12 +62,44 @@ final class DomainState {
         a.behavior.restore(sections.get("templates"));
         a.evolution.restore(sections.get("mutation_batches"));
         var production = sections.get("production").deepCopy();
-        production.add("queue", sections.get("hatch_queue"));
+        var queue=sections.get("hatch_queue").deepCopy();
+        if (!queue.has("active") && queue.has("progress")) upgradeQueue(a,production,queue);
+        production.add("queue",queue);
         a.production.restore(STORAGE.fromJson(production,ProductionManager.State.class));
         if (sections.get("vault").has("vent")) {
             var vent = STORAGE.fromJson(object(sections.get("vault"),"vent"),SporeCoolingController.Saved.class);
             a.restoreVent(vent);
         }
+    }
+
+    /** Preserve the completed fraction of the former single line. Never dispatch during conversion. */
+    private static void upgradeQueue(QueenAssembly a,JsonObject production,JsonObject queue) {
+        var orders=object(production,"orders");
+        var settings=a.config.current();
+        orders.entrySet().forEach(e -> {
+            var plan=object(e.getValue().getAsJsonObject(),"plan");
+            var tier=a.world.tier(string(plan,"species"));
+            plan.addProperty("durationTicks",settings.hatchTicks(tier));
+            if (tier==dev.matriarchwill.core.UnitTier.CALAMITY) plan.addProperty("kind","spore:reconstructor");
+        });
+        for (var raw : queue.getAsJsonArray("waiting")) {
+            var line=raw.getAsJsonObject();
+            line.add("ticks",object(object(orders,id(line,"id")),"plan").get("durationTicks"));
+        }
+        var slots=new JsonArray();
+        long progress=queue.get("progress").getAsLong();
+        if (queue.has("running") && !queue.get("running").isJsonNull()) {
+            var line=object(queue,"running");
+            long full=1200L*integer(line,"points");
+            require(progress>=0 && progress<full);
+            int ticks=integer(object(object(orders,id(line,"id")),"plan"),"durationTicks");
+            line.addProperty("ticks",ticks);
+            var slot=new JsonObject();
+            slot.add("line",line);
+            slot.addProperty("elapsed",Math.min(ticks-1,(int)((double)progress / full * ticks)));
+            slots.add(slot);
+        } else require(progress==0);
+        queue.add("active",slots);
     }
 
     private static JsonObject fields(JsonObject source, String... keys) {

@@ -35,19 +35,19 @@ public final class OverviewToolHandlers {
     /** Authoritative fixed-unit totals from the ledger and actual native heat/slot readings. */
     public record Totals(long vaultB, long reservedB, long capB, long passiveB, long upkeepB,
                          long energy, long reservedE, long capE, long regenE, float heat, boolean opening,
-                         int directUsed, int directCap, int minds, int cradles, int rate, int queue,
+                         int directUsed, int directCap, int minds, int cradles, int maxHatchSlots, int queue,
                          JsonObject cooling) {
         public Totals(long vaultB, long reservedB, long capB, long passiveB, long upkeepB,
                       long energy, long reservedE, long capE, long regenE, float heat, boolean opening,
-                      int directUsed, int directCap, int minds, int cradles, int rate, int queue) {
+                      int directUsed, int directCap, int minds, int cradles, int maxHatchSlots, int queue) {
             this(vaultB, reservedB, capB, passiveB, upkeepB, energy, reservedE, capE, regenE, heat, opening,
-                    directUsed, directCap, minds, cradles, rate, queue, new JsonObject());
+                    directUsed, directCap, minds, cradles, maxHatchSlots, queue, new JsonObject());
         }
         @Override public JsonObject cooling() { return cooling.deepCopy(); }
         public Totals {
             cooling = cooling.deepCopy();
             require(Float.isFinite(heat) && heat >= 0 && directUsed >= 0 && directCap >= 0
-                    && minds >= 0 && cradles >= 0 && rate >= 0 && queue >= 0);
+                    && minds >= 0 && cradles >= 0 && maxHatchSlots >= 0 && queue >= 0);
         }
         public JsonObject json() {
             var out = new JsonObject();
@@ -67,7 +67,7 @@ public final class OverviewToolHandlers {
             out.addProperty("direct_free", Math.max(0, directCap - directUsed));
             out.addProperty("online_minds", minds);
             out.addProperty("active_cradles", cradles);
-            out.addProperty("hatch_rate_per_min", rate);
+            out.addProperty("max_hatch_slots", maxHatchSlots);
             out.addProperty("hatch_queue_len", queue);
             cooling().entrySet().forEach(e -> out.add(e.getKey(), e.getValue()));
             return out;
@@ -75,7 +75,7 @@ public final class OverviewToolHandlers {
         public static Totals initial(GovernanceSnapshot g) {
             return new Totals(toFixed(g.vaultInitialB()), 0, toFixed(g.vaultBaseCapB()),
                     toFixed(g.queenPassiveBPerMin()), 0, toFixed(g.energyInitial()), 0, toFixed(g.energyBaseCap()),
-                    toFixed(g.energyBaseRegenPerSec()), 0, false, 0, g.directBaseSlots(), 0, 0, g.hatchBaseRate(), 0);
+                    toFixed(g.energyBaseRegenPerSec()), 0, false, 0, g.directBaseSlots(), 0, 0, g.hatchSlots(0,0), 0);
         }
     }
 

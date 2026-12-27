@@ -131,7 +131,7 @@ public final class QueenCore {
         overview.expire(now);
         admitted = config.current().maxCommandsPerTick();
         if (!auth.active()) return;
-        services.economy.advance(now, services.minds.onlineCount(), services.production.activeCradles());
+        services.economy.advance(now, services.minds.onlineCount(), services.production.onlineCradles());
         services.production.tickStart(now);
     }
 

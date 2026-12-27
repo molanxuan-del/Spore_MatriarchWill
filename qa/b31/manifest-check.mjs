@@ -89,6 +89,10 @@ const vent = manifest.tools.find(t => t.op === 'vent_heat')
 assert(vent.mutates_state && vent.pricing_mode === 'free')
 assert.deepEqual(vent.parameters.properties.action.enum, ['open', 'close', 'status'])
 assert.deepEqual(vent.parameters.required, ['action'])
+const deploy = manifest.tools.find(t => t.op === 'deploy_and_produce').parameters
+assert.deepEqual(deploy.required, ['action'])
+assert(deploy.properties.action.enum.includes('recycle_organ') && deploy.properties.unit_ref)
+assert.deepEqual(deploy.properties.count, {type: 'integer', minimum: 1, maximum: 32})
 const actual = manifest.tools.map(t => t.op)
 assert(uniqueStrings(actual), 'duplicate or empty op')
 assert.deepEqual(actual.toSorted(), names.toSorted())
@@ -162,6 +166,17 @@ if (compile) {
     assert(!schema.Check({...example, session_epoch: 'e1'}), t.op + ' accepted bridge fields')
     if (invalid[t.op]) assert(!schema.Check({...example, ...invalid[t.op]}), t.op + ' accepted invalid args')
   }
+  const production = compile(deploy)
+  const make = {action:'produce', species:'spore:sieger', placement:{mode:'program'}}
+  for (const count of [1,20,32]) assert(production.Check({...make,count}))
+  for (const count of [0,33,1.5]) assert(!production.Check({...make,count}))
+  for (const args of [{action:'recycle_organ',unit_ref:'u1'}, {action:'queue_list'},
+    {action:'queue_cancel',queue_id:'q1'}, {action:'queue_reorder',queue_id:'q1',new_priority:0}]) {
+    assert(production.Check(args) && production.Check({...args,placement:make.placement}))
+    assert(!production.Check({...args,placement:{mode:'exact',pos:{x:0,y:1,z:0}}}))
+  }
+  assert(!production.Check({action:'recycle_organ'}) && !production.Check({action:'deploy_organ',kind:'cradle'}))
+  console.log('Production OK: count 1/20/32, queue and recycle placement rules')
   console.log('Pi TypeBox OK: 30 valid payloads, 30 unknown fields and 10 invalid variants checked')
 } else {
   console.log('Pi TypeBox not installed. Only the offline manifest/schema checks ran.')

@@ -20,11 +20,12 @@ public final class QueenLedger implements EconomyService {
     }
     public record Hold(Key key, BudgetReservation ticket, long b, long e, boolean settled) {}
     public record Income(long tick, int fraction, String receipt) {
-        public Income { require(tick >= -1 && fraction >= 0 && fraction < 12); }
+        public Income { require(tick >= -1 && fraction >= 0 && fraction < 12*FIXED_SCALE); }
     }
     public record State(long vault, long energy, long lastTick, long serial, List<Hold> holds,
                         Map<String,Income> sources, UpkeepTracker.State upkeep, Map<String,Long> recycling,
-                        long unresolvedB, long unresolvedE) {
+                        long unresolvedB, long unresolvedE, long cradleRemainder,
+                        long lastRefundedB, long lastFreedEnergy) {
         public State { holds = List.copyOf(holds); sources = Map.copyOf(sources); recycling = Map.copyOf(recycling); }
     }
     private final GovernanceProvider config;
@@ -35,7 +36,13 @@ public final class QueenLedger implements EconomyService {
     private final UpkeepTracker upkeep = new UpkeepTracker();
     private final RecycleGuard recycling = new RecycleGuard();
     private long vault, energy, heldB, heldE, cap, energyCap, serial, lastTick = -1;
-    private int minds, cradles, towers;
+    private int minds, cradles, towers, eligible;
+    private long cradleRemainder, refunded, freed;
+    private final SortedSet<String> onlineCradles = new TreeSet<>();
+    private final Map<String,Integer> sustained = new LinkedHashMap<>();
+    private record OrganDebit(Set<String> refs,long base) {}
+    private final Map<String,OrganDebit> organDebits = new HashMap<>();
+    private IntSupplier activeHatches = () -> 0;
     private long unresolvedB, unresolvedE;
     private IntSupplier queueSize = () -> 0;
     private Supplier<JsonObject> cooling = JsonObject::new;
@@ -57,6 +64,11 @@ public final class QueenLedger implements EconomyService {
             serial = saved.serial();
             lastTick = saved.lastTick();
             require(vault >= 0 && energy >= 0 && serial >= 0);
+            require(saved.cradleRemainder >= 0 && saved.cradleRemainder < 1200);
+            cradleRemainder = saved.cradleRemainder;
+            require(saved.lastRefundedB>=0 && saved.lastFreedEnergy>=0);
+            refunded=saved.lastRefundedB;
+            freed=saved.lastFreedEnergy;
             sources.putAll(saved.sources());
             upkeep.restore(saved.upkeep());
             recycling.restore(saved.recycling());
@@ -74,7 +86,7 @@ public final class QueenLedger implements EconomyService {
         }
     }
     public State save() { return new State(vault, energy, lastTick, serial, List.copyOf(holds.values()), sources,
-            upkeep.save(),recycling.save(),unresolvedB,unresolvedE); }
+            upkeep.save(),recycling.save(),unresolvedB,unresolvedE,cradleRemainder,refunded,freed); }
     public boolean holds(BudgetReservation ticket) { return lookup(ticket) != null; }
     public long capacityB() { return cap; }
     public long capacityE() { return energyCap; }
@@ -91,6 +103,34 @@ public final class QueenLedger implements EconomyService {
         heat = reading;
         opening = hot;
     }
+    public void hatchTelemetry(IntSupplier active) { activeHatches = Objects.requireNonNull(active); }
+    public int onlineCradles() { return onlineCradles.size(); }
+    public int sustainedCradles() { return cradles; }
+    public boolean sustained(String ref) { return sustained.containsKey(ref); }
+    public int maxHatchSlots() { return config.current().hatchSlots(minds,cradles); }
+
+    /** Losing a paid facility frees its slot immediately. A replacement first pays on the next START. */
+    public void cradle(String ref, boolean online) {
+        id(ref);
+        if (online) {
+            if (onlineCradles.add(ref)) eligible++;
+        } else if (onlineCradles.remove(ref)) {
+            eligible--;
+            if (sustained.remove(ref) != null) cradles--;
+        }
+    }
+    public JsonObject productionTelemetry() {
+        var g = config.current();
+        var out = new JsonObject();
+        out.addProperty("active_hatch_slots",activeHatches.getAsInt());
+        out.addProperty("max_hatch_slots",g.hatchSlots(minds,cradles));
+        out.addProperty("active_cradles",cradles);
+        out.addProperty("suspended_cradles",Math.max(0,eligible-cradles));
+        out.addProperty("cradle_energy_upkeep_per_min",encodeFixed(cradles*toFixed(g.cradleEnergyUpkeepPerMin())));
+        out.addProperty("refunded_b",encodeFixed(refunded));
+        out.addProperty("freed_energy_upkeep_per_min",encodeFixed(freed));
+        return out;
+    }
     public void cooling(Supplier<JsonObject> status) { cooling = Objects.requireNonNull(status); }
     public int slots(GovernanceSnapshot g) {
         return Math.toIntExact(g.directBaseSlots() + (long)minds*g.directPerMindSlots() + (long)towers*g.directPerTowerSlots());
@@ -102,6 +142,25 @@ public final class QueenLedger implements EconomyService {
         long credit = Math.min(space(), recycling.claim(ref, nativeSalvage, config.current().recycleRefundCap()));
         vault += credit;
         return credit;
+    }
+    /** A successful world insertion alone never establishes a refund right. Settle the ticket first. */
+    public void stageOrgans(BudgetReservation ticket, Set<String> refs, long base) {
+        if (base==0) return;
+        var h=lookup(ticket);
+        require(h!=null && !h.settled && base>0 && !refs.isEmpty() && base<=h.b/refs.size());
+        for (String ref : refs) id(ref);
+        require(organDebits.putIfAbsent(ticket.reservationId(),new OrganDebit(Set.copyOf(refs),base))==null);
+    }
+    public void newReign() {
+        recycling.newReign();
+        refunded=freed=0;
+    }
+    public void recycledOrgan(String ref, boolean wasSustained) {
+        var g=config.current();
+        refunded=Math.min(space(),recycling.claim(ref,false,g.cradleRecycleRefundRatio()));
+        vault+=refunded;
+        freed=wasSustained ? toFixed(g.cradleEnergyUpkeepPerMin()) : 0;
+        cradle(ref,false);
     }
     private void capacities(GovernanceSnapshot g) {
         cap = toFixed(g.vaultBaseCapB() + (double)minds * g.vaultPerMindCapB());
@@ -115,11 +174,23 @@ public final class QueenLedger implements EconomyService {
         if (now <= lastTick) return;
         lastTick = now;
         minds = onlineMinds;
-        cradles = activeCradles;
+        eligible = activeCradles;
         var g = config.current();
         capacities(g);
         vault += Math.min(space(), toFixed(g.queenPassiveBPerMin()) / 1200);
         energy += Math.min(Math.max(0, energyCap - energy), energyRate(g) / 20);
+        long cost = toFixed(g.cradleEnergyUpkeepPerMin());
+        long available = Math.min(availableE(),Long.MAX_VALUE/1200) * 1200;
+        cradles = cost == 0 ? eligible
+                : (int)Math.min(eligible,Math.max(0,available-cradleRemainder)/cost);
+        long total = cradleRemainder + cradles*cost;
+        energy -= total/1200;
+        cradleRemainder = total%1200;
+        sustained.clear();
+        for (String ref : onlineCradles) {
+            if (sustained.size() >= cradles) break;
+            sustained.put(ref,sustained.size()+1);
+        }
         vault -= Math.min(availableB(), upkeep.next(g));
     }
 
@@ -134,8 +205,13 @@ public final class QueenLedger implements EconomyService {
         if (previous.tick >= tick || receipt != null && receipt.equals(previous.receipt)) return false;
         var g = config.current();
         boolean mind = kind == IncomeSource.MIND;
-        int period = mind ? 6 : 12;
-        int part = previous.fraction + Math.min(period, mind ? g.mindTributeBPerMin() : g.cradleTributeBPerMin());
+        Integer rank = sustained.get(ref);
+        if (!mind && rank == null) return false;
+        int period = mind ? 6 : Math.toIntExact(12*FIXED_SCALE);
+        int step = mind ? Math.min(period,g.mindTributeBPerMin()) : Math.toIntExact(toFixed(
+                rank <= 3 ? g.cradleTributeTier1BPerMin() : rank <= 6 ? g.cradleTributeTier2BPerMin()
+                        : g.cradleTributeTier3BPerMin()));
+        int part = previous.fraction + step;
         sources.put(source, new Income(tick, part % period, receipt));
         if (part < period || space() < FIXED_SCALE || !debitLocalPoint.getAsBoolean()) return false;
         vault += FIXED_SCALE;
@@ -225,6 +301,9 @@ public final class QueenLedger implements EconomyService {
         var h = lookup(t);
         if (h == null || h.settled) return;
         debit(t, out.chargedB(), out.chargedE());
+        var placed=organDebits.remove(t.reservationId());
+        if (placed!=null && out.accepted() && out.chargedB() >= placed.base*placed.refs.size())
+            placed.refs.forEach(ref -> recycling.produced(ref,placed.base));
         h = lookup(t);
         holds.put(t.reservationId(), new Hold(h.key, t, h.b, h.e, true));
         if (!out.accepted() || (h.b == 0 && h.e == 0) || (Boolean.TRUE.equals(out.applied()) && out.error() == null)) release(t);
@@ -234,16 +313,18 @@ public final class QueenLedger implements EconomyService {
         if (h == null) return;
         heldB -= h.b;
         heldE -= h.e;
+        organDebits.remove(t.reservationId());
         holds.remove(t.reservationId());
         requests.remove(h.key);
     }
     public Totals totals(GovernanceSnapshot g) {
         Float current = heat.get();
+        var telemetry=cooling.get().deepCopy();
+        productionTelemetry().entrySet().forEach(e -> telemetry.add(e.getKey(),e.getValue()));
         return new Totals(vault, heldB, cap, toFixed(g.queenPassiveBPerMin()), upkeep.rate(g),
                 energy, heldE, energyCap, energyRate(g), current == null ? 0 : current, opening.getAsBoolean(),
                 upkeep.used(), slots(g), minds, cradles,
-                Math.toIntExact(g.hatchBaseRate() + Math.min(cradles,g.hatchMaxCradles()) * (long)g.hatchPerCradle()),
-                queueSize.getAsInt(), cooling.get());
+                g.hatchSlots(minds,cradles), queueSize.getAsInt(), telemetry);
     }
     public JsonObject balance(GovernanceSnapshot g) { return totals(g).json(); }
     @Override public List<QueenToolHandler> handlers() {

@@ -25,9 +25,26 @@
 {"limits":{"maxToolCallsPerTurn":12,"maxApiCallsPerHour":120,"dailyCostUsdCap":2,"requestTimeoutMs":45000}}
 ```
 
-## 0.2.0 · B3.1 的 112 项 COMMON 配置
+## 摇篮负载与回收
 
-30 项工具中，24 项通过 Java 桥接，6 项文档操作在本地 Node 内完成。以下按 `GovernanceSnapshot.defaults()` 排列，都是顶层键。`_b` 为生物质点，`_e` 为精力点，兵种、器官、军费默认用生物质。比例用小数。修改后检查整份快照，非法组合会保留上一有效版本。容量变动建议重启核实。批量为 1–20，变异占比至多 0.5，初值不可超过基础容量。
+默认并行槽为 `3 + 2 × 在线心智 + 1 × 在线且维持中的摇篮`。硬上限 0 表示不封顶，正值只限制新入槽。孵化秒数在接单时锁定，设施只增加槽位。举例，2 座在线心智、3 座生效摇篮可同时孵 4 只灾厄和 6 只其他兵种。灾厄每只仍需 120 秒。
+
+| 在线心智 | 维持摇篮 | 每分钟回复精力 | 扣维护后的净回复 |
+|---:|---:|---:|---:|
+| 0 | 8 | 12 | 4 |
+| 0 | 12 | 12 | 0 |
+| 2 | 8 | 18 | 10 |
+| 2 | 18 | 18 | 0 |
+
+上表不含其他动作开销。摇篮可先使用未预留的存量精力，存量和即时回复不足时按稳定顺序软休眠，停供槽位和上交，保留实体。精力恢复后自动复工。上交按原生整点收入与余数累计，第三档 2 分钟上交 3 点。三级上交率须按序不增，每级最高 12 质/分。
+
+`recycle_organ` 无精力门槛，默认已付 80 质的摇篮最多退 48 质。卸载、已死亡、非己方及其他任期的器官不可回收。未付费器官没有退款。`balance` 和观察台可核对单次退款与释放的维护费。`queue_cancel` 只释放等待行，已锁定的在孵行保留。降容时观察台可能暂时显示占用大于上限。
+
+升级前停服备份。旧版 109 或 112 键的 v2 授权快照会补全新配置，旧单槽按已完成比例恢复。旧的每分钟进度、单兵进度点及单一摇篮上交键不再生效。
+
+## 0.2.0 · B3.1 的 119 项 COMMON 配置
+
+30 项工具中，24 项通过 Java 桥接，6 项文档操作在本地 Node 内完成。以下按 `GovernanceSnapshot.defaults()` 排列，都是顶层键。`_b` 为生物质点，`_e` 为精力点，兵种、器官、军费默认用生物质。比例用小数。修改后检查整份快照，非法组合会保留上一有效版本。容量变动建议重启核实。情报查询批量为 1–20，投放生产 count 为 1–32，变异占比至多 0.5，初值不可超过基础容量。
 
 | 键 | 默认 | 用途 |
 |---|---:|---|
@@ -41,7 +58,9 @@
 | `vault_per_mind_cap_b` | `300` | 每在线心智增容 |
 | `queen_passive_b_per_min` | `20` | 母皇每分收入 |
 | `mind_tribute_b_per_min` | `4` | 心智每分上交 |
-| `cradle_tribute_b_per_min` | `6` | 摇篮每分上交 |
+| `cradle_tribute_tier1_b_per_min` | `6.0` | 第 1–3 座在维持的摇篮，每座每分钟上交 |
+| `cradle_tribute_tier2_b_per_min` | `3.0` | 第 4–6 座，每座每分钟上交 |
+| `cradle_tribute_tier3_b_per_min` | `1.5` | 第 7 座起，每座每分钟上交 |
 | `charge_proto_constructor_biomass` | `20` | 心智本地建体扣款 |
 | `energy_initial` | `18` | 初始精力 |
 | `energy_base_cap` | `100` | 精力基础上限 |
@@ -79,7 +98,10 @@
 | `cost_organ_umarmed` | `35` | 拥孢体 |
 | `cost_organ_braurei` | `50` | 酿毒体 |
 | `cost_organ_delusioner` | `55` | 妄念体 |
-| `cost_organ_cradle` | `80` | 摇篮 |
+| `cost_organ_cradle` | `80` | 摇篮基础造价，单位为生物质 |
+| `cost_organ_cradle_e` | `10` | 每座摇篮建造精力，按常规计热 |
+| `cradle_energy_upkeep_per_min` | `1.0` | 每座生效摇篮每分钟维护精力 |
+| `cradle_recycle_refund_ratio` | `0.60` | 主动回收器官返还实付基础造价的比例，上限为 0.60 |
 | `cost_organ_hivetumor` | `150` | 蜂巢肿瘤 |
 | `cost_organ_proto` | `300` | 心智 |
 | `placement_program_b` | `0` | 程序选址 |
@@ -95,13 +117,15 @@
 | `shell_base_e` | `6` | 护壳 |
 | `womb_unit_b` | `60` | 每座重构体 |
 | `womb_unit_e` | `4` | 每座重构体 |
-| `hatch_base_rate` | `6` | 每分孵化进度 |
-| `hatch_per_cradle` | `2` | 每摇篮加速 |
-| `hatch_max_cradles` | `3` | 计入摇篮上限 |
-| `hatch_normal` | `1` | 普通所需进度 |
-| `hatch_evolved` | `2` | 进化所需进度 |
-| `hatch_hyper` | `4` | 高阶所需进度 |
-| `hatch_calamity` | `12` | 灾厄所需进度 |
+| `hatch_base_slots` | `3` | 母皇基础并行槽位 |
+| `hatch_slots_per_mind` | `2` | 每座在线心智提供的并行槽位 |
+| `hatch_slots_per_cradle` | `1` | 每座在线且维持中的摇篮提供的并行槽位 |
+| `hatch_max_concurrent_slots` | `0` | 0 表示不设硬上限，正数限制新入槽 |
+| `hatch_time_normal_sec` | `10` | 普通兵固定孵化秒数，默认 200 刻 |
+| `hatch_time_evolved_sec` | `20` | 进化兵固定孵化秒数，默认 400 刻 |
+| `hatch_time_special_sec` | `25` | 特殊兵固定孵化秒数，默认 500 刻 |
+| `hatch_time_hyper_sec` | `40` | 高阶兵固定孵化秒数，默认 800 刻 |
+| `hatch_time_calamity_sec` | `120` | 灾厄固定孵化秒数，默认 2400 刻 |
 | `cost_transfer_e` | `1` | 调配每批 |
 | `cost_assign_research_e` | `4` | 任命研究 |
 | `cost_direct_assign_e` | `15` | 任命直属 |

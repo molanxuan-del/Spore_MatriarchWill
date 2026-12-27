@@ -22,8 +22,14 @@ public enum OrganKind {
 
     public String id() { return id; }
 
+    /** Neither physical carriers nor the controlling queen can be scrapped as facilities. */
+    public static boolean recyclable(String species) {
+        for (var kind : values()) if (kind.id.equals(species)) return kind != VERVA && kind != RECONSTRUCTOR;
+        return false;
+    }
+
     public static OrganKind fromId(String id) {
-        for (var value : values()) if (value.id.equals(id)) return value;
+        for (var value : values()) if (value.id.equals(id) || value == CRADLE && "cradle".equals(id)) return value;
         throw Protocol.invalid();
     }
 }

@@ -146,7 +146,7 @@ public final class Wave0ContractTest {
     private static void governance() throws Exception {
         var g = GovernanceSnapshot.defaults();
         var json = g.toJson();
-        check(json.size() == 112 && json.size() == GovernanceSnapshot.class.getRecordComponents().length, "config coverage");
+        check(json.size() == 119 && json.size() == GovernanceSnapshot.class.getRecordComponents().length, "config coverage");
         var guide = Path.of("docs","SERVER-ADMIN-GUIDE.md");
         if (Files.exists(guide)) {
             var listed = new JsonObject();
@@ -172,9 +172,15 @@ public final class Wave0ContractTest {
                 && g.costReadIntelBatchE() == 1 && g.batchMaxItems() == 20 && g.costReadImageFirstE() == 8
                 && g.costTransferE() == 1 && g.costAssignResearchE() == 4, "reference query prices");
         check(g.vaultInitialB() == 120 && g.vaultBaseCapB() + g.vaultPerMindCapB() * 2 == 2400
-                && g.queenPassiveBPerMin() + 2 * g.mindTributeBPerMin() + 3 * g.cradleTributeBPerMin() == 46,
+                && g.queenPassiveBPerMin() + 2 * g.mindTributeBPerMin() + 3 * g.cradleTributeTier1BPerMin() == 46,
                 "vault and income");
-        check(g.hatchBaseRate() + g.hatchPerCradle() * g.hatchMaxCradles() == 12 && g.wombUnitB() == 60
+        check(g.hatchSlots(2,10) == 17 && g.hatchSlots(0,0)==3 && g.hatchMaxConcurrentSlots()==0
+                && g.hatchTicks(UnitTier.NORMAL)==200 && g.hatchTicks(UnitTier.EVOLVED)==400
+                && g.hatchTicks(UnitTier.SPECIAL)==500 && g.hatchTicks(UnitTier.HYPER)==800
+                && g.hatchTicks(UnitTier.CALAMITY)==2400, "independent hatch defaults");
+        check(g.cradleTributeTier2BPerMin()==3.0 && g.cradleTributeTier3BPerMin()==1.5
+                && g.costOrganCradle()==80 && g.costOrganCradleE()==10 && g.cradleRecycleRefundRatio()==0.60
+                && GovernanceSnapshot.toFixed(g.cradleEnergyUpkeepPerMin())/1200==100 && g.wombUnitB() == 60
                 && g.shellBaseB() == 40 && g.placementAreaB() == 4 && g.placementExactB() == 10
                 && g.outOfRangeBMult() == 0.5 && g.outOfRangeBMin() == 8, "construction defaults");
         check(g.mutationCostFactorB() * 5 * 6 == 180 && g.mutationCostFactorE() * 5 * 6 == 60

@@ -161,11 +161,24 @@ public final class QueenData extends SavedData {
                     && data.auth.dimension().equals(tag.getString("dimension"))
                     && Objects.equals(data.auth.owner(), tag.hasUUID("owner_queen_uuid") ? tag.getUUID("owner_queen_uuid") : null));
             var config = read(tag, "setup_config_snapshot");
-            // The pre-assembly v2 snapshot predated only these three optional cooling settings.
+            // Only stored v2 authorization snapshots may omit the later settings.
             var defaults = GovernanceSnapshot.defaults().toJson();
-            var cooling = List.of("mind_cooling_per_sec","chest_open_bonus_cooling_per_sec","chest_close_delay_ticks");
-            if (config.size() == defaults.size() - cooling.size() && cooling.stream().noneMatch(config::has))
-                cooling.forEach(key -> config.add(key, defaults.get(key)));
+            if (config.has("hatch_base_rate")) {
+                var replaced = List.of("cradle_tribute_b_per_min","hatch_base_rate","hatch_per_cradle","hatch_max_cradles",
+                        "hatch_normal","hatch_evolved","hatch_hyper","hatch_calamity");
+                require(config.size()==109 || config.size()==112);
+                for (String key : replaced) require(integer(config,key)>=0);
+                replaced.forEach(config::remove);
+                defaults.entrySet().forEach(e -> {
+                    String k=e.getKey();
+                    if (k.startsWith("hatch_") || k.startsWith("cradle_") || k.equals("cost_organ_cradle_e")) {
+                        require(!config.has(k));
+                        config.add(k,e.getValue());
+                    }
+                });
+                var cooling=List.of("mind_cooling_per_sec","chest_open_bonus_cooling_per_sec","chest_close_delay_ticks");
+                if (cooling.stream().noneMatch(config::has)) cooling.forEach(key -> config.add(key, defaults.get(key)));
+            }
             data.setup = GovernanceSnapshot.fromJson(config);
             data.ledger = IdempotencyLedger.restore(read(tag, "idempotency"));
             data.plan = read(tag, "wake_plan");

@@ -1,6 +1,10 @@
 package dev.matriarchwill.forge;
 
 import dev.matriarchwill.registry.BombardReceipt;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import net.minecraft.nbt.CompoundTag;
 import static dev.matriarchwill.core.Protocol.*;
 import static dev.matriarchwill.forge.LaneIAssemblyTest.*;
@@ -13,7 +17,105 @@ public final class LaneIForgeTest {
         data.active(a);
         return a;
     }
+    private static JsonObject section(CompoundTag tag,String key) {
+        return JsonParser.parseString(new String(tag.getByteArray(key),StandardCharsets.UTF_8)).getAsJsonObject();
+    }
+    private static void section(CompoundTag tag,String key,JsonObject tree) {
+        tag.putByteArray(key,tree.toString().getBytes(StandardCharsets.UTF_8));
+    }
+    private static void legacy(CompoundTag snapshot) {
+        CompoundTag old=snapshot.copy();
+        var config=section(old,"setup_config_snapshot");
+        config.keySet().removeIf(k -> k.startsWith("cradle_") || k.startsWith("hatch_") || k.equals("cost_organ_cradle_e"));
+        config.addProperty("cradle_tribute_b_per_min",6);
+        config.addProperty("hatch_base_rate",6);
+        config.addProperty("hatch_per_cradle",2);
+        config.addProperty("hatch_max_cradles",3);
+        config.addProperty("hatch_normal",1);
+        config.addProperty("hatch_evolved",2);
+        config.addProperty("hatch_hyper",4);
+        config.addProperty("hatch_calamity",12);
+        assert config.size()==112;
+        section(old,"setup_config_snapshot",config);
+        var queue=section(old,"hatch_queue");
+        var slot=queue.remove("active").getAsJsonArray().get(0).getAsJsonObject();
+        var line=object(slot,"line");
+        line.remove("ticks");
+        line.addProperty("points",2);
+        queue.add("running",line);
+        queue.addProperty("progress",6*integer(slot,"elapsed"));
+        section(old,"hatch_queue",queue);
+        var production=section(old,"production");
+        var plan=object(object(object(production,"orders"),"hatch"),"plan");
+        plan.remove("durationTicks");
+        plan.addProperty("progress",2);
+        section(old,"production",production);
+        var vault=section(old,"vault");
+        var ledger=object(vault,"ledger");
+        ledger.remove("cradleRemainder");
+        object(ledger,"sources").add("CRADLE/legacy",parse("{'tick':8,'fraction':6}".replace((char)39,'"')));
+        section(old,"vault",vault);
+        var restored=QueenData.load(old);
+        assert !restored.quarantined() && restored.setupSnapshot().toJson().size()==119;
+        try(var a=load(restored)) {
+            assert a.production.save().queue().active().get(0).elapsed()==8;
+            assert a.ledger.save().sources().get("CRADLE/legacy").fraction()==6*FIXED_SCALE;
+            run(a,11,401);
+            assert a.production.queueLength()==1;
+            run(a,402,422);
+            assert a.production.save().deliveries().delivered().size()==1;
+        }
+        for (String key:List.of("chest_close_delay_ticks","chest_open_bonus_cooling_per_sec","mind_cooling_per_sec")) config.remove(key);
+        section(old,"setup_config_snapshot",config);
+        assert !QueenData.load(old).quarantined();
+        config.remove("energy_initial");
+        section(old,"setup_config_snapshot",config);
+        assert QueenData.load(old).quarantined();
+    }
+    private static void restartParallel() {
+        var data=new QueenData();
+        String ref;
+        CompoundTag save;
+        try(var a=load(data)) {
+            a.core.start(1);
+            var one=ok(a,"deploy_and_produce","plant","{'action':'deploy_organ','kind':'cradle','placement':{'mode':'program'}}");
+            ref=string(one.privateResult(),"entity_ref");
+            ok(a,"deploy_and_produce","evolved",PRODUCE);
+            ok(a,"deploy_and_produce","normal",PRODUCE.replace("knight","inf_human"));
+            a.core.end();
+            run(a,2,100);
+            assert a.production.save().queue().active().size()==2;
+            save=data.save(new CompoundTag());
+        }
+        var restored=QueenData.load(save);
+        assert !restored.quarantined();
+        try(var a=load(restored)) {
+            assert a.core.balance().reservedB()==10*FIXED_SCALE;
+            assert a.production.save().queue().active().stream().allMatch(x -> x.elapsed()==99);
+            a.core.start(101);
+            var receipt=ok(a,"deploy_and_produce","scrap","{'action':'recycle_organ','unit_ref':'"+ref+"'}");
+            assert amount(receipt.privateResult(),"refunded_b")==48*FIXED_SCALE && a.world.entity(ref).isEmpty();
+            a.core.end();
+            run(a,102,200);
+            assert a.production.queueLength()==2;
+            run(a,201,211);
+            assert a.production.queueLength()==1;
+            assert a.production.save().deliveries().carriers().size()==1;
+            save=restored.save(new CompoundTag());
+        }
+        try(var a=load(QueenData.load(save))) {
+            assert amount(a.core.balance().json(),"refunded_b")==48*FIXED_SCALE;
+            assert amount(a.core.balance().json(),"freed_energy_upkeep_per_min")==FIXED_SCALE;
+            run(a,212,421);
+            assert a.production.save().deliveries().delivered().size()==2;
+            assert a.core.balance().reservedB()==0 && a.world.entity(ref).isEmpty();
+            a.core.start(422);
+            assert !send(a,"deploy_and_produce","twice","{'action':'recycle_organ','unit_ref':'"+ref+"'}",500).accepted();
+            a.core.end();
+        }
+    }
     public static void main(String[] args) {
+        restartParallel();
         var data=new QueenData();
         CompoundTag tag;
         long reservedB, reservedE;
@@ -46,6 +148,7 @@ public final class LaneIForgeTest {
             reservedE=a.core.balance().reservedE();
             assert reservedB==20*FIXED_SCALE && reservedE==24*FIXED_SCALE;
         }
+        legacy(tag);
         var restored=QueenData.load(tag);
         assert !restored.quarantined();
         try (var a=load(restored)) {
@@ -75,6 +178,6 @@ public final class LaneIForgeTest {
             assert !a.core.balance().opening();
             assert !QueenData.load(restored.save(new CompoundTag())).quarantined();
         }
-        System.out.println("Lane I PASS 13 populated NBT partitions, reservations, fractional mind, templates, batch, vent and hatch resume");
+        System.out.println("Lane I PASS 109/112 upgrade, concurrent slots, post-restart refund, 13 populated NBT partitions, reservations, fractional mind, templates, batch, vent and hatch resume");
     }
 }

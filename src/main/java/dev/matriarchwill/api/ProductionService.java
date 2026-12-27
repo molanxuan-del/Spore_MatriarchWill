@@ -9,6 +9,8 @@ public interface ProductionService {
     /** Return handler implementations for deploy_and_produce. */
     List<QueenToolHandler> handlers();
 
+    /** Loaded candidates before this tick's energy decision. */
+    default int onlineCradles() { return activeCradles(); }
     int activeCradles();
     int queueLength();
     void tickStart(long nowTick);

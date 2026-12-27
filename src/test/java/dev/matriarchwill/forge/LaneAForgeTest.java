@@ -18,7 +18,7 @@ public final class LaneAForgeTest {
         config.spec().acceptConfig(tree);
         assert config.reload();
         assert config.current().equals(GovernanceSnapshot.defaults());
-        assert tree.size() == 112;
+        assert tree.size() == 119;
         assert tree.valueMap().keySet().equals(config.current().toJson().keySet());
         tree.set("structure_grief_mode", "safe_base");
         tree.set("heat_per_energy", 0.875);
@@ -26,12 +26,22 @@ public final class LaneAForgeTest {
         tree.set("mind_cooling_per_sec", 2.5);
         tree.set("chest_open_bonus_cooling_per_sec", 7.5);
         tree.set("chest_close_delay_ticks", 60);
+        tree.set("cradle_tribute_tier3_b_per_min", 1.25);
+        tree.set("cradle_energy_upkeep_per_min", 1.5);
+        tree.set("hatch_max_concurrent_slots", 5);
+        tree.set("hatch_time_calamity_sec", 150);
         config.spec().afterReload();
         assert config.reload();
         var good = config.current();
         assert good.structureGriefMode() == GriefMode.SAFE_BASE && good.heatPerEnergy() == 0.875;
         assert good.maxCommandsPerTick() == 3 && good.mindCoolingPerSec() == 2.5
                 && good.chestOpenBonusCoolingPerSec() == 7.5 && good.chestCloseDelayTicks() == 60;
+        assert good.cradleTributeTier3BPerMin()==1.25 && good.cradleEnergyUpkeepPerMin()==1.5
+                && good.hatchSlots(2,10)==5 && good.hatchTimeCalamitySec()==150;
+        tree.set("cradle_recycle_refund_ratio", 0.61);
+        config.spec().afterReload();
+        assert !config.reload() && config.current()==good;
+        tree.set("cradle_recycle_refund_ratio", 0.60);
         tree.set("energy_initial", 5000);
         config.spec().afterReload();
         assert !config.reload() && config.current() == good && config.rejectedReload();

@@ -1,4 +1,4 @@
-name: B3.1 public contracts (0.2.0, 30 tools, 112 settings)
+name: B3.1 public contracts (0.2.0, 30 tools, 119 settings)
 "on": [push, pull_request]
 permissions:
   contents: read
@@ -29,9 +29,11 @@ jobs:
           curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.10/gson-2.10.jar -o "$gson"
           echo "0cdd163ce3598a20fc04eee71b140b24f6f2a3b35f0a499dbbdd9852e83fbfaf  $gson" | sha256sum -c -
           javac --release 17 -encoding UTF-8 -Xlint:all -Werror -cp "$gson" \
-            -sourcepath src/main/java -d "build-work/lane-i/classes" src/test/java/dev/matriarchwill/core/Wave0ContractTest.java src/main/java/dev/matriarchwill/forge/CoreDriver.java src/test/java/dev/matriarchwill/forge/LaneIAssemblyTest.java
+            -sourcepath src/main/java:src/test/java -d "build-work/lane-i/classes" src/test/java/dev/matriarchwill/core/Wave0ContractTest.java src/main/java/dev/matriarchwill/forge/CoreDriver.java src/test/java/dev/matriarchwill/forge/LaneIAssemblyTest.java src/test/java/dev/matriarchwill/forge/LaneISlotsTest.java src/test/java/dev/matriarchwill/economy/CradleEconomyTest.java
           java -ea -cp "build-work/lane-i/classes:$gson:." dev.matriarchwill.core.Wave0ContractTest
           java -ea -cp "build-work/lane-i/classes:$gson:." dev.matriarchwill.forge.LaneIAssemblyTest
+          java -ea -cp "build-work/lane-i/classes:$gson:." dev.matriarchwill.forge.LaneISlotsTest
+          java -ea -cp "build-work/lane-i/classes:$gson:." dev.matriarchwill.economy.CradleEconomyTest
       - name: Offline Agent and dashboard suites
         run: |
           export MW_TEST_JAVA="$JAVA_HOME/bin/java" MW_TEST_GSON="$RUNNER_TEMP/gson.jar"

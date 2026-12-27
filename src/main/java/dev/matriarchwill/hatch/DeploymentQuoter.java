@@ -26,7 +26,7 @@ public final class DeploymentQuoter {
     }
     public record Plan(OrganKind kind, Site site, BlockPos pos, String species, String variant,
                        String template, Integer version, int count, long baseB, long extraB,
-                       long extraE, int progress, ToolQuote price, double farMultiplier, int farMinimum) {
+                       long extraE, int durationTicks, ToolQuote price, double farMultiplier, int farMinimum) {
         /** Cumulative surcharge for confirmed carrier additions only. */
         long surchargeB(int delivered) {
             if (delivered==0) return 0;
@@ -37,8 +37,8 @@ public final class DeploymentQuoter {
             return location + toFixed(Math.max(farMinimum,BigDecimal.valueOf(content)
                     .multiply(BigDecimal.valueOf(farMultiplier)).setScale(0,RoundingMode.CEILING).longValueExact()));
         }
-        public boolean shell() { return kind == OrganKind.RECONSTRUCTOR; }
-        public boolean carrier() { return kind == OrganKind.VERVA; }
+        public boolean shell() { return kind == OrganKind.RECONSTRUCTOR && species == null; }
+        public boolean carrier() { return species != null; }
     }
     private final MindNetworkManager minds;
     private final Catalog catalog;
@@ -79,12 +79,14 @@ public final class DeploymentQuoter {
         return (int)value;
     }
     public Plan plan(ToolContext c, JsonObject a, Site site, int count, boolean local) {
-        require(count >= 1 && count <= 10);
+        require(count >= 1 && count <= 32);
         var g = c.governance();
         String action = string(a,"action");
         OrganKind kind = a.has("kind") ? OrganKind.fromId(string(a,"kind"))
                 : action.equals("build_shell") ? OrganKind.RECONSTRUCTOR : OrganKind.VERVA;
-        boolean shell = kind == OrganKind.RECONSTRUCTOR, carrier = kind == OrganKind.VERVA;
+        boolean directed = kind == OrganKind.RECONSTRUCTOR && a.has("species")
+                && (action.equals("quote") || action.equals("produce"));
+        boolean shell = kind == OrganKind.RECONSTRUCTOR && !directed, carrier = kind == OrganKind.VERVA || directed;
         require(switch (action) {
             case "quote" -> true;
             case "build_shell" -> shell;
@@ -97,7 +99,7 @@ public final class DeploymentQuoter {
         String template = a.has("template_id") ? id(a,"template_id") : null;
         Integer version = a.has("template_ver") ? integer(a,"template_ver") : null;
         require((template == null) == (version == null));
-        int base, progress = 0, unitE = 0, extra = 0;
+        int base, durationTicks = 0, unitE = 0, extra = 0;
         if (carrier) {
             require(species != null);
             if ("random".equals(variant)) {
@@ -107,6 +109,7 @@ public final class DeploymentQuoter {
                 variant = null;
             }
             UnitTier tier = catalog.tier(species);
+            require(!directed || tier == UnitTier.CALAMITY);
             base = unitPrice(tier,g);
             if (tier == UnitTier.CALAMITY) {
                 base = catalog.calamityPrice(species,g);
@@ -119,17 +122,16 @@ public final class DeploymentQuoter {
                 require(extra >= 0);
             }
             require(base > 0);
-            progress = switch (tier) {
-                case NORMAL -> g.hatchNormal();
-                case EVOLVED -> g.hatchEvolved();
-                case HYPER, SPECIAL -> g.hatchHyper();
-                case CALAMITY -> g.hatchCalamity();
-                default -> throw invalid();
-            };
+            durationTicks = g.hatchTicks(tier);
+            if (tier == UnitTier.CALAMITY) {
+                require(variant == null);
+                kind = OrganKind.RECONSTRUCTOR;
+            }
         } else {
             require(species == null && template == null);
             base = organPrice(kind,g);
             if (shell) unitE = g.wombUnitE();
+            else if (kind == OrganKind.CRADLE) unitE = g.costOrganCradleE();
         }
         JsonObject placement = object(a,"placement");
         String mode = string(placement,"mode");
@@ -175,8 +177,12 @@ public final class DeploymentQuoter {
         details.addProperty("total_e",encodeFixed(e));
         details.addProperty("quote_expires_tick",encodeTick(until));
         details.addProperty("count",count);
+        if (carrier) {
+            details.addProperty("hatch_ticks",durationTicks);
+            details.addProperty("carrier_kind",kind.id());
+        }
         var q = new ToolQuote(b,e,(float)(e/(double)FIXED_SCALE*g.heatPerEnergy()),until,null,details);
         return new Plan(kind,site,pos,species,variant,template,version,count,toFixed(base),toFixed(extra),
-                toFixed(unitE),progress,q,g.outOfRangeBMult(),g.outOfRangeBMin());
+                toFixed(unitE),durationTicks,q,g.outOfRangeBMult(),g.outOfRangeBMin());
     }
 }

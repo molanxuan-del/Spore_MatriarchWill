@@ -14,7 +14,7 @@ public final class QueenLedgerTest {
         assert l.biomass()==120*s && l.energy()==18*s;
         l.advance(5,2,4);
         l.advance(5,2,4);
-        assert l.biomass()==120*s+2000 && l.energy()==18*s+1800;
+        assert l.biomass()==120*s+2000 && l.energy()==18*s+1800-4*100;
         assert l.slots(f.config)==6;
         var t = l.reserve(f.context("balance","req",new JsonObject()),new ToolQuote(5*s,2*s,0,100,null,new JsonObject()));
         assert !l.spend(l.biomass(),0);

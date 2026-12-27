@@ -33,6 +33,8 @@ public final class ProductionTest implements DeploymentQuoter.Catalog, Productio
         return pool.equals("spore:random") ? Optional.of("spore:inf_human") : Optional.empty();
     }
     public boolean finalized(String s,String id,int ver) { return id.equals("t") && ver==1; }
+    private final Set<String> facilities=new HashSet<>();
+    public boolean discardOrgan(String ref) { return facilities.remove(ref); }
     public boolean bind(String ref,String id,int ver) { binds++; return true; }
     private float posted;
     public boolean heatFits(float delta) { return Float.isFinite(delta) && delta >= 0 && posted + delta < 100; }
@@ -41,6 +43,7 @@ public final class ProductionTest implements DeploymentQuoter.Catalog, Productio
         calls++;
         last=p;
         if(unknown) return new SpawnReceipt(params.orderId(),params.line(),1,null,null,false,List.of(),PublicError.PENDING_REVIEW);
+        if (!p.shell() && !p.carrier()) facilities.add("e"+calls);
         return new SpawnReceipt(params.orderId(),params.line(),1,true,"e"+calls,p.shell(),
                 p.shell() ? List.of("w1","w2").subList(0,wombs) : List.of(),null);
     }
@@ -90,7 +93,13 @@ public final class ProductionTest implements DeploymentQuoter.Catalog, Productio
         }
         assert calls==2;
     }
+    private void singleSlot() {
+        var json=f.config.toJson();
+        json.addProperty("hatch_max_concurrent_slots",1);
+        f.config=dev.matriarchwill.config.GovernanceSnapshot.fromJson(json);
+    }
     private void carriers() {
+        singleSlot();
         String args=",'species':'spore:knight','template_id':'t','template_ver':1";
         var queued=submit("batch","produce",args+",'count':2");
         assert queued.accepted() && queued.applied()==null && queued.chargedB()==0;
@@ -106,25 +115,25 @@ public final class ProductionTest implements DeploymentQuoter.Catalog, Productio
         assert !submit("locked","queue_reorder",",'queue_id':'other','new_priority':10").accepted();
         assert submit("cancel","queue_cancel",",'queue_id':'batch'").accepted();
         assert f.ledger.availableB()==118*S && f.ledger.availableE()==18*S;
-        for(int i=2;i<=99;i++) production.tickStart(i);
+        for(int i=2;i<=199;i++) production.tickStart(i);
         assert calls==0;
-        production.tickStart(100); production.tickStart(100);
+        production.tickStart(200); production.tickStart(200);
         assert last.species().equals("spore:inf_human");
         assert calls==1 && f.ledger.biomass()==118*S && production.queueLength()==0;
         var leave = submit("leave","queue_cancel",",'queue_id':'other'");
         assert leave.accepted() && integer(leave.privateResult(),"native_carriers_kept")==1;
-        production.recordProduct("e1","p1","spore:inf_human",101);
+        production.recordProduct("e1","p1","spore:inf_human",201);
         assert f.ledger.biomass()==118*S;
         assert submit("wrong","produce",args).accepted();
-        for(int i=101;i<=300;i++) production.tickStart(i);
+        for(int i=201;i<=600;i++) production.tickStart(i);
         assert f.ledger.biomass()==110*S && f.ledger.availableB()==90*S;
-        production.recordProduct("e2","p2","spore:griefer",301);
-        production.recordProduct("e2","p3","spore:knight",302);
+        production.recordProduct("e2","p2","spore:griefer",601);
+        production.recordProduct("e2","p3","spore:knight",602);
         assert binds==0 && f.ledger.availableB()==110*S && f.ledger.availableE()==18*S;
         assert submit("right","produce",args).accepted();
-        for(int i=301;i<=500;i++) production.tickStart(i);
-        production.recordProduct("e3","p4","spore:knight",501);
-        production.recordProduct("e3","p5","spore:knight",502);
+        for(int i=601;i<=1000;i++) production.tickStart(i);
+        production.recordProduct("e3","p4","spore:knight",1001);
+        production.recordProduct("e3","p5","spore:knight",1002);
         assert binds==1 && f.ledger.availableB()==82*S && f.ledger.availableE()==12*S;
         assert f.ledger.recycle("p4",false)==576000;
         unknown=true;
@@ -132,7 +141,30 @@ public final class ProductionTest implements DeploymentQuoter.Catalog, Productio
         assert uncertain.error()==PublicError.PENDING_REVIEW && production.needsReview("pending");
         assert f.ledger.availableB()==f.ledger.biomass()-30*S;
     }
+    private void perLineReservations() {
+        var json=f.config.toJson();
+        json.addProperty("hatch_max_concurrent_slots",2);
+        f.config=dev.matriarchwill.config.GovernanceSnapshot.fromJson(json);
+        var batch=submit("held","produce",",'species':'spore:knight','template_id':'t','template_ver':1,'count':3");
+        assert batch.accepted() && f.ledger.availableB()==36*S && f.ledger.availableE()==0;
+        production.tickStart(1);
+        var cancelled=submit("trim","queue_cancel",",'queue_id':'held'").privateResult();
+        assert integer(cancelled,"cancelled_lines")==1 && flag(cancelled,"running_locked");
+        assert f.ledger.availableB()==64*S && f.ledger.availableE()==6*S;
+        for(int i=2;i<=399;i++) production.tickStart(i);
+        assert calls==0;
+        production.tickStart(400);
+        assert calls==2 && f.ledger.biomass()==104*S && f.ledger.availableB()==64*S;
+        assert f.ledger.energy()==18*S && f.ledger.availableE()==6*S;
+        production.recordProduct("e1","p1","spore:knight",401);
+        assert f.ledger.energy()==12*S && f.ledger.availableE()==6*S;
+        production.recordProduct("e2","p2","spore:griefer",402);
+        assert f.ledger.biomass()==84*S && f.ledger.availableB()==84*S;
+        assert f.ledger.energy()==12*S && f.ledger.availableE()==12*S;
+        assert binds==1 && posted==3;
+    }
     private void cancelFar() {
+        singleSlot();
         var far=f.call("deploy_and_produce","far","{'action':'produce','species':'spore:knight','count':4,"
                 +"'allow_out_of_range':true,'placement':{'mode':'exact','pos':{'x':257,'y':0,'z':0}}}");
         assert far.accepted() && f.ledger.availableB()==62*S;
@@ -156,6 +188,7 @@ public final class ProductionTest implements DeploymentQuoter.Catalog, Productio
         assert wallet.biomass()==112*S && wallet.availableB()==112*S;
     }
     public static void main(String[] args) throws Exception {
+        new ProductionTest().perLineReservations();
         new ProductionTest().cancelFar();
         new ProductionTest().reload();
         var many = new ProductionTest();

@@ -10,7 +10,10 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
+import java.util.List;
 import java.util.function.Supplier;
+import dev.matriarchwill.core.UnitTier;
+import dev.matriarchwill.spore.SporeCapabilityCatalog;
 import static dev.matriarchwill.config.GovernanceSnapshot.toFixed;
 
 /** Optional Forge boundary. No installed owner means all native calls pass through. */
@@ -54,6 +57,20 @@ public final class HatchHooks {
                 && hooks.port.managedQueen(e) ? hooks : null;
     }
     public static boolean managed(Object source) { return owner(source) != null; }
+    public static final String DIRECTED_WOMB = "matriarchwill:directed_calamity";
+    /** The native Womb still performs its terrain, emergence, early-rupture and spawn lifecycle. */
+    public static List<String> wombPool(Object source, List<String> original) {
+        if (!(source instanceof Entity e) || e.level().isClientSide) return original;
+        String target=e.getPersistentData().getString(DIRECTED_WOMB);
+        if (target.isEmpty()) return original;
+        return SporeCapabilityCatalog.classify(target).tier()==UnitTier.CALAMITY ? List.of(target) : List.of();
+    }
+    private static long energy(Route route, String species, GovernanceSnapshot g) {
+        if (route==Route.WOMB) return toFixed(g.wombUnitE());
+        if (route==Route.CRADLE || route==Route.ORGAN && OrganKind.CRADLE.id().equals(species))
+            return toFixed(g.costOrganCradleE());
+        return 0;
+    }
     public static boolean can(Object source, Route route, String species) {
         var hooks = owner(source);
         if (hooks == null) return true;
@@ -64,7 +81,7 @@ public final class HatchHooks {
                     && hooks.ledger.availableE() >= toFixed((double)g.shellBaseE()+g.wombUnitE());
         try {
             return hooks.ledger.availableB() >= toFixed(hooks.price(route,species,g))
-                    && (route != Route.WOMB || hooks.ledger.availableE() >= toFixed(g.wombUnitE()));
+                    && hooks.ledger.availableE() >= energy(route,species,g);
         } catch (IllegalArgumentException unsupported) { return false; }
     }
     private int price(Route route, String species, GovernanceSnapshot g) {
@@ -101,18 +118,21 @@ public final class HatchHooks {
         if (hooks == null) return level.addFreshEntity(child);
         var g = hooks.config.current();
         int price;
+        String actual = hooks.port.species(child);
         try {
-            String actual = hooks.port.species(child);
             if (route == Route.VERVA && !OrganKind.VERVA.id().equals(actual)) return false;
             price = hooks.price(route,route == Route.VERVA ? species : actual,g);
         } catch (IllegalArgumentException unsupported) { return false; }
         if (route == Route.VERVA && price <= 0) return false;
-        boolean added = hooks.funded(toFixed(price),route == Route.WOMB ? toFixed(g.wombUnitE()) : 0,g,
+        boolean added = hooks.funded(toFixed(price),energy(route,actual,g),g,
                 () -> level.addFreshEntity(child));
         try {
             if (added && (route == Route.WOMB || route == Route.VERVA)) {
                 String ref = hooks.port.ref(child);
                 if (ref != null) hooks.production.deliveries().register(ref,ref);
+            } else if (added && OrganKind.recyclable(actual)) {
+                String ref=hooks.port.ref(child);
+                if (ref!=null) hooks.ledger.recycling().produced(ref,toFixed(price));
             }
             hooks.port.audit((Entity)source,child,route,added,0);
         } catch (RuntimeException | LinkageError unavailable) {

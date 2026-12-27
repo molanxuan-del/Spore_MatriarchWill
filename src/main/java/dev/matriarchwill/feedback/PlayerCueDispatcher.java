@@ -138,6 +138,10 @@ public final class PlayerCueDispatcher implements FeedbackServiceImpl.Port {
             case TAKEOVER_STARTED -> emit(node, tick, ParticleTypes.CLOUD, 4, SoundEvents.FIRE_EXTINGUISH);
         }
     }
+    public void recycling(Entity organ, long tick) {
+        world.requireMainThread();
+        emit(organ, tick, ParticleTypes.POOF, 3, SoundEvents.IRON_TRAPDOOR_CLOSE);
+    }
     public void vent(Entity queen, long tick) {
         world.requireMainThread();
         if ("spore:matriarch".equals(queen.getEncodeId()))

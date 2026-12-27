@@ -59,6 +59,7 @@ final class DeskProjection {
     JsonObject panels() {
         var out = new JsonObject();
         out.addProperty("structure_grief_mode",stack.config.current().structureGriefMode().wire());
+        out.add("production",stack.ledger.productionTelemetry());
         var vent = stack.coolingJson();
         var groups = new JsonArray();
         for (boolean ok : stack.world.tendrils()) {

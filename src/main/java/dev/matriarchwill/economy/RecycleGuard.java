@@ -9,6 +9,7 @@ import static dev.matriarchwill.core.Protocol.*;
 public final class RecycleGuard {
     private final Map<String,Long> paid = new HashMap<>();
 
+    void newReign() { paid.clear(); }
     Map<String,Long> save() { return Map.copyOf(paid); }
     void restore(Map<String,Long> saved) { saved.forEach(this::produced); }
 

@@ -284,15 +284,26 @@ public final class SporeCoreAdapter implements ModAdapter {
         return HatchHooks.controlled(actor, () -> {
             boolean started = false;
             try {
-                if (kind == OrganKind.RECONSTRUCTOR) {
+                if (kind == OrganKind.RECONSTRUCTOR && p.species()==null) {
                     if (!queen(actor) || !safeShell(l, center, actor)) return rejected;
                     return buildShell(l, actor, center, type, p);
                 }
                 if (p.count() != 1) return rejected;
                 Entity child = type.create(l);
                 if (child == null || !id(child).equals(kind.id())) return rejected;
-                if (kind == OrganKind.VERVA) {
-                    if (!SporeCapabilityCatalog.classify(p.species()).directEligible()
+                if (kind == OrganKind.RECONSTRUCTOR) {
+                    if (!dev.matriarchwill.forge.HookCheck.verified("womb")
+                            || SporeCapabilityCatalog.classify(p.species()).tier()!=dev.matriarchwill.core.UnitTier.CALAMITY
+                            || !ForgeRegistries.ENTITY_TYPES.containsKey(ResourceLocation.parse(p.species()))) return rejected;
+                    int threshold=setting("reconstructor_biomass");
+                    if (threshold<=0) return rejected;
+                    child.getPersistentData().putString(HatchHooks.DIRECTED_WOMB,p.species());
+                    call(child,"setLocation",BlockPos.class,center);
+                    call(child,"setBiomass",int.class,threshold);
+                } else if (kind == OrganKind.VERVA) {
+                    if (!dev.matriarchwill.forge.HookCheck.verified("product")
+                            || SporeCapabilityCatalog.classify(p.species()).tier()==dev.matriarchwill.core.UnitTier.CALAMITY
+                            || !SporeCapabilityCatalog.classify(p.species()).directEligible()
                             || !ForgeRegistries.ENTITY_TYPES.containsKey(ResourceLocation.parse(p.species()))) return rejected;
                     call(child, "setStoredMob", String.class, p.species());
                     call(child, "setStoredVar", int.class, variant(p));

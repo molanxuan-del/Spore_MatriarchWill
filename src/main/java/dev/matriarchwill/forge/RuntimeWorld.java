@@ -121,16 +121,7 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
                 b -> stack.ledger.spend(b,0));
     }
     @Override public long normalPreparationTicks(String ref) {
-        var g = config.current();
-        int points = switch (tier(species(ref))) {
-            case EVOLVED -> g.hatchEvolved();
-            case HYPER, SPECIAL -> g.hatchHyper();
-            case CALAMITY -> g.hatchCalamity();
-            default -> g.hatchNormal();
-        };
-        long rate = g.hatchBaseRate() + (long) Math.min(g.hatchMaxCradles(),stack.production.activeCradles()) * g.hatchPerCradle();
-        if (rate <= 0) throw new ProtocolException(PublicError.NOT_AVAILABLE);
-        return (points * 1200L + rate - 1) / rate;
+        return config.current().hatchTicks(tier(species(ref)));
     }
 
     @Override public List<String> expand(String unitOrTeam) { return stack.legion.expand(unitOrTeam); }
@@ -150,7 +141,7 @@ abstract class RuntimeWorld implements WorldBridgePort, LegionManager.Field, Bom
     boolean producer(Object actor, OrganKind kind, SpawnParams p) {
         if (!stack.active() || entity(p.producerRef()).orElse(null) != actor) return false;
         boolean queen = p.producerRef().equals("queen");
-        if (!queen && (!online(p.producerRef()) || kind == OrganKind.RECONSTRUCTOR)) return false;
+        if (!queen && (!online(p.producerRef()) || kind == OrganKind.RECONSTRUCTOR && p.species()==null)) return false;
         return stack.production.authorized(p) || !queen && p.equals(local) && kind == OrganKind.VERVA;
     }
     @Override public SpawnReceipt spawn(DeploymentQuoter.Plan plan, SpawnParams params) {

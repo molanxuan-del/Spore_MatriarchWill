@@ -931,23 +931,23 @@
       "op": "deploy_and_produce",
       "group": "F",
       "layer": "java_bridge",
-      "description": "内容、选址、区外附加分项计价。护壳只装重构体，保育体单放。仅锁在孵一只。询价、查队或撤单免费，队列操作传 program。",
+      "description": "生产 1–32 只，按兵种固定时长并行孵化，灾厄用定向重构体，其他用保育体。建造、选址和越界分项报价。在孵锁定，等待可调序或撤销。队列和回收免费，placement 可省略或传 program。recycle_organ 只退己方器官实付基础造价的至多 60%。",
       "parameters": {
         "type": "object",
         "properties": {
           "action": {
             "type": "string",
-            "enum": ["quote","deploy_organ","produce","build_shell","queue_list","queue_reorder","queue_cancel"]
+            "enum": ["quote","deploy_organ","produce","build_shell","queue_list","queue_reorder","queue_cancel","recycle_organ"]
           },
           "kind": {
             "type": "string",
-            "enum": ["spore:mound","spore:vigil","spore:usurper","spore:umarmed","spore:braurei","spore:delusioner","spore:verva","spore:reconstructor","spore:cradle","spore:proto","spore:hivetumor"]
+            "enum": ["spore:mound","spore:vigil","spore:usurper","spore:umarmed","spore:braurei","spore:delusioner","spore:verva","spore:reconstructor","spore:cradle","cradle","spore:proto","spore:hivetumor"]
           },
           "species": {"type":"string","pattern":"^[a-z0-9_.-]+:[a-z0-9_./-]+$","maxLength":128},
           "variant": {"type":"string","minLength":1,"maxLength":128},
           "template_id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
           "template_ver": {"type":"integer","minimum":0,"maximum":2147483647},
-          "count": {"type":"integer","minimum":1,"maximum":10},
+          "count": {"type":"integer","minimum":1,"maximum":32},
           "placement": {
             "type": "object",
             "properties": {
@@ -974,12 +974,32 @@
             ]
           },
           "allow_out_of_range": {"type":"boolean"},
+          "unit_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
           "queue_id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
           "new_priority": {"type":"integer","minimum":0,"maximum":2147483647}
         },
-        "required": ["action","placement"],
+        "required": ["action"],
         "additionalProperties": false,
         "allOf": [
+          {
+            "if": {"properties":{"action":{"type":"string","enum":["quote","deploy_organ","produce","build_shell"]}},"required":["action"]},
+            "then": {"required":["placement"],"not":{"required":["unit_ref"]}}
+          },
+          {
+            "if": {"properties":{"action":{"type":"string","enum":["queue_list","queue_reorder","queue_cancel","recycle_organ"]}},"required":["action"]},
+            "then": {
+              "properties":{"placement":{"type":"object","properties":{"mode":{"type":"string","enum":["program"]}},"required":["mode"],"additionalProperties":false}},
+              "not":{"anyOf":[{"required":["kind"]},{"required":["species"]},{"required":["count"]},{"required":["variant"]},{"required":["template_id"]},{"required":["template_ver"]},{"required":["allow_out_of_range"]}]}
+            }
+          },
+          {
+            "if": {"properties":{"action":{"type":"string","enum":["recycle_organ"]}},"required":["action"]},
+            "then": {"required":["unit_ref"],"not":{"anyOf":[{"required":["queue_id"]},{"required":["new_priority"]}]}}
+          },
+          {
+            "if": {"properties":{"action":{"type":"string","enum":["queue_list","queue_reorder","queue_cancel"]}},"required":["action"]},
+            "then": {"not":{"required":["unit_ref"]}}
+          },
           {
             "if": {"properties":{"action":{"type":"string","enum":["deploy_organ"]}},"required":["action"]},
             "then": {"required":["kind"]}

@@ -1,5 +1,6 @@
 package dev.matriarchwill.forge;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import dev.matriarchwill.api.*;
 import dev.matriarchwill.behavior.StructureGriefGuard;
@@ -25,14 +26,15 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
         StructureGriefGuard.Surface, SporeCoolingController.Body {
     private static final String DIMENSION = "minecraft:overworld";
     private static final class Actor {
-        final String ref, type;
+        final String ref, type, reign;
         final UUID incarnation = UUID.randomUUID();
         final int id;
         final long born;
         Point point;
         long ready, balance;
         boolean linked = true;
-        Actor(String ref, String type, int id, long now, Point point) {
+        Actor(String ref, String type, int id, long now, Point point, String reign) {
+            this.reign=reign;
             this.ref=ref; this.type=type; this.id=id; born=now; this.point=point;
         }
         BlockPos block() { return new BlockPos((int)point.x(),(int)point.y(),(int)point.z()); }
@@ -64,7 +66,7 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
         protectedSites.add(new BlockPos(96,64,96));
     }
     private Actor add(String ref,String type,Point point) {
-        var a = new Actor(ref,type,++serial,now,point);
+        var a = new Actor(ref,type,++serial,now,point,auth.scopes().queenEpoch());
         require(actors.putIfAbsent(ref,a)==null);
         return a;
     }
@@ -202,18 +204,31 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
     @Override BlockPos programSite(Object level,Object producer,BlockPos center,OrganKind kind,int line) {
         return new BlockPos(center.x()+3*line,center.y(),center.z());
     }
+    @Override public boolean discardOrgan(String ref) {
+        requireMainThread();
+        var a=actors.get(ref);
+        if (!stack.active() || a==null || !a.reign.equals(stack.scope.queenEpoch()) || !a.linked
+                || !OrganKind.recyclable(a.type) || sensitive(this,a.block())
+                || a.type.equals("spore:proto") && (ref.equals("m1") || ref.equals("m2"))) return false;
+        if (!actors.remove(ref,a)) return false;
+        if (a.type.equals("spore:proto")) stack.minds.lost(ref);
+        cues.put("recycled",now);
+        return true;
+    }
     @Override public SpawnReceipt spawnControlledOrgan(Object level,OrganKind kind,BlockPos pos,SpawnParams p) {
         Object owner=actors.get(p.producerRef());
         if (!producer(owner,kind,p) || isProtectedBlock(level,pos,owner)
-                || kind==OrganKind.VERVA && !SporeCapabilityCatalog.classify(p.species()).directEligible())
+                || kind==OrganKind.VERVA && (!SporeCapabilityCatalog.classify(p.species()).directEligible()
+                        || tier(p.species())==UnitTier.CALAMITY)
+                || kind==OrganKind.RECONSTRUCTOR && p.species()!=null && tier(p.species())!=UnitTier.CALAMITY)
             return new SpawnReceipt(p.orderId(),p.line(),p.attempt(),false,null,false,List.of(),PublicError.NOT_AVAILABLE);
         var refs = new ArrayList<String>();
         for (int i=0;i<p.count();i++) {
             var a=add("u"+(serial+1),kind.id(),new Point(pos.x()+i,pos.y(),pos.z()));
             refs.add(a.ref);
-            if (kind == OrganKind.VERVA) carriers.put(a.ref,p.species());
+            if (p.species()!=null) carriers.put(a.ref,p.species());
         }
-        boolean shell=kind==OrganKind.RECONSTRUCTOR;
+        boolean shell=kind==OrganKind.RECONSTRUCTOR && p.species()==null;
         return new SpawnReceipt(p.orderId(),p.line(),p.attempt(),true,shell ? null : refs.get(0),shell,shell ? refs : List.of(),null);
     }
 
@@ -264,7 +279,8 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
         for (var a : actors.values()) {
             if (a.type.equals("spore:proto"))
                 stack.minds.sample(new MindNetworkManager.Sample(a.ref,a.ref,DIMENSION,a.block(),a.linked,false,a.balance,0,now));
-            if (a.type.equals("spore:cradle")) stack.production.cradle(a.ref,a.linked);
+            if (a.type.equals("spore:cradle")) stack.production.cradle(a.ref,
+                    a.linked && a.reign.equals(stack.scope.queenEpoch()) && isLoaded(this,a.block()));
             if (a.ref.equals("p1")) continue;
             String node = a.point.x()<0 ? "m2" : "m1";
             units.add(new PerceptionEngine.Unit(a.ref,a.id,classify(a),node,stack.legion.isDirect(a.ref),stack.legion.isElite(a.ref),
@@ -305,6 +321,11 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
         actors.values().stream().filter(a -> a.type.equals("spore:proto"))
                 .forEach(a -> balances.addProperty(a.ref,encodeFixed(a.balance)));
         out.add("balances",balances);
+        var gson=new Gson();
+        out.addProperty("serial",serial);
+        out.add("facilities",gson.toJsonTree(actors.values().stream()
+                .filter(a -> classify(a).organoid() && !a.ref.equals("queen")).toList()));
+        out.add("carriers",gson.toJsonTree(carriers));
         return out;
     }
     @Override void newReign(JsonObject previous) {
@@ -314,6 +335,17 @@ final class DriverWorld extends RuntimeWorld implements ModAdapter, FeedbackServ
     }
     @Override void restorePrivate(JsonObject state) {
         if (auth.owner()!=null && !auth.owner().equals(body)) seed();
+        if (state.has("facilities")) {
+            var gson=new Gson();
+            actors.values().removeIf(a -> classify(a).organoid() && !a.ref.equals("queen"));
+            for (var raw : state.getAsJsonArray("facilities")) {
+                Actor a=gson.fromJson(raw,Actor.class);
+                require(classify(a).organoid() && actors.putIfAbsent(id(a.ref),a)==null);
+            }
+            serial=Math.max(serial,integer(state,"serial"));
+            carriers.clear();
+            object(state,"carriers").entrySet().forEach(e -> carriers.put(id(e.getKey()),e.getValue().getAsString()));
+        }
         heat = reading(state,"heat");
         object(state,"balances").entrySet().forEach(e -> {
             if (actors.containsKey(e.getKey())) actors.get(e.getKey()).balance = decodeLong(e.getValue().getAsString());

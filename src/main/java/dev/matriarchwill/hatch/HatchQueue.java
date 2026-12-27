@@ -1,29 +1,36 @@
 package dev.matriarchwill.hatch;
 
-import dev.matriarchwill.config.GovernanceSnapshot;
 import java.util.*;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import static dev.matriarchwill.core.Protocol.*;
 
-/** Progress numerator counts 1/1200 of a point. A tick never advances a second line. */
+/** Only the waiting tail is mutable. Slot occupancy survives capacity loss and world saves. */
 public final class HatchQueue {
-    public record Line(String id, int number, int priority, int points) {
-        public Line { require(alias(id) && number > 0 && priority >= 0 && points > 0); }
+    public record Line(String id, int number, int priority, int ticks) {
+        public Line { require(alias(id) && number > 0 && priority >= 0 && ticks > 0); }
+    }
+    public record Slot(Line line, int elapsed) {
+        public Slot { require(line != null && elapsed >= 0 && elapsed <= line.ticks); }
     }
     private final List<Line> waiting = new ArrayList<>();
-    private Line running;
-    private long progress, lastTick = -1;
-    public record State(List<Line> waiting, Line running, long progress, long lastTick) {
+    private final Map<Line,Integer> running = new LinkedHashMap<>();
+    private long lastTick = -1;
+
+    public record State(List<Line> waiting, List<Slot> active, long lastTick) {
         public State {
             waiting = List.copyOf(waiting);
-            require(progress >= 0 && (running == null ? progress == 0 : progress < 1200L*running.points));
+            active = List.copyOf(active);
+            require(lastTick >= -1);
         }
     }
-    State save() { return new State(waiting,running,progress,lastTick); }
+    State save() {
+        return new State(waiting,running.entrySet().stream().map(e -> new Slot(e.getKey(),e.getValue())).toList(),lastTick);
+    }
     void restore(State state) {
         require(size()==0);
         waiting.addAll(state.waiting);
-        running=state.running;
-        progress=state.progress;
+        for (Slot slot : state.active) require(running.putIfAbsent(slot.line,slot.elapsed)==null);
         lastTick=state.lastTick;
     }
     public void add(Line line) {
@@ -32,59 +39,62 @@ public final class HatchQueue {
         waiting.add(i,line);
     }
     public List<Line> lines() {
-        var lines = new ArrayList<Line>();
-        if (running != null) lines.add(running);
+        var lines = new ArrayList<>(running.keySet());
         lines.addAll(waiting);
         return List.copyOf(lines);
     }
-    public Line running() { return running; }
-    public long progress() { return progress; }
-    public int size() { return waiting.size() + (running == null ? 0 : 1); }
+    public int active() { return running.size(); }
+    public boolean locked(Line line) { return running.containsKey(line); }
+    public boolean locked(String id) { return running.keySet().stream().anyMatch(l -> l.id.equals(id)); }
+    public int remaining(Line line) { return line.ticks - running.getOrDefault(line,0); }
+    public int size() { return waiting.size() + active(); }
     public int cancel(String id) {
         int before = waiting.size();
         waiting.removeIf(l -> l.id.equals(id));
         return before - waiting.size();
     }
     int revoke(String id) {
-        int removed = cancel(id);
-        if (running != null && running.id.equals(id)) {
-            running = null;
-            progress = 0;
-            removed++;
-        }
-        return removed;
+        int before = size();
+        cancel(id);
+        running.keySet().removeIf(l -> l.id.equals(id));
+        return before - size();
     }
     public boolean reorder(String id, int priority) {
         boolean found = false;
         for (int i=0; i<waiting.size(); i++) {
             Line l = waiting.get(i);
             if (l.id.equals(id)) {
-                waiting.set(i,new Line(id,l.number,priority,l.points));
+                waiting.set(i,new Line(id,l.number,priority,l.ticks));
                 found = true;
             }
         }
         waiting.sort(Comparator.comparingInt(Line::priority));
         return found;
     }
-    public Optional<Line> advance(long tick, int cradles, GovernanceSnapshot g) {
-        return advance(tick,cradles,g,id -> false);
-    }
-    Optional<Line> advance(long tick, int cradles, GovernanceSnapshot g, java.util.function.Predicate<String> frozen) {
-        require(tick >= 0 && cradles >= 0);
-        if (tick <= lastTick) return Optional.empty();
+
+    /** Tick every locked line once. A mature slot waits at zero until a dispatch permit is available. */
+    void advance(long tick, int capacity, int permits, Predicate<String> frozen, Consumer<Line> dispatch) {
+        require(tick >= 0 && capacity >= 0 && permits > 0);
+        if (tick <= lastTick) return;
         lastTick = tick;
-        if (running == null) {
-            int i=0;
-            while (i<waiting.size() && frozen.test(waiting.get(i).id)) i++;
-            if (i==waiting.size()) return Optional.empty();
-            running = waiting.remove(i);
+        if (active() < capacity) {
+            waiting.removeIf(line -> {
+                if (active() >= capacity || frozen.test(line.id)) return false;
+                require(running.putIfAbsent(line,0)==null);
+                return true;
+            });
         }
-        if (frozen.test(running.id)) return Optional.empty();
-        progress += g.hatchBaseRate() + (long)g.hatchPerCradle()*Math.min(cradles,g.hatchMaxCradles());
-        if (progress < running.points*1200L) return Optional.empty();
-        Line ready = running;
-        running = null;
-        progress = 0;
-        return Optional.of(ready);
+        var it=running.entrySet().iterator();
+        while (it.hasNext()) {
+            var slot=it.next();
+            Line line=slot.getKey();
+            if (frozen.test(line.id)) continue;
+            if (slot.getValue() < line.ticks) slot.setValue(slot.getValue()+1);
+            if (slot.getValue() == line.ticks && permits > 0) {
+                it.remove();
+                permits--;
+                dispatch.accept(line);
+            }
+        }
     }
 }

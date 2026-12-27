@@ -15,6 +15,8 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
     public interface Port {
         SpawnReceipt spawn(Plan plan, SpawnParams params);
         boolean bind(String product, String template, int version);
+        /** Revalidate incarnation, current authority and life before a drop-free main-thread removal. */
+        boolean discardOrgan(String ref);
         boolean heatFits(float delta);
         boolean heat(float delta);
     }
@@ -79,7 +81,15 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
         });
         carriers.restore(state.deliveries);
         queue.restore(state.queue);
-        for (var line : queue.lines()) require(orders.containsKey(line.id()));
+        var seen=new HashMap<String,Set<Integer>>();
+        for (var line : queue.lines()) {
+            Order o=orders.get(line.id());
+            require(o!=null && o.plan.carrier() && line.number()<=o.plan.count()
+                    && line.ticks()==o.plan.durationTicks() && !o.started.contains(line.number())
+                    && seen.computeIfAbsent(line.id(),key->new HashSet<>()).add(line.number()));
+        }
+        orders.forEach((key,o) -> require(o.remaining==seen.getOrDefault(key,Set.of()).size()
+                +o.started.size()-o.recorded.size()));
     }
     private final dev.matriarchwill.economy.QueenLedger ledger;
     private final GovernanceProvider config;
@@ -90,7 +100,6 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
     private final HatchQueue queue = new HatchQueue();
     private final HatchOrders carriers = new HatchOrders();
     private final Map<String,Order> orders = new HashMap<>();
-    private final Set<String> cradles = new HashSet<>();
     private final Set<String> review = new HashSet<>();
     private MindNetworkManager.Support pulse;
     private SpawnParams dispatch;
@@ -124,18 +133,21 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
     public ProductionManager(ToolRegistry registry, GovernanceProvider config, dev.matriarchwill.economy.QueenLedger ledger,
                              DeploymentQuoter quoter, Supplier<Site> queen, Port port) {
         this.config=config; this.ledger=ledger; this.quoter=quoter; this.queen=queen; this.port=port;
+        ledger.hatchTelemetry(queue::active);
         handler = new DeployProduceToolHandler(registry.spec("deploy_and_produce").orElseThrow(),this);
     }
     public void pulse(MindNetworkManager.Support authorizedPulse) { pulse = authorizedPulse; }
     @Override public List<QueenToolHandler> handlers() { return List.of(handler); }
-    @Override public int activeCradles() { return cradles.size(); }
-    public void cradle(String ref, boolean effective) { if (effective) cradles.add(id(ref)); else cradles.remove(ref); }
+    @Override public int onlineCradles() { return ledger.onlineCradles(); }
+    @Override public int activeCradles() { return ledger.sustainedCradles(); }
+    public void cradle(String ref, boolean effective) { ledger.cradle(ref,effective); }
     @Override public int queueLength() { return queue.size(); }
     public boolean needsReview(String order) { return review.contains(order); }
     public HatchOrders deliveries() { return carriers; }
 
     private Plan plan(ToolContext c, JsonObject a, Site site, BudgetReservation t) {
         int count = a.has("count") ? integer(a,"count") : 1;
+        require(count >= 1 && count <= 32 && !a.has("unit_ref"));
         boolean shell = string(a,"action").equals("build_shell");
         long b = t == null ? Math.min(c.request().capB(), ledger.availableB()) : t.reservedB();
         long e = t == null ? Math.min(c.request().capE(), ledger.availableE()) : t.reservedE();
@@ -150,8 +162,21 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
     ToolQuote price(ToolContext c, JsonObject a, Site site) {
         try {
             String action = string(a,"action");
-            if (action.startsWith("queue_")) {
-                require(string(object(a,"placement"),"mode").equals("program"));
+            if (action.startsWith("queue_") || action.equals("recycle_organ")) {
+                require(site==null);
+                if (a.has("placement")) {
+                    JsonObject placement=object(a,"placement");
+                    only(placement,"mode");
+                    require(string(placement,"mode").equals("program"));
+                }
+                if (action.equals("recycle_organ")) {
+                    only(a,"action","placement","unit_ref");
+                    id(a,"unit_ref");
+                } else {
+                    only(a,"action","placement","queue_id","new_priority");
+                    if (!action.equals("queue_list")) id(a,"queue_id");
+                    if (action.equals("queue_reorder")) require(integer(a,"new_priority")>=0);
+                }
                 return ToolQuote.free(c.request().expiresTick());
             }
             ToolQuote q = plan(c,a,site,null).price();
@@ -169,6 +194,18 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
         require(ledger.authorized(c,t));
         String action = string(a,"action");
         if (action.startsWith("queue_")) return manage(a);
+        if (action.equals("recycle_organ")) {
+            c.world().requireMainThread();
+            require(site==null);
+            String ref=id(a,"unit_ref");
+            boolean maintained=ledger.sustained(ref);
+            if (!port.discardOrgan(ref)) return ToolOutcome.rejected(PublicError.NOT_AVAILABLE);
+            ledger.recycledOrgan(ref,maintained);
+            var result=ledger.productionTelemetry();
+            result.addProperty("unit_ref",ref);
+            result.addProperty("removed",true);
+            return receipt(result,true,0,0,0,null);
+        }
         var p = plan(c,a,site,t);
         var out = new JsonObject();
         out.add("quote",p.price().details());
@@ -179,7 +216,7 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
         out.addProperty("order_id",order);
         if (p.carrier()) {
             orders.put(order,new Order(p,t));
-            for (int i=1;i<=p.count();i++) queue.add(new HatchQueue.Line(order,i,100,p.progress()));
+            for (int i=1;i<=p.count();i++) queue.add(new HatchQueue.Line(order,i,100,p.durationTicks()));
             out.addProperty("queue_id",order);
             return receipt(out,false,0,0,0,null);
         }
@@ -203,6 +240,7 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
             out.add("entity_refs",added);
             if (refs.size()==1) out.addProperty("entity_ref",refs.iterator().next());
             ToolQuote actual = quoter.plan(c,a,p.site(),refs.size(),site!=null).price();
+            ledger.stageOrgans(t,refs,p.baseB());
             boolean done = !review.contains(order);
             return receipt(out,done,actual.costB(),actual.costE(),actual.heatDelta(),done ? null : PublicError.PENDING_REVIEW);
         }
@@ -227,13 +265,12 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
         return receipt(out,true,actual.costB(),actual.costE(),actual.heatDelta(),null);
     }
     private ToolOutcome manage(JsonObject a) {
-        require(string(object(a,"placement"),"mode").equals("program"));
         String action = string(a,"action");
         JsonObject out = new JsonObject();
         if (!action.equals("queue_list")) {
             String ref = id(a,"queue_id");
             var order = orders.get(ref);
-            if (order == null || review.contains(ref)) return ToolOutcome.rejected(PublicError.NOT_AVAILABLE);
+            if (order == null) return ToolOutcome.rejected(PublicError.NOT_AVAILABLE);
             if (action.equals("queue_reorder")) {
                 if (!queue.reorder(ref,integer(a,"new_priority"))) return ToolOutcome.rejected(PublicError.STALE_ORDER);
             } else {
@@ -243,7 +280,7 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
                     return ToolOutcome.rejected(PublicError.STALE_ORDER);
                 out.addProperty("cancelled_lines",removed);
                 out.addProperty("native_carriers_kept",order.pending.size());
-                out.addProperty("running_locked",queue.running()!=null && queue.running().id().equals(ref));
+                out.addProperty("running_locked",queue.locked(ref));
                 order.remaining -= removed;
                 if (order.remaining == 0 && order.pending.isEmpty()) finish(ref,order);
                 else if (removed > 0) releaseLines(order,removed);
@@ -255,16 +292,25 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
             row.addProperty("queue_id",l.id());
             row.addProperty("line",l.number());
             row.addProperty("priority",l.priority());
-            row.addProperty("locked",l.equals(queue.running()));
+            row.addProperty("locked",queue.locked(l));
+            row.addProperty("hatch_ticks",l.ticks());
+            row.addProperty("remaining_ticks",queue.remaining(l));
+            var plan=orders.get(l.id()).plan;
+            row.addProperty("carrier_kind",plan.kind().id());
+            row.addProperty("species",plan.species());
+            row.addProperty("reserved_unit_b",encodeFixed(plan.baseB()+plan.extraB()));
+            row.addProperty("reserved_unit_e",encodeFixed(plan.extraE()));
             rows.add(row);
             if (rows.size()==100) break;
         }
         out.add("queue",rows);
         out.addProperty("queue_length",queue.size());
+        ledger.productionTelemetry().entrySet().forEach(e -> out.add(e.getKey(),e.getValue()));
         return receipt(out,true,0,0,0,null);
     }
     @Override public void tickStart(long tick) {
-        queue.advance(tick,activeCradles(),config.current(),review::contains).ifPresent(line -> {
+        int permits=Math.min(4,config.current().maxCommandsPerTick());
+        queue.advance(tick,ledger.maxHatchSlots(),permits,review::contains,line -> {
             Order order = orders.get(line.id());
             order.started.add(line.number());
             long placementE=order.added==0 ? order.plan.price().costE()-order.plan.count()*order.plan.extraE() : 0;

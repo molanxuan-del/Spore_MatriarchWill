@@ -59,7 +59,8 @@ public final class HookCheck implements IMixinConfigPlugin {
                         && injected(type,Set.of("summonOrganoid"),"mw$remember"));
             }
             case "VerwaMixin" -> record("product",sites(type,Set.of("SummonStoredEntity"),HATCH,"product") > 0);
-            case "WombMixin" -> record("womb",sites(type,Set.of("summon"),HATCH,"product") > 0);
+            case "WombMixin" -> record("womb",sites(type,Set.of("summon"),HATCH,"product") > 0
+                    && sites(type,Set.of("summon"),HATCH,"wombPool")==1);
             case "CradleMixin" -> record("cradle",sites(type,Set.of("summonBlob"),HATCH,"nativeAdd") > 0
                     && sites(type,TICK,INCOME,"observe") == 2);
             case "ProtoMixin" -> record("proto",List.of("SummonHelpers","SummonConstructor","createMatriarch")

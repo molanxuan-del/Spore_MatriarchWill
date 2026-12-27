@@ -10,6 +10,12 @@ import org.spongepowered.asm.mixin.injection.*;
 @Pseudo
 @Mixin(targets = "com.Harbinger.Spore.Sentities.Organoids.Womb", remap = false)
 abstract class WombMixin {
+    // 2.2.1b stores TERRAIN.getList() in local 3 before its empty check and random choice.
+    @ModifyVariable(method = "summon(Lnet/minecraft/world/entity/Entity;Z)V", remap = false, require = 0,
+            at = @At(value = "STORE", remap = false), index = 3)
+    private java.util.List<String> mw$directedPool(java.util.List<String> choices) {
+        return HatchHooks.wombPool(this,choices);
+    }
 
     @Redirect(method = "summon(Lnet/minecraft/world/entity/Entity;Z)V", remap = false, require = 0,
             at = @At(value = "INVOKE", remap = false,

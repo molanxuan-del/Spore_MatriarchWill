@@ -4,12 +4,14 @@ Minecraft Java **1.20.1** · Forge **47.4.10** · Fungal Infection: Spore **2.2.
 
 An AI commander for Spore. Local minds defend themselves without model calls until one Matriarch takes command. The server checks every order, including what the queen can see and afford. No additional content mods required.
 
-> **0.2.0 · B3.1 合编版**。共 [30 项工具](shared/tools-manifest.json)，其中 Java 桥接 24 项、Node 私有文档和 Skill 6 项。服主可调 [112 项 COMMON 配置](docs/SERVER-ADMIN-GUIDE.md)。本版完成离线合编，游戏内 Mixin、原生出手和眼位画面仍需实机验收。
+> **0.2.0 · B3.1 合编版**。共 [30 项工具](shared/tools-manifest.json)，其中 Java 桥接 24 项、Node 私有文档和 Skill 6 项。服主可调 [119 项 COMMON 配置](docs/SERVER-ADMIN-GUIDE.md)。本版完成离线合编，游戏内 Mixin、原生出手和眼位画面仍需实机验收。
 
 ## 这场仗怎么打 · Gameplay
 
 - 先有独立心智，无母皇时零 API 消耗。唯一母皇接管后，能在总仓和心智间双向调配生物质，或让两座心智直接转账。查直属状态默认 0 精力。
 - 30 项原子工具覆盖情报、军令、生产和研发。母皇能组合破障、轰墙积木，也能用 `vent_heat` 主动开胸超频，暴露弱点换散热。每座在线未休眠心智默认每秒分担 1.5 热量。开胸按完好触手组数 / 4 再乘 10 散热，调用 `close` 后弱点默认再暴露 80 个有效刻。
+- 并行槽位默认为母皇 3 个、每座在线心智 2 个、每座维持中的摇篮 1 个，不设硬上限。普通、进化、特殊、高阶、灾厄的固定孵化时间分别为 10、20、25、40、120 秒。额外设施只增加同时孵化数。
+- 一座摇篮默认花费 80 质和 10 精力，每分钟再用 1 精力。余量不足的摇篮软休眠，仍保留原生行为。母皇可以通过 `deploy_and_produce` 的 `recycle_organ` 主动回收己方器官，最多退还实付基础生物质的 60%。
 - 真眼位离屏原图不带 HUD。专服没有渲染端时拍摄和读图停用，扣费为零。常规看破看不到背包。进入母皇精神领域且没戴防精神头盔时，坐标和背包会暴露。要判断墙的粗略硬度，必须实际接触并回报手段与结果。
 - 每任母皇有私有档案、复盘和自写 Skill 攻略库。重生默认清档，可配置继承。玩家能读独立道具「菌丝回声」，也能从点对点音粒提示判断敌情，用 `/matriarchwill cues` 切换个人提示。
 - 箱子与床有 `standard`、`hardcore`、`safe_base` 三档保护。桌面观察台只读脱敏结果。开发者可通过 Tool / BehaviorBlock / Adapter / Config 四张注册表扩展。
