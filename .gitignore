@@ -1,0 +1,27 @@
+# Build trees, binary dependencies and tool metadata
+*.jar
+*.zip
+*.class
+build/
+build-work/
+output/
+.gradle/
+.graphflow/
+node_modules/
+dist/
+.tmp/
+
+# Machine, account and world data
+config.local.json
+build.local.json
+.env*
+*.key
+*.pem
+logs/
+*.log
+*.dat
+private_docs/
+images/
+run/
+.idea/
+*.iml

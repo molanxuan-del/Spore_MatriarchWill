@@ -1,0 +1,36 @@
+plugins {
+    id 'java'
+    id 'net.minecraftforge.gradle' version '6.0.42'
+}
+
+group = 'dev.matriarchwill'
+version = '0.2.0'
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+minecraft { mappings channel: 'official', version: '1.20.1' }
+dependencies { minecraft 'net.minecraftforge:forge:1.20.1-47.4.10' }
+
+layout.buildDirectory.set(layout.projectDirectory.dir('output'))
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs.add('-proc:none')
+}
+processResources {
+    from('shared/tools-manifest.json') { into 'shared' }
+}
+jar {
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+    manifest {
+        attributes('MixinConfigs': 'matriarchwill.perception.mixins.json,matriarchwill.hatch.mixins.json,matriarchwill.fire.mixins.json,matriarchwill.natural.mixins.json,matriarchwill.evolution.mixins.json')
+    }
+    finalizedBy('reobfJar')
+}
+
+tasks.register('wave0ContractTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.matriarchwill.core.Wave0ContractTest'
+    maxHeapSize = '256m'
+    systemProperty 'java.io.tmpdir', System.getProperty('java.io.tmpdir')
+}
+check.dependsOn('wave0ContractTest')

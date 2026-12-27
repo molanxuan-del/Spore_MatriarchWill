@@ -1,0 +1,1103 @@
+{
+  "schema": 1,
+  "version": "0.2.0-b3.1",
+  "fixed_point_scale": 120000,
+  "public_errors": ["invalid_request","capability_unavailable","renderer_unavailable","not_available","stale_order","budget_limit","protected_target","heat_limit","pending_review"],
+  "tools": [
+    {
+      "op": "catalog",
+      "group": "A",
+      "layer": "java_bridge",
+      "description": "分页查看已送达事件、图像、告警和订单的时间、短号及报价。目录不暴露未读正文。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "cursor": {"type":"string","minLength":1,"maxLength":512},
+          "limit": {"type":"integer","minimum":1,"maximum":50},
+          "kinds": {
+            "type": "array",
+            "items": {"type":"string","enum":["event","image","alert","order"]},
+            "minItems": 1,
+            "maxItems": 4,
+            "uniqueItems": true
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "mutates_state": false,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "free",
+      "merged_legacy_ops": ["catalog"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order"]
+    },
+    {
+      "op": "balance",
+      "group": "A",
+      "layer": "java_bridge",
+      "description": "查看总仓、精力、预留、热量、直属席位、军费和孵化产能汇总。",
+      "parameters": {"type":"object","properties":{},"required":[],"additionalProperties":false},
+      "mutates_state": false,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "free",
+      "merged_legacy_ops": ["balance","query_economy"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order"]
+    },
+    {
+      "op": "schedule_wakeup",
+      "group": "A",
+      "layer": "java_bridge",
+      "description": "设置、取消或读取定时唤醒和待办假设。同任期无变化合并唤醒。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {"type":"string","enum":["set","cancel","read"]},
+          "wake_tick": {
+            "type": "string",
+            "pattern": "^(?:0|[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6]|9223372036854775807)$",
+            "maxLength": 19
+          },
+          "reason": {"type":"string","minLength":1,"maxLength":256},
+          "hypotheses": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+                "text": {"type":"string","minLength":1,"maxLength":1024},
+                "status": {"type":"string","minLength":1,"maxLength":64}
+              },
+              "required": ["text"],
+              "additionalProperties": false
+            },
+            "minItems": 0,
+            "maxItems": 32
+          }
+        },
+        "required": ["action"],
+        "additionalProperties": false,
+        "if": {"properties":{"action":{"type":"string","enum":["set"]}},"required":["action"]},
+        "then": {"anyOf":[{"required":["wake_tick"]},{"required":["hypotheses"]}]}
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "free",
+      "merged_legacy_ops": ["schedule_wakeup","local_plan"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order"]
+    },
+    {
+      "op": "doc_list",
+      "group": "B",
+      "layer": "node_local_docs",
+      "description": "按分类、状态和标签分页列出本任母皇的私有档案、复盘和自写策略。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "category": {"type":"string","enum":["archive","debrief","skill"]},
+          "state": {"type":"string","enum":["active","archived"]},
+          "tag": {"type":"string","minLength":1,"maxLength":64},
+          "page": {"type":"integer","minimum":1,"maximum":2147483647},
+          "limit": {"type":"integer","minimum":1,"maximum":50}
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "mutates_state": false,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "free",
+      "merged_legacy_ops": ["list_documents","notes"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available"]
+    },
+    {
+      "op": "doc_read",
+      "group": "B",
+      "layer": "node_local_docs",
+      "description": "按节、版本或页读取私有文档，内容不进观察台。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "doc_id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "section": {"type":"string","minLength":1,"maxLength":256},
+          "rev": {"type":"integer","minimum":0,"maximum":2147483647},
+          "page": {"type":"integer","minimum":1,"maximum":2147483647}
+        },
+        "required": ["doc_id"],
+        "additionalProperties": false
+      },
+      "mutates_state": false,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "free",
+      "merged_legacy_ops": ["read_document","notes"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available"]
+    },
+    {
+      "op": "doc_write",
+      "group": "B",
+      "layer": "node_local_docs",
+      "description": "创建、替换或追加证据。改写和追加校验版本，冲突先复读。禁用宿主机路径。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "mode": {"type":"string","enum":["create","replace","append"]},
+          "doc_id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "expected_rev": {"type":"integer","minimum":0,"maximum":2147483647},
+          "title": {"type":"string","minLength":1,"maxLength":256},
+          "category": {"type":"string","enum":["archive","debrief","skill"]},
+          "tags": {
+            "type": "array",
+            "items": {"type":"string","minLength":1,"maxLength":64},
+            "minItems": 0,
+            "maxItems": 32,
+            "uniqueItems": true
+          },
+          "section": {"type":"string","minLength":1,"maxLength":256},
+          "body": {"type":"string","minLength":1,"maxLength":32768},
+          "evidence_grade": {"type":"string","enum":["observed","reported","hypothesis","counterexample","sop"]},
+          "evidence_refs": {
+            "type": "array",
+            "items": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+            "minItems": 0,
+            "maxItems": 128,
+            "uniqueItems": true
+          }
+        },
+        "required": ["mode","section","body"],
+        "additionalProperties": false,
+        "if": {"properties":{"mode":{"type":"string","enum":["replace","append"]}},"required":["mode"]},
+        "then": {"required":["doc_id","expected_rev"]}
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "free",
+      "merged_legacy_ops": ["create_document","write_document","append_document","notes"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order"]
+    },
+    {
+      "op": "doc_search",
+      "group": "B",
+      "layer": "node_local_docs",
+      "description": "检索私有档案、标签、正文和策略。历史结论不能充当当前目击。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {"type":"string","minLength":1,"maxLength":256},
+          "category": {"type":"string","enum":["archive","debrief","skill"]},
+          "tag": {"type":"string","minLength":1,"maxLength":64},
+          "state": {"type":"string","enum":["active","archived"]},
+          "limit": {"type":"integer","minimum":1,"maximum":30}
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      },
+      "mutates_state": false,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "free",
+      "merged_legacy_ops": ["search_documents"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available"]
+    },
+    {
+      "op": "doc_organize",
+      "group": "B",
+      "layer": "node_local_docs",
+      "description": "按版本修改标题、分类或标签，可把复盘晋升为策略。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "doc_id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "expected_rev": {"type":"integer","minimum":0,"maximum":2147483647},
+          "title": {"type":"string","minLength":1,"maxLength":256},
+          "category": {"type":"string","enum":["archive","debrief","skill"]},
+          "tags": {
+            "type": "array",
+            "items": {"type":"string","minLength":1,"maxLength":64},
+            "minItems": 0,
+            "maxItems": 32,
+            "uniqueItems": true
+          }
+        },
+        "required": ["doc_id","expected_rev"],
+        "additionalProperties": false,
+        "anyOf": [{"required":["title"]},{"required":["category"]},{"required":["tags"]}]
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "free",
+      "merged_legacy_ops": ["organize_documents"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order"]
+    },
+    {
+      "op": "doc_archive",
+      "group": "B",
+      "layer": "node_local_docs",
+      "description": "归档或恢复文档，保留历史版本。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "doc_id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "expected_rev": {"type":"integer","minimum":0,"maximum":2147483647},
+          "action": {"type":"string","enum":["archive","restore"]}
+        },
+        "required": ["doc_id","expected_rev","action"],
+        "additionalProperties": false
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "free",
+      "merged_legacy_ops": ["archive_document"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order"]
+    },
+    {
+      "op": "get_units",
+      "group": "C",
+      "layer": "java_bridge",
+      "description": "按层级、物种、分区和直属资格查看去重后的己方兵力。普通兵不自报，部件和弹体不计。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "tier": {"type":"string","enum":["normal","evolved","hyper","special","calamity","organoid","unknown"]},
+          "species": {"type":"string","pattern":"^[a-z0-9_.-]+:[a-z0-9_./-]+$","maxLength":128},
+          "region_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "direct_only": {"type":"boolean"},
+          "direct_eligible": {"type":"boolean"},
+          "cursor": {"type":"string","minLength":1,"maxLength":512},
+          "limit": {"type":"integer","minimum":1,"maximum":50}
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "mutates_state": false,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "free",
+      "merged_legacy_ops": ["get_units"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order"]
+    },
+    {
+      "op": "query_units",
+      "group": "C",
+      "layer": "java_bridge",
+      "description": "批量查最新获准观测及采样时间。全直属免费，含非直属每批 1 精力。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "unit_refs": {
+            "type": "array",
+            "items": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true
+          }
+        },
+        "required": ["unit_refs"],
+        "additionalProperties": false
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 1,
+      "default_cost_b": 0,
+      "pricing_mode": "direct_or_batch",
+      "merged_legacy_ops": ["query_unit"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order","budget_limit","heat_limit","pending_review"]
+    },
+    {
+      "op": "read_intel",
+      "group": "C",
+      "layer": "java_bridge",
+      "description": "每批 1 精力，复读免费。接触只报手段、结果与粗略硬度。常规看破 4 精力且不含背包，精神领域内无防护头盔才可读位置与背包。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "mode": {"type":"string","enum":["events","region","block_contacts","enemy","see_through","mental_domain"]},
+          "event_ids": {
+            "type": "array",
+            "items": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true
+          },
+          "region_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "target_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "observer_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "since_tick": {
+            "type": "string",
+            "pattern": "^(?:0|[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6]|9223372036854775807)$",
+            "maxLength": 19
+          },
+          "limit": {"type":"integer","minimum":1,"maximum":20}
+        },
+        "required": ["mode"],
+        "additionalProperties": false
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 1,
+      "default_cost_b": 0,
+      "pricing_mode": "intel_batch",
+      "merged_legacy_ops": ["read_events","get_intelligence","get_threat_map","query_region","query_terrain","query_enemy","inspect_evidence"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order","budget_limit","heat_limit","pending_review"]
+    },
+    {
+      "op": "observe_unit",
+      "group": "C",
+      "layer": "java_bridge",
+      "description": "查询眼位、哨戒体免席、振动、看破和渲染可用性。",
+      "parameters": {
+        "type": "object",
+        "properties": {"unit_ref":{"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32}},
+        "required": ["unit_ref"],
+        "additionalProperties": false
+      },
+      "mutates_state": false,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "free",
+      "merged_legacy_ops": ["observe_unit"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order"]
+    },
+    {
+      "op": "capture_image",
+      "group": "C",
+      "layer": "java_bridge",
+      "description": "从合法眼位拍取真实原图入待阅目录。无渲染端停用，拍摄免费。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "unit_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "reason": {"type":"string","minLength":1,"maxLength":256}
+        },
+        "required": ["unit_ref"],
+        "additionalProperties": false
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": true,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "free",
+      "merged_legacy_ops": ["capture_image"],
+      "public_errors": ["invalid_request","capability_unavailable","renderer_unavailable","not_available","stale_order"]
+    },
+    {
+      "op": "list_images",
+      "group": "C",
+      "layer": "java_bridge",
+      "description": "分页查看待阅图号、来源、拍摄和过期刻、报价及已读标志，无图像内容。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "cursor": {"type":"string","minLength":1,"maxLength":512},
+          "limit": {"type":"integer","minimum":1,"maximum":30}
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "mutates_state": false,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "free",
+      "merged_legacy_ops": ["list_images"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order"]
+    },
+    {
+      "op": "read_image",
+      "group": "C",
+      "layer": "java_bridge",
+      "description": "向当前母皇私下交付有效 PNG。首次交付 8 精力，复读、无效图或无渲染端免费。",
+      "parameters": {
+        "type": "object",
+        "properties": {"image_id":{"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32}},
+        "required": ["image_id"],
+        "additionalProperties": false
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": true,
+      "default_cost_e": 8,
+      "default_cost_b": 0,
+      "pricing_mode": "first_read",
+      "merged_legacy_ops": ["read_image"],
+      "public_errors": ["invalid_request","capability_unavailable","renderer_unavailable","not_available","stale_order","budget_limit","heat_limit","pending_review"]
+    },
+    {
+      "op": "query_minds",
+      "group": "D",
+      "layer": "java_bridge",
+      "description": "查看获准心智的在线状态、采样刻、研究职责与可用余额。离线只报旧采样。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "node_refs": {
+            "type": "array",
+            "items": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+            "minItems": 1,
+            "maxItems": 256,
+            "uniqueItems": true
+          },
+          "low_balance_below_b": {
+            "type": "string",
+            "pattern": "^(?:0|[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6]|9223372036854775807)$",
+            "maxLength": 19
+          },
+          "cursor": {"type":"string","minLength":1,"maxLength":512}
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "mutates_state": false,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "free",
+      "merged_legacy_ops": ["query_minds","query_mind_accounts"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order"]
+    },
+    {
+      "op": "transfer_biomass",
+      "group": "D",
+      "layer": "java_bridge",
+      "description": "总仓与在线心智双向调配，或心智间转账。只动可用余额，拒绝超容和自转，不触发上交。每批 1 精力。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "transfers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "from": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+                "to": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+                "amount_b": {
+                  "type": "string",
+                  "pattern": "^(?:[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6]|9223372036854775807)$",
+                  "maxLength": 19
+                }
+              },
+              "required": ["from","to","amount_b"],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 10
+          }
+        },
+        "required": ["transfers"],
+        "additionalProperties": false
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 1,
+      "default_cost_b": 0,
+      "pricing_mode": "per_batch",
+      "merged_legacy_ops": ["fund_minds"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order","budget_limit","heat_limit","pending_review"]
+    },
+    {
+      "op": "set_mind_rule",
+      "group": "D",
+      "layer": "java_bridge",
+      "description": "管理心智规则。提醒、自动留图、本地预案分别 1、2、3 精力。预案仅用本地账，不干扰原生自卫。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {"type":"string","enum":["upsert","disable","list"]},
+          "node_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "rule_id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "expected_rev": {"type":"integer","minimum":0,"maximum":2147483647},
+          "rule_kind": {"type":"string","enum":["alert","low_balance_alert","auto_capture","local_contingency"]},
+          "condition": {"type":"object","additionalProperties":true},
+          "contingency_action": {
+            "type": "object",
+            "properties": {
+              "kind": {"type":"string","enum":["local_reinforce","unit_retreat"]},
+              "species": {"type":"string","pattern":"^[a-z0-9_.-]+:[a-z0-9_./-]+$","maxLength":128},
+              "count": {"type":"integer","minimum":1,"maximum":2147483647},
+              "unit_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+              "rally_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32}
+            },
+            "required": ["kind"],
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {"properties":{"kind":{"type":"string","enum":["local_reinforce"]}},"required":["kind"]},
+                "then": {"required":["species","count"]}
+              },
+              {
+                "if": {"properties":{"kind":{"type":"string","enum":["unit_retreat"]}},"required":["kind"]},
+                "then": {"required":["unit_ref","rally_ref"]}
+              }
+            ]
+          },
+          "max_uses": {"type":"integer","minimum":1,"maximum":2147483647},
+          "cooldown_ticks": {"type":"integer","minimum":0,"maximum":2147483647},
+          "budget_cap_b": {
+            "type": "string",
+            "pattern": "^(?:0|[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6]|9223372036854775807)$",
+            "maxLength": 19
+          },
+          "expires_tick": {
+            "type": "string",
+            "pattern": "^(?:0|[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6]|9223372036854775807)$",
+            "maxLength": 19
+          }
+        },
+        "required": ["action","node_ref"],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {"properties":{"action":{"type":"string","enum":["disable"]}},"required":["action"]},
+            "then": {"required":["rule_id"]}
+          },
+          {
+            "if": {"properties":{"action":{"type":"string","enum":["upsert"]}},"required":["action"]},
+            "then": {"required":["rule_kind"]}
+          },
+          {
+            "if": {"properties":{"rule_kind":{"type":"string","enum":["local_contingency"]}},"required":["rule_kind"]},
+            "then": {"required":["contingency_action","budget_cap_b","max_uses","cooldown_ticks","expires_tick"]}
+          }
+        ]
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 1,
+      "default_cost_b": 0,
+      "pricing_mode": "rule_kind",
+      "merged_legacy_ops": ["set_mind_rule","set_trigger","image_rule"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order","budget_limit","heat_limit","pending_review"]
+    },
+    {
+      "op": "assign_research",
+      "group": "D",
+      "layer": "java_bridge",
+      "description": "任命、交接或撤销研究心智。职责随节点存续，保留原生防卫。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {"type":"string","enum":["assign","transfer","revoke"]},
+          "node_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "expected_rev": {"type":"integer","minimum":0,"maximum":2147483647}
+        },
+        "required": ["action","node_ref"],
+        "additionalProperties": false
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 4,
+      "default_cost_b": 0,
+      "pricing_mode": "fixed",
+      "merged_legacy_ops": ["assign_research"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order","budget_limit","heat_limit","pending_review"]
+    },
+    {
+      "op": "support_mind",
+      "group": "D",
+      "layer": "java_bridge",
+      "description": "向在线心智的辖区投送能力，按能力报价走总仓，不附送全区视野。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "node_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "ability": {"type":"string","enum":["deploy_organ","reinforce","observe_pulse"]},
+          "params": {"type":"object","additionalProperties":true}
+        },
+        "required": ["node_ref","ability","params"],
+        "additionalProperties": false
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "ability_quote",
+      "merged_legacy_ops": ["support_mind"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order","budget_limit","protected_target","heat_limit","pending_review"]
+    },
+    {
+      "op": "manage_direct",
+      "group": "E",
+      "layer": "java_bridge",
+      "description": "任免直属席位或标撤精英。任直属 15 精力，标撤精英 2 精力，查询免费。普通兵仍沉默，哨戒体观察免席。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {"type":"string","enum":["assign_direct","release_direct","mark_elite","unmark_elite","list"]},
+          "unit_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32}
+        },
+        "required": ["action"],
+        "additionalProperties": false,
+        "if": {
+          "properties": {"action":{"type":"string","enum":["assign_direct","release_direct","mark_elite","unmark_elite"]}},
+          "required": ["action"]
+        },
+        "then": {"required":["unit_ref"]}
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 15,
+      "default_cost_b": 0,
+      "pricing_mode": "direct_action",
+      "merged_legacy_ops": ["manage_direct","elite","unmark"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order","budget_limit","heat_limit","pending_review"]
+    },
+    {
+      "op": "manage_force",
+      "group": "E",
+      "layer": "java_bridge",
+      "description": "管理岗点、选兵快照、编队与退编。建队 6 精力，设岗 1 精力，退编免费。冻结名单不含后来者。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["set_rally","remove_rally","select_snapshot","create_team","update_team","disband_team","retire_units"]
+          },
+          "rally_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "pos": {
+            "type": "object",
+            "properties": {"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},
+            "required": ["x","y","z"],
+            "additionalProperties": false
+          },
+          "area": {
+            "type": "object",
+            "properties": {
+              "center": {
+                "type": "object",
+                "properties": {"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},
+                "required": ["x","y","z"],
+                "additionalProperties": false
+              },
+              "radius": {"type":"number","exclusiveMinimum":0}
+            },
+            "required": ["center","radius"],
+            "additionalProperties": false
+          },
+          "team_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "unit_refs": {
+            "type": "array",
+            "items": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+            "minItems": 1,
+            "maxItems": 256,
+            "uniqueItems": true
+          },
+          "leader_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "formation": {"type":"string","enum":["line","column","dispersed","reserve"]}
+        },
+        "required": ["action"],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {"properties":{"action":{"type":"string","enum":["set_rally"]}},"required":["action"]},
+            "then": {"required":["pos"]}
+          },
+          {
+            "if": {"properties":{"action":{"type":"string","enum":["remove_rally"]}},"required":["action"]},
+            "then": {"required":["rally_ref"]}
+          },
+          {
+            "if": {"properties":{"action":{"type":"string","enum":["update_team","disband_team"]}},"required":["action"]},
+            "then": {"required":["team_ref"]}
+          },
+          {
+            "if": {"properties":{"action":{"type":"string","enum":["retire_units"]}},"required":["action"]},
+            "then": {"required":["unit_refs"]}
+          }
+        ]
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 6,
+      "default_cost_b": 0,
+      "pricing_mode": "force_action",
+      "merged_legacy_ops": ["set_rally","select_force","organize_force","team_set"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order","budget_limit","heat_limit","pending_review"]
+    },
+    {
+      "op": "order_force",
+      "group": "E",
+      "layer": "java_bridge",
+      "description": "对冻结名单下军令。单体 4 精力，军团 12 精力，仅投递免费。失视后限最后有效点，投递不保证执行。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "order_type": {"type":"string","enum":["march","attack_move","attack_area","focus_targets","guard","retreat","expedition"]},
+          "expedition_mode": {"type":"string","enum":["scout","assault","expand"]},
+          "scope": {
+            "type": "object",
+            "properties": {
+              "team_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+              "snapshot_id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+              "unit_refs": {
+                "type": "array",
+                "items": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+                "minItems": 1,
+                "maxItems": 256,
+                "uniqueItems": true
+              }
+            },
+            "required": [],
+            "additionalProperties": false,
+            "oneOf": [{"required":["team_ref"]},{"required":["snapshot_id"]},{"required":["unit_refs"]}]
+          },
+          "destination": {
+            "type": "object",
+            "properties": {
+              "rally_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+              "pos": {
+                "type": "object",
+                "properties": {"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},
+                "required": ["x","y","z"],
+                "additionalProperties": false
+              },
+              "area_radius": {"type":"number","exclusiveMinimum":0}
+            },
+            "required": [],
+            "additionalProperties": false,
+            "oneOf": [{"required":["rally_ref"]},{"required":["pos"]}]
+          },
+          "focus_target_refs": {
+            "type": "array",
+            "items": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+            "minItems": 1,
+            "maxItems": 256,
+            "uniqueItems": true
+          },
+          "indiscriminate": {"type":"boolean"},
+          "delivery_mode": {"type":"string","enum":["execute","deliver_only"]}
+        },
+        "required": ["order_type","scope"],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {"properties":{"order_type":{"type":"string","enum":["expedition"]}},"required":["order_type"]},
+            "then": {"required":["expedition_mode"]}
+          },
+          {
+            "if": {"properties":{"order_type":{"type":"string","enum":["focus_targets"]}},"required":["order_type"]},
+            "then": {"required":["focus_target_refs"]}
+          }
+        ]
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 4,
+      "default_cost_b": 0,
+      "pricing_mode": "force_scope",
+      "merged_legacy_ops": ["march_force","move_unit","return_unit","attack_move","attack_area","focus_targets","assign_target","set_engagement","guard_retreat","team_return","expedition"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order","budget_limit","protected_target","heat_limit","pending_review"]
+    },
+    {
+      "op": "bombard_point",
+      "group": "E",
+      "layer": "java_bridge",
+      "description": "按真实出手结算。双轴每只每轮 8 质 8 精，另每轮 8 协调精力。三轴各 12。武装核弹须服主和本单双许可，发射后不可撤回。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "shooters": {
+            "type": "array",
+            "items": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+            "minItems": 1,
+            "maxItems": 256,
+            "uniqueItems": true
+          },
+          "aim": {
+            "type": "object",
+            "properties": {
+              "kind": {"type":"string","enum":["XZ","XY","YZ","XYZ"]},
+              "x": {"type":"number"},
+              "y": {"type":"number"},
+              "z": {"type":"number"},
+              "range_min": {"type":"number","minimum":0},
+              "range_max": {"type":"number","minimum":0}
+            },
+            "required": ["kind"],
+            "additionalProperties": false,
+            "oneOf": [
+              {"properties":{"kind":{"const":"XZ"}},"required":["x","z"],"not":{"required":["y"]}},
+              {"properties":{"kind":{"const":"XY"}},"required":["x","y"],"not":{"required":["z"]}},
+              {"properties":{"kind":{"const":"YZ"}},"required":["y","z"],"not":{"required":["x"]}},
+              {"properties":{"kind":{"const":"XYZ"}},"required":["x","y","z"]}
+            ]
+          },
+          "max_rounds": {"type":"integer","minimum":1,"maximum":20},
+          "allow_armed_nuke": {"type":"boolean"}
+        },
+        "required": ["shooters","aim","max_rounds"],
+        "additionalProperties": false
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 8,
+      "default_cost_b": 8,
+      "pricing_mode": "per_shooter_round",
+      "merged_legacy_ops": ["bombard_point","timed_support"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order","budget_limit","protected_target","heat_limit","pending_review"]
+    },
+    {
+      "op": "order_status",
+      "group": "E",
+      "layer": "java_bridge",
+      "description": "查询订单、编队和战报，或撤单释放未用预留。未知结果保持未知，不退已结算费用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {"type":"string","enum":["status","battle_log","cancel"]},
+          "order_id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "team_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "expected_rev": {"type":"integer","minimum":0,"maximum":2147483647},
+          "cursor": {"type":"string","minLength":1,"maxLength":512}
+        },
+        "required": ["action"],
+        "additionalProperties": false,
+        "if": {"properties":{"action":{"type":"string","enum":["cancel"]}},"required":["action"]},
+        "then": {"required":["order_id","expected_rev"]}
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "free",
+      "merged_legacy_ops": ["query_army","query_battle","review_order","cancel_order"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order","pending_review"]
+    },
+    {
+      "op": "deploy_and_produce",
+      "group": "F",
+      "layer": "java_bridge",
+      "description": "内容、选址、区外附加分项计价。护壳只装重构体，保育体单放。仅锁在孵一只。询价、查队或撤单免费，队列操作传 program。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["quote","deploy_organ","produce","build_shell","queue_list","queue_reorder","queue_cancel"]
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["spore:mound","spore:vigil","spore:usurper","spore:umarmed","spore:braurei","spore:delusioner","spore:verva","spore:reconstructor","spore:cradle","spore:proto","spore:hivetumor"]
+          },
+          "species": {"type":"string","pattern":"^[a-z0-9_.-]+:[a-z0-9_./-]+$","maxLength":128},
+          "variant": {"type":"string","minLength":1,"maxLength":128},
+          "template_id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "template_ver": {"type":"integer","minimum":0,"maximum":2147483647},
+          "count": {"type":"integer","minimum":1,"maximum":10},
+          "placement": {
+            "type": "object",
+            "properties": {
+              "mode": {"type":"string","enum":["program","area","exact"]},
+              "pos": {
+                "type": "object",
+                "properties": {"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},
+                "required": ["x","y","z"],
+                "additionalProperties": false
+              },
+              "radius": {"type":"number","exclusiveMinimum":0}
+            },
+            "required": ["mode"],
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {"properties":{"mode":{"type":"string","enum":["area"]}},"required":["mode"]},
+                "then": {"required":["pos","radius"]}
+              },
+              {
+                "if": {"properties":{"mode":{"type":"string","enum":["exact"]}},"required":["mode"]},
+                "then": {"required":["pos"]}
+              }
+            ]
+          },
+          "allow_out_of_range": {"type":"boolean"},
+          "queue_id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "new_priority": {"type":"integer","minimum":0,"maximum":2147483647}
+        },
+        "required": ["action","placement"],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {"properties":{"action":{"type":"string","enum":["deploy_organ"]}},"required":["action"]},
+            "then": {"required":["kind"]}
+          },
+          {
+            "if": {"properties":{"action":{"type":"string","enum":["produce"]}},"required":["action"]},
+            "then": {"required":["species"]}
+          },
+          {
+            "if": {"properties":{"action":{"type":"string","enum":["queue_cancel"]}},"required":["action"]},
+            "then": {"required":["queue_id"]}
+          },
+          {
+            "if": {"properties":{"action":{"type":"string","enum":["queue_reorder"]}},"required":["action"]},
+            "then": {"required":["queue_id","new_priority"]}
+          }
+        ]
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 0,
+      "default_cost_b": 0,
+      "pricing_mode": "placement_quote",
+      "merged_legacy_ops": ["deployment_quote","deploy_organ","production_order","manage_production","build_reconstructors","hatch_request","hatch_cancel"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order","budget_limit","protected_target","heat_limit","pending_review"]
+    },
+    {
+      "op": "edit_behavior",
+      "group": "F",
+      "layer": "java_bridge",
+      "description": "查积木和对照复盘免费。微调、增规、高阶分别 6质3精、12质6精、20质10精。定型四倍，可直接立项或补差，不改原生伤害和冷却。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["list_blocks","unit_rule","template_create","template_update","template_withdraw","template_reserve","compare"]
+          },
+          "unit_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "species": {"type":"string","pattern":"^[a-z0-9_.-]+:[a-z0-9_./-]+$","maxLength":128},
+          "template_id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "expected_rev": {"type":"integer","minimum":0,"maximum":2147483647},
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "priority": {"type":"integer","minimum":0,"maximum":2147483647},
+                "conditions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+                      "params": {"type":"object","additionalProperties":true}
+                    },
+                    "required": ["id","params"],
+                    "additionalProperties": false
+                  },
+                  "minItems": 1,
+                  "maxItems": 32
+                },
+                "actions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+                      "params": {"type":"object","additionalProperties":true}
+                    },
+                    "required": ["id","params"],
+                    "additionalProperties": false
+                  },
+                  "minItems": 1,
+                  "maxItems": 32
+                }
+              },
+              "required": ["priority","conditions","actions"],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 32
+          },
+          "installment_pay": {"type":"boolean"}
+        },
+        "required": ["action"],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {"properties":{"action":{"type":"string","enum":["unit_rule"]}},"required":["action"]},
+            "then": {"required":["unit_ref","rules"]}
+          },
+          {
+            "if": {"properties":{"action":{"type":"string","enum":["template_create"]}},"required":["action"]},
+            "then": {"required":["species","rules"]}
+          },
+          {
+            "if": {
+              "properties": {"action":{"type":"string","enum":["template_update","template_withdraw","template_reserve"]}},
+              "required": ["action"]
+            },
+            "then": {"required":["template_id","expected_rev"]}
+          }
+        ]
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 3,
+      "default_cost_b": 6,
+      "pricing_mode": "behavior_tier",
+      "merged_legacy_ops": ["template_draft","template_trial","template_publish","template_withdraw","template_reserve","set_tactic","review_trial"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order","budget_limit","protected_target","heat_limit","pending_review"]
+    },
+    {
+      "op": "tune_mutation",
+      "group": "F",
+      "layer": "java_bridge",
+      "description": "询价免费。未来 20 次抽取按 L 级调整，6L(L+1) 质、2L(L+1) 精，升级补差。全部模板合计最多占 50%。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {"type":"string","enum":["quote","bias"]},
+          "node_ref": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "source_species": {"type":"string","const":"spore:inf_human"},
+          "target_species": {"type":"string","pattern":"^[a-z0-9_.-]+:[a-z0-9_./-]+$","maxLength":128},
+          "template_id": {"type":"string","pattern":"^[a-zA-Z][a-zA-Z0-9_-]{0,31}$","maxLength":32},
+          "level": {"type":"integer","minimum":1,"maximum":5}
+        },
+        "required": ["action","node_ref","source_species","target_species","level"],
+        "additionalProperties": false
+      },
+      "mutates_state": true,
+      "requires_queen": true,
+      "requires_renderer": false,
+      "default_cost_e": 4,
+      "default_cost_b": 12,
+      "pricing_mode": "mutation_level",
+      "merged_legacy_ops": ["mutation_quote","mutation_bias"],
+      "public_errors": ["invalid_request","capability_unavailable","not_available","stale_order","budget_limit","heat_limit","pending_review"]
+    }
+  ]
+}

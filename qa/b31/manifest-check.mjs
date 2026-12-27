@@ -1,0 +1,157 @@
+// Offline contract check. The schema subset is checked even in a source-only checkout.
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {createRequire} from 'node:module'
+
+const source = readFileSync(new URL('../../shared/tools-manifest.json', import.meta.url))
+assert(source.length <= 65536)
+const manifest = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(source))
+const errors = [
+  'invalid_request', 'capability_unavailable', 'renderer_unavailable', 'not_available',
+  'stale_order', 'budget_limit', 'protected_target', 'heat_limit', 'pending_review'
+]
+const groups = {
+  A: ['catalog', 'balance', 'schedule_wakeup'],
+  B: ['doc_list', 'doc_read', 'doc_write', 'doc_search', 'doc_organize', 'doc_archive'],
+  C: ['get_units', 'query_units', 'read_intel', 'observe_unit', 'capture_image', 'list_images', 'read_image'],
+  D: ['query_minds', 'transfer_biomass', 'set_mind_rule', 'assign_research', 'support_mind'],
+  E: ['manage_direct', 'manage_force', 'order_force', 'bombard_point', 'order_status'],
+  F: ['deploy_and_produce', 'edit_behavior', 'tune_mutation']
+}
+const names = Object.values(groups).flat()
+const uniqueStrings = list => Array.isArray(list) && list.every(v => typeof v === 'string' && v.trim())
+  && new Set(list).size === list.length
+const object = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+const keywords = new Set([
+  'type', 'enum', 'const', 'properties', 'additionalProperties', 'required', 'maxLength', 'minLength',
+  'items', 'uniqueItems', 'maxItems', 'minItems', 'minimum', 'maximum', 'exclusiveMinimum', 'pattern',
+  'anyOf', 'allOf', 'oneOf', 'if', 'then', 'not'
+])
+
+// Reject typos and unconstrained, malformed or contradictory shapes in our Draft 7 subset.
+function checkSchema(s, path, parentKeys) {
+  assert(object(s) && Object.keys(s).length > 0, path)
+  for (const k of Object.keys(s)) assert(keywords.has(k), path + '.' + k)
+  if ('type' in s) assert(['object', 'array', 'string', 'integer', 'number', 'boolean'].includes(s.type), path)
+  if ('enum' in s) assert(uniqueStrings(s.enum) && s.enum.length && s.type === 'string', path)
+  if ('const' in s) assert.equal(typeof s.const, 'string', path)
+  if ('pattern' in s) {
+    assert.equal(typeof s.pattern, 'string', path)
+    new RegExp(s.pattern, 'u')
+  }
+  for (const key of ['minLength', 'maxLength', 'minItems', 'maxItems']) {
+    if (key in s) assert(Number.isSafeInteger(s[key]) && s[key] >= 0, path)
+  }
+  for (const key of ['minimum', 'maximum', 'exclusiveMinimum']) {
+    if (key in s) assert(Number.isFinite(s[key]), path)
+  }
+  for (const [min, max] of [['minimum','maximum'], ['minLength','maxLength'], ['minItems','maxItems']]) {
+    if (min in s && max in s) assert(s[min] <= s[max], path)
+  }
+  if ('uniqueItems' in s) assert.equal(typeof s.uniqueItems, 'boolean', path)
+  if (s.type === 'array' || 'items' in s) checkSchema(s.items, path + '[]')
+  if ('additionalProperties' in s) assert.equal(typeof s.additionalProperties, 'boolean', path)
+  if (s.type === 'object' && s.additionalProperties !== true) {
+    assert.equal(s.additionalProperties, false, path)
+    assert(object(s.properties) && uniqueStrings(s.required), path)
+  }
+  const keys = s.type === 'object' && s.properties ? Object.keys(s.properties) : parentKeys
+  if ('properties' in s) {
+    assert(object(s.properties), path)
+    for (const [key, child] of Object.entries(s.properties)) {
+      assert(keys?.includes(key), path + '.' + key)
+      checkSchema(child, path + '.' + key)
+    }
+  }
+  if ('required' in s) assert(uniqueStrings(s.required) && s.required.every(k => keys?.includes(k)), path)
+  for (const kind of ['oneOf', 'allOf', 'anyOf']) {
+    if (!(kind in s)) continue
+    assert(Array.isArray(s[kind]) && s[kind].length, path)
+    for (const child of s[kind]) checkSchema(child, path + '.' + kind, keys)
+  }
+  assert.equal('if' in s, 'then' in s, path)
+  for (const key of ['if', 'then', 'not']) if (key in s) checkSchema(s[key], path + '.' + key, keys)
+}
+
+assert.equal(manifest.schema, 1)
+assert.equal(manifest.version, '0.2.0-b3.1')
+assert.equal(manifest.fixed_point_scale, 120000)
+assert.deepEqual(manifest.public_errors, errors)
+assert.equal(manifest.tools.length, 29)
+const actual = manifest.tools.map(t => t.op)
+assert(uniqueStrings(actual), 'duplicate or empty op')
+assert.deepEqual(actual.toSorted(), names.toSorted())
+assert.doesNotMatch(JSON.stringify(manifest), /[A-Za-z]:[\\/]|\/(?:home|Users)\/|sk-[A-Za-z0-9_-]{16,}/i)
+const allErrors = new Set()
+for (const t of manifest.tools) {
+  const op = t.op
+  assert(groups[t.group]?.includes(op), op)
+  assert.equal(t.layer, t.group === 'B' ? 'node_local_docs' : 'java_bridge', op)
+  assert.equal(t.requires_renderer, ['capture_image', 'read_image'].includes(op), op)
+  assert.equal(t.requires_queen, true, op)
+  assert.equal(typeof t.mutates_state, 'boolean', op)
+  for (const key of ['description', 'pricing_mode']) assert(typeof t[key] === 'string' && t[key].trim(), op)
+  for (const cost of [t.default_cost_e, t.default_cost_b]) {
+    assert(Number.isFinite(cost) && cost >= 0, op)
+    if (t.group === 'B' || t.pricing_mode === 'free') assert.equal(cost, 0, op)
+  }
+  assert(uniqueStrings(t.merged_legacy_ops) && t.merged_legacy_ops.length, op)
+  assert(uniqueStrings(t.public_errors) && t.public_errors.includes('invalid_request'), op)
+  for (const code of t.public_errors) {
+    assert(errors.includes(code), op)
+    allErrors.add(code)
+  }
+  if (t.requires_renderer) assert(t.public_errors.includes('renderer_unavailable'), op)
+  assert.equal(t.parameters.type, 'object', op)
+  assert.equal(t.parameters.additionalProperties, false, op)
+  checkSchema(t.parameters, op)
+}
+assert.deepEqual(allErrors, new Set(errors))
+assert.equal(new Set(manifest.tools.flatMap(t => t.merged_legacy_ops)).size, 75, 'legacy coverage')
+console.log('Manifest OK: 29/29 tools, A–F 3/6/7/5/5/3, 23 bridge + 6 local, 9/9 errors')
+
+// Exercise the exact local validator used by Pi, without downloading anything in CI.
+const requireAgent = createRequire(new URL('../../agent/package.json', import.meta.url))
+let compile
+try {
+  compile = requireAgent('typebox/schema').Compile
+} catch (e) {
+  if (e.code !== 'MODULE_NOT_FOUND') throw e
+}
+if (compile) {
+  const examples = {
+    catalog: {}, balance: {}, schedule_wakeup: {action: 'set', wake_tick: '9223372036854775807'},
+    doc_list: {category: 'skill'}, doc_read: {doc_id: 'd1'},
+    doc_write: {mode: 'create', section: 'S', body: 'text'}, doc_search: {query: 'a'},
+    doc_organize: {doc_id: 'd1', expected_rev: 1, tags: []},
+    doc_archive: {doc_id: 'd1', expected_rev: 1, action: 'restore'},
+    get_units: {}, query_units: {unit_refs: ['u1']}, read_intel: {mode: 'events'},
+    observe_unit: {unit_ref: 'u1'}, capture_image: {unit_ref: 'u1'}, list_images: {}, read_image: {image_id: 'i1'},
+    query_minds: {}, transfer_biomass: {transfers: [{from: 'vault', to: 'n1', amount_b: '2160000'}]},
+    set_mind_rule: {action: 'list', node_ref: 'n1'}, assign_research: {action: 'assign', node_ref: 'n1'},
+    support_mind: {node_ref: 'n1', ability: 'observe_pulse', params: {}}, manage_direct: {action: 'list'},
+    manage_force: {action: 'set_rally', pos: {x: 1, y: 0, z: 3}},
+    order_force: {order_type: 'guard', scope: {team_ref: 't1'}},
+    bombard_point: {shooters: ['u1'], aim: {kind: 'XZ', x: 0, z: -6}, max_rounds: 1},
+    order_status: {action: 'status'}, deploy_and_produce: {action: 'queue_list', placement: {mode: 'program'}},
+    edit_behavior: {action: 'list_blocks'},
+    tune_mutation: {action: 'quote', node_ref: 'n1', source_species: 'spore:inf_human', target_species: 'spore:knight', level: 5}
+  }
+  const invalid = {
+    catalog: {limit: 51}, schedule_wakeup: {wake_tick: '9223372036854775808'},
+    doc_write: {mode: 'append', doc_id: 'd1'}, query_units: {unit_refs: Array.from({length: 21}, (_, i) => 'u' + i)},
+    read_intel: {limit: 21}, transfer_biomass: {transfers: [{from: 'vault', to: 'n1', amount_b: 1}]},
+    order_force: {scope: {team_ref: 't1', snapshot_id: 's1'}}, bombard_point: {aim: {kind: 'XZ', x: 1, y: 2, z: 3}},
+    tune_mutation: {level: 6}
+  }
+  for (const t of manifest.tools) {
+    const schema = compile(t.parameters)
+    const example = examples[t.op]
+    assert(schema.Check(example), t.op + ' rejected valid args')
+    assert(!schema.Check({...example, session_epoch: 'e1'}), t.op + ' accepted bridge fields')
+    if (invalid[t.op]) assert(!schema.Check({...example, ...invalid[t.op]}), t.op + ' accepted invalid args')
+  }
+  console.log('Pi TypeBox OK: 29 valid payloads, 29 unknown fields and 9 invalid variants checked')
+} else {
+  console.log('Pi TypeBox not installed. Only the offline manifest/schema checks ran.')
+}
