@@ -329,6 +329,15 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
 @media(max-width:760px){
   .preset-grid,.form-row-3,.mind-grid,.eye-gallery,.skill-grid,.discovered-list,.facility-grid{grid-template-columns:1fr}
 }
+#pilot{width:136px;color:var(--amber-bright);background:var(--bg-inset);border:1px solid var(--border-mid);padding:6px;border-radius:6px}
+.command-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;margin:8px 0;max-height:212px;overflow:auto}
+.command-grid label{font:11px/1.6 var(--mono);color:var(--text-secondary);min-width:0}
+.command-grid :is(input,select,textarea),.raw-args{display:block;width:100%;padding:5px;border-radius:5px;background:var(--bg-void);color:var(--text-primary);border:1px solid var(--border-mid);font:12px var(--mono)}
+.command-grid input[type=checkbox]{width:auto}
+.command-actions{display:flex;gap:5px;flex-wrap:wrap;margin:8px 0}
+.command-actions .btn{font-size:11px;padding:5px 8px}
+.raw-args{height:152px;resize:vertical}
+.inspector-box{min-width:0}
 </style>
 </head>
 <body>
@@ -342,7 +351,7 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
         </svg>
       </div>
       <span class="brand-title">母皇意志</span>
-      <span class="brand-mode">RTS 观战只读 · 仅由母皇操控</span>
+      <span class="brand-mode">RTS · 观战只读</span>
     </div>
 
     <nav class="nav-tabs" aria-label="母皇全视角指挥台导航">
@@ -373,6 +382,7 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
     </nav>
 
     <div class="top-right">
+      <select id="pilot" aria-label="运行模式"><option value="live">大模型托管</option><option value="manual">人类指挥 / 调试</option><option value="mock">本地演练</option></select>
       <div class="status-chip" id="top-status-chip">
         <span class="dot dot-muted" id="top-status-dot"></span>
         <span id="top-status-text">未启动</span>
@@ -520,11 +530,12 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
         <section class="deck">
           <div class="deck-head">
             <div class="deck-title"><svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>运行控制与状态</div>
-            <div class="mode-toggle"><button type="button" class="active" id="mode-live">实战 live</button><button type="button" id="mode-mock">演练 mock</button></div>
+            <div class="mode-toggle"><button type="button" class="active" id="mode-live">大模型托管</button><button type="button" id="mode-manual">人类指挥 / 调试 · 免 Key</button><button type="button" id="mode-mock">本地演练</button></div>
           </div>
           <div class="run-banner" id="run-banner">
             <div class="run-banner-head"><strong id="run-status-label">未启动</strong><span class="mono dim" id="run-meta-right">待机</span></div>
             <div style="font-size:12.5px" id="run-status-msg">完成左侧配置与游戏内授权后，点击“保存并启动母皇”。</div>
+            <div class="dim" style="margin-top:6px;overflow-wrap:anywhere" id="pilot-info"></div>
             <div class="run-banner-advice" id="run-status-advice" hidden></div>
           </div>
           <div class="cta-grid">
@@ -740,7 +751,7 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
 
   <!-- ================= TAB 4: RTS 31-SKILL COMMAND DECK ================= -->
   <div id="panel-skills" hidden>
-    <div class="beginner-hint mb-14"><strong>RTS 指挥官技能操作台（观战只读 · 仅由母皇自主操控）</strong>：这里列出母皇全部 <strong>31 项正交原子工具</strong>（Java 主线程桥接 24 项 + Node 零游戏费本地大脑 7 项）。点击任意技能按钮，右侧立即展开零基础「操作说明书」、消耗与护家限制，以及母皇最近一次真实调用的入参与游戏回执！</div>
+    <div class="beginner-hint mb-14"><strong>RTS 指挥官技能操作台 · 托管观战 / 手动指挥</strong>：这里列出母皇全部 <strong>31 项正交原子工具</strong>（Java 主线程桥接 24 项 + Node 零游戏费本地大脑 7 项）。点击任意技能按钮，右侧立即展开零基础「操作说明书」、消耗与护家限制，以及母皇最近一次真实调用的入参与游戏回执！</div>
     <div class="rts-skill-layout">
       <div class="deck" id="s-categories-wrap"></div>
       <aside class="deck inspector-box" id="s-inspector">
@@ -935,7 +946,7 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
 
   async function api(path, options = {}) {
     const method = options.method || 'GET';
-    const headers = { ...(options.headers || {}) };
+    const headers = { 'X-MW-CSRF':csrf, ...(options.headers || {}) };
     if (method !== 'GET') {
       headers['Content-Type'] = 'application/json';
       headers['X-MW-CSRF'] = csrf;
@@ -966,6 +977,8 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
   // ================= RTS SPECTATOR RENDERING =================
   function renderSpectatorBundle(bundle) {
     currentBundle = bundle;
+    const calls = (bundle.toolHistory || []).filter(h=>h.source!=='manual');
+    $('pilot-info').textContent = [currentConfig?.model, currentStatus?.label, '近 1 小时 '+(bundle.usage?.callsLastHour ?? '—')+' 次', '唤醒 '+(bundle.wake?.wake_id ?? '—'), '最近 '+(calls.at(-1)?.op ?? '—')].join(' · ');
     const isSample = bundle?.source === 'sample';
     const isLive = Boolean(bundle?.live && bundle?.spectator);
     const sp = bundle?.spectator || {};
@@ -1144,7 +1157,7 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
         sub.style.fontSize = '11px';
         meta.append(top, sub);
         card.append(meta);
-        gal.append(card);
+        jump(meta,"去精读","read_image",{image_id:im.image_id}); gal.append(card);
       }
     }
 
@@ -1180,7 +1193,7 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
           for (const r of m.rules) rWrap.append(el('span', 'tag tag-muted', (RULE_CN[r.rule_kind] || r.rule_kind) + ' · 余' + r.uses_left + '次'));
         } else rWrap.append(el('span', 'dim', '暂未挂载心智告警或本地自卫预案'));
         card.append(top, loc, kvs, rWrap);
-        mGrid.append(card);
+        jump(card,"去调拨","transfer_biomass",{transfers:[{from:"vault",to:m.node_ref,amount_b:"1"}]}); mGrid.append(card);
       }
     }
 
@@ -1240,7 +1253,7 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
       const sub = el('div', 'muted mono', `坐标 ${u ? fmtPos(u) : '—'} · 维护 ${c.energy_upkeep_per_min} 精/分`);
       sub.style.fontSize = '11px';
       card.append(top, sub);
-      cGrid.append(card);
+      jump(card,"去回收","deploy_and_produce",{action:"recycle_organ",unit_ref:c.unit_ref}); cGrid.append(card);
     }
 
     const sinkers = (intel.units || []).filter(u => u.species === 'spore:sinker');
@@ -1286,7 +1299,7 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
           wp.style.fontSize = '11.5px';
           card.append(od, wp);
         }
-        tList.append(card);
+        jump(card,"去下军令","order_force",{order_type:"guard",scope:{team_ref:tm.team_ref}}); tList.append(card);
       }
     }
 
@@ -1471,7 +1484,7 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
       const g = SKILL_GUIDE[h.op] || { name: h.op };
       tr.append(el('td', 'mono muted', h.tick));
       const opTd = el('td');
-      opTd.append(el('strong', '', g.name), el('span', 'dim mono', ' ' + h.op));
+      opTd.append(el('span','tag '+(h.source==='manual'?'tag-emerald':'tag-muted'),h.source==='manual'?'手动指挥/调试':'大模型调用'),el('strong', '', g.name), el('span', 'dim mono', ' ' + h.op));
       tr.append(opTd);
       const costStr = `${fmtPt(h.charged_b, 1)}质 · ${fmtPt(h.charged_e, 1)}精 · +${Number(h.heat_delta || 0).toFixed(1)}热`;
       tr.append(el('td', 'mono muted', costStr));
@@ -1516,7 +1529,7 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
         top.append(el('span', 'skill-name', g.name), el('span', 'skill-cost', g.cost));
         const foot = el('div', 'skill-foot mono');
         foot.append(
-          el('span', isUnavail ? 'accent-crimson' : (op === latestOp ? 'accent-emerald' : ''), isUnavail ? '无渲染端停用' : (op === latestOp ? '● 刚刚施放' : '观战只读')),
+          el('span', isUnavail ? 'accent-crimson' : (op === latestOp ? 'accent-emerald' : ''), isUnavail ? '无渲染端停用' : (op === latestOp ? '● 刚刚施放' : canCommand()?'可指挥':'观战只读')),
           el('span', '', hist.length ? `已调 ${hist.length} 次` : '0 次')
         );
         btn.append(top, el('div', 'skill-brief', g.brief), foot);
@@ -1536,10 +1549,18 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
     const g = SKILL_GUIDE[op];
     const spec = (boot.tools || []).find(t => t.op === op);
     if (!g) return;
-    $('si-title').textContent = g.name + ' · 操作说明书';
+    $('si-title').textContent = g.name + (canCommand()?' · 指挥与调试':' · 操作说明书');
     $('si-op').textContent = op;
     const body = $('si-body');
+    if (canCommand() && body.dataset.editor===op) return;
     body.replaceChildren();
+    body.dataset.editor='';
+    if (canCommand()) {
+      body.dataset.editor=op;
+      $('si-title').textContent=g.name+' · 指挥与调试';
+      editor(body,op);
+      return;
+    }
     const banner = el('div', 'beginner-hint', '观战只读 · 该操作由母皇大模型在游戏内自主触发，人不可手动点击施放。');
     const dl = el('dl', 'spec-dl');
     const addRow = (k, v) => { dl.append(el('dt', '', k), el('dd', '', v)); };
@@ -1560,8 +1581,8 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
       body.append(el('div', 'empty-state', '本局母皇尚未调用此技能。载入完整演示战局可查看常见技能的真实入参与回执样本。'));
     } else {
       body.append(el('div', 'dim', '真实入参 (args)：'), el('pre', 'code-pre', JSON.stringify(last.args || {}, null, 2)));
-      const resPayload = Object.keys(last.private_result || {}).length ? last.private_result : (last.public_result || {});
-      const lbl = el('div', 'dim', '游戏主线程回执 (result)：');
+      const resPayload = last.source==='manual'?last:Object.keys(last.private_result || {}).length ? last.private_result : (last.public_result || {});
+      const lbl = el('div', 'dim', last.source==='manual'?'手动指挥 / 调试回执':'大模型调用回执');
       lbl.style.marginTop = '8px';
       body.append(lbl, el('pre', 'code-pre', JSON.stringify({ accepted: last.accepted, applied: last.applied, charged_b: fmtPt(last.charged_b, 2), charged_e: fmtPt(last.charged_e, 2), heat_delta: last.heat_delta, error: last.error, result: resPayload }, null, 2)));
     }
@@ -1569,9 +1590,10 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
 
   async function pollSpectator() {
     if (spectatorMode === 'sample') return;
+    const owner=controlId;
     try {
       const data = await api('/api/spectator');
-      renderSpectatorBundle(data);
+      if(owner===controlId && spectatorMode==='live')renderSpectatorBundle(data);
     } catch { /* keep last view */ }
   }
 
@@ -1609,14 +1631,154 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
     }
   }
 
+  let controlId, schemas=[], prefill;
+  const canCommand=()=>Boolean(controlId && spectatorMode==='live' && currentMode==='manual');
+  function button(text,fn) {
+    const b=el('button','btn btn-sm',text);
+    b.type='button';
+    b.onclick=async()=>{try { await fn(); } catch(e){showToast(e.message,true)}};
+    return b;
+  }
+  function jump(card,label,op,args) {
+    if (canCommand()) card.append(button(label,()=>{
+      selectedSkillOp=op; prefill=args; $('si-body').dataset.editor='';
+      switchTab('skills'); renderSpectatorBundle(currentBundle);
+    }));
+  }
+  function quoteToken(o) {
+    if (!o || typeof o!=='object') return;
+    if (typeof o.quote_token==='string') return o.quote_token;
+    for (const value of Object.values(o)) { const token=quoteToken(value); if(token) return token; }
+  }
+  function editor(body,op) {
+    const {parameters:p,sample}=schemas.find(t=>t.op===op);
+    const grid=el('div','command-grid'),raw=el('textarea','raw-args'),actions=el('div','command-actions');
+    const context=el('div','command-actions'),output=el('div'),fields=new Map();
+    output.style.marginTop='10px';
+    let json=false;
+    const print=v=>JSON.stringify(v,null,2);
+    for (const [key,prop] of Object.entries(p.properties)) {
+      const spec=prop.$ref?p.definitions[prop.$ref.split('/').pop()]:prop;
+      const complex=['array','object'].includes(spec.type)||spec.oneOf||spec.anyOf;
+      const label=el('label','',key+(p.required?.includes(key)?' *':''));
+      const input=el(spec.enum?'select':complex?'textarea':'input');
+      if(spec.enum) for(const value of ['',...spec.enum]) input.add(new Option(value||'—',value));
+      else if(complex) {input.rows=2;input.placeholder='JSON';}
+      else if(spec.type==='boolean') input.type='checkbox';
+      else if(['number','integer'].includes(spec.type)) {input.type='number';input.step=spec.type==='integer'?'1':'any';}
+      input.name=key;
+      input.onchange=()=>{input.dataset.touched='1'};
+      fields.set(key,{input,complex}); label.append(input);grid.append(label);
+    }
+    function fill(args) {
+      raw.value=print(args);
+      for(const [key,{input,complex}] of fields) {
+        const value=args[key];
+        input.dataset.touched=value===undefined?'':'1';
+        if(input.type==='checkbox') input.checked=value===true;
+        else input.value=value===undefined?'':complex?JSON.stringify(value):value;
+      }
+    }
+    function read() {
+      if(json) return JSON.parse(raw.value);
+      const args={};
+      for(const [key,{input,complex}] of fields) {
+        if(input.type==='checkbox') {if(input.dataset.touched) args[key]=input.checked;}
+        else if(input.value!=='') args[key]=complex?JSON.parse(input.value):input.type==='number'?Number(input.value):input.value;
+      }
+      return args;
+    }
+    function tab(next) {
+      const args=read();
+      if(!args||Array.isArray(args)||typeof args!=='object'||Object.keys(args).some(k=>!fields.has(k))) throw Error('请检查 JSON 字段');
+      fill(args);json=next;raw.hidden=!json;grid.style.display=json?'none':'grid';
+      form.classList.toggle('btn-primary',!json);code.classList.toggle('btn-primary',json);
+    }
+    const form=button('参数表单',()=>tab(false)),code=button('原始 JSON',()=>tab(true));
+    actions.append(form,code,button('填入最小测试参数',()=>fill(sample)));
+    fill(prefill||sample);prefill=null;tab(false);
+    function shortcut(label,fn) {
+      context.append(button(label,()=>{
+        const sp=currentBundle.spectator||{};
+        const args=read();
+        const patch=fn(sp,args);
+        if(!patch) throw Error('当前战局暂无对应数据');
+        fill(label==='报价 → 生产'?patch:{...args,...patch});
+      }));
+    }
+    const has=k=>fields.has(k);
+    if(has('node_ref')||has('node_refs')||has('transfers')) shortcut('在线心智',sp=>{
+      const id=sp.minds?.find(m=>m.online)?.node_ref;
+      return id&&(has('transfers')?{transfers:[{from:'vault',to:id,amount_b:'1'}]}:has('node_refs')?{node_refs:[id]}:{node_ref:id});
+    });
+    if(has('team_ref')||has('scope')) shortcut('军团',sp=>{
+      const team_ref=sp.forces?.teams?.[0]?.team_ref;
+      return team_ref&&(has('scope')?{scope:{team_ref}}:{team_ref});
+    });
+    if(has('unit_ref')||has('unit_refs')||has('shooters')||has('scope')) shortcut('直属 / 单位',sp=>{
+      const id=sp.forces?.direct_units?.[0]||sp.intel?.units?.[0]?.unit_ref;
+      return id&&(has('scope')?{scope:{unit_refs:[id]}}:has('shooters')?{shooters:[id]}:has('unit_refs')?{unit_refs:[id]}:{unit_ref:id});
+    });
+    if(has('template_id')) shortcut('模板',sp=>{
+      const t=sp.behavior?.templates?.[0];return t&&{template_id:t.template_id,...(has('template_ver')?{template_ver:t.version}:{})};
+    });
+    if(['placement','aim','destination','pos'].some(has)) shortcut('母皇坐标',sp=>{
+      if(!sp.queen_site)return;
+      const {x,y,z}=sp.queen_site,pos={x,y,z};
+      return has('aim')?{aim:{kind:'XYZ',...pos}}:has('placement')?{placement:{mode:'exact',pos}}:has('pos')?{pos}:{destination:pos};
+    });
+    if(op==='deploy_and_produce') shortcut('报价 → 生产',()=>{
+      const h=currentBundle.toolHistory?.findLast(r=>r.op===op&&r.args?.action==='quote'&&r.accepted&&quoteToken(r)&&(!r.session_epoch||r.session_epoch===currentBundle.session.session_epoch));
+      if(!h)return;
+      return {...h.args,action:'produce',variant:quoteToken(h)};
+    });
+    if(has('doc_id'))shortcut('最近文档',()=>{const d=currentBundle.docs?.[0];return d&&{doc_id:d.doc_id,...(has('expected_rev')?{expected_rev:d.rev}:{})}});
+    if(!context.childElementCount)context.append(el('span','dim','该工具无需战局 ID'));
+    const send=button('向游戏发送指令（真实执行）',async()=>{
+      if(!canCommand())return;
+      const args=read();
+      send.disabled=true;output.textContent='发送中 …';
+      try {
+        const {result:r,elapsed,saved,image}=await api('/api/tools/execute',{method:'POST',body:{op,args,controlId}});
+        const ok=r.accepted&&!r.error;
+        output.replaceChildren(el('span','tag '+(ok?'tag-emerald':'tag-crimson'),(ok?'受理':'拒绝')+' · '+elapsed+' ms'),
+          el('span','dim','  生物质 '+fmtPt(r.charged_b)+' · 精力 '+fmtPt(r.charged_e)+' · 热量 '+(r.heat_delta??'—')),
+          button('复制',()=>navigator.clipboard.writeText(print(r))),el('pre','code-pre',print(r)));
+        if(image){const img=el('img');img.style.maxWidth='100%';img.src='data:image/png;base64,'+image;output.append(img);}
+        if(!saved)output.append('历史保存失败，请保留回执');
+        if(r.error==='pending_review')output.append('回执超时，可能已生效，请核对后再操作');
+        if(r.error==='not_available')output.append('请检查授权、母皇与目标状态');
+        await pollSpectator();await pollStatus();
+      } catch(e){output.textContent=e.message} finally{send.disabled=false}
+    });
+    send.classList.add('btn-primary');
+    body.append(el('div','beginner-hint','手动接管中 · 游戏指令真实生效，本地工具读写大脑'),actions,grid,raw,context,send,output);
+  }
+  async function choose(mode) {
+    try {
+      if(mode==='manual') schemas=(await api('/api/tools/schemas')).schemas;
+      const r=await api('/api/tools/mode',{method:'POST',body:{mode,worldDir:$('cfg-world').value.trim()}});
+      controlId=r.controlId; spectatorMode='live';$('si-body').dataset.editor='';
+      setMode(mode);await pollSpectator();await pollStatus();
+      if(controlId)switchTab('skills');
+    }catch(e){$('pilot').value=currentMode;showToast(e.message,true)}
+  }
+  $('pilot').onchange=e=>choose(e.target.value);
+  $('mode-manual').onclick=()=>choose('manual');
   function setMode(mode) {
-    currentMode = mode === 'mock' ? 'mock' : 'live';
+    currentMode = mode;
+    $('pilot').value=mode;
+    $('mode-manual').classList.toggle('active',mode==='manual');
+    $('rts-load-sample').disabled=mode==='manual';
+    $('btn-save-only').disabled=mode==='manual';
+    $('btn-save-start').textContent=mode==='manual'?'进入指挥台':'保存并启动母皇';
+    document.querySelector('.brand-mode').textContent=mode==='manual'?'手动接管中':mode==='mock'?'本地演练':'观战只读';
     $('mode-live').classList.toggle('active', currentMode === 'live');
     $('mode-mock').classList.toggle('active', currentMode === 'mock');
     updateStepper();
   }
-  $('mode-live').addEventListener('click', () => setMode('live'));
-  $('mode-mock').addEventListener('click', () => setMode('mock'));
+  $('mode-live').addEventListener('click', () => choose('live'));
+  $('mode-mock').addEventListener('click', () => choose('mock'));
   $('toggle-key-vis').addEventListener('click', () => {
     const inp = $('cfg-apikey');
     inp.type = inp.type === 'text' ? 'password' : 'text';
@@ -1695,19 +1857,19 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
 
   function updateStepper(wc) {
     const worldCheck = wc || currentStatus?.worldCheck || null;
-    const s1 = Boolean($('cfg-model').value.trim()) && (currentMode === 'mock' || Boolean($('cfg-apikey').value.trim()) || Boolean(currentConfig?.hasApiKey) || Boolean(currentConfig?.envApiKeyActive));
+    const s1 = canCommand() || Boolean($('cfg-model').value.trim()) && (currentMode === 'mock' || Boolean($('cfg-apikey').value.trim()) || Boolean(currentConfig?.hasApiKey) || Boolean(currentConfig?.envApiKeyActive));
     const s2 = Boolean(worldCheck?.valid);
     const s3 = Boolean(worldCheck?.valid && worldCheck.requiresSetup === false);
-    const s4 = currentStatus?.status === 'running';
+    const s4 = canCommand() || currentStatus?.status === 'running';
     const set = (i, done, cur, desc) => {
       $('step-' + i).className = 'step-item' + (done ? ' done' : cur ? ' current' : '');
       $('step-' + i + '-num').textContent = done ? '✓' : String(i);
       $('step-' + i + '-desc').textContent = desc;
     };
-    set(1, s1, !s1, s1 ? `${currentProvider} · ${$('cfg-model').value.trim()}` : '选模型并填写 API Key');
+    set(1, s1, !s1, canCommand()?'手动指挥无需密钥':s1 ? `${currentProvider} · ${$('cfg-model').value.trim()}` : '选模型并填写 API Key');
     set(2, s2, s1 && !s2, s2 ? worldCheck.worldName : '点浏览或自动发现存档');
     set(3, s3, s2 && !s3, s3 ? `已授权 · ${worldCheck.griefMode || 'standard'}` : '进游戏执行 setup');
-    set(4, s4, s3 && !s4, currentStatus?.label || '未启动');
+    set(4, s4, s3 && !s4, canCommand()?'手动接管中':currentStatus?.label || '未启动');
   }
 
   function renderDiscoveredWorlds(worlds) {
@@ -1742,17 +1904,20 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
 
   function renderStatus(data) {
     currentStatus = data;
+    if(controlId && data.mode!=='manual') {
+      controlId=null;setMode(data.mode);$('si-body').replaceChildren();$('si-body').dataset.editor='';
+    }
     const active = ['waiting_setup', 'waiting_matriarch', 'waiting_tick', 'running'].includes(data.status);
     const tone = data.status === 'running' ? 'running' : data.status === 'error' ? 'error' : active ? 'waiting' : '';
     $('top-status-chip').className = 'status-chip' + (tone ? ' ' + tone : '');
     $('top-status-dot').className = 'dot ' + (data.status === 'running' ? 'dot-emerald' : data.status === 'error' ? 'dot-crimson' : active ? 'dot-amber' : 'dot-muted');
-    $('top-status-text').textContent = data.label || '未启动';
-    $('top-quick-action').textContent = active ? '停止母皇' : '启动母皇';
+    $('top-status-text').textContent = canCommand()?'手动指挥':data.label || '未启动';
+    $('top-quick-action').textContent = active ? '停止母皇' : canCommand()?'进入指挥台':'启动母皇';
     $('top-quick-action').className = active ? 'btn btn-danger btn-sm' : 'btn btn-primary btn-sm';
     $('run-banner').className = 'run-banner' + (tone ? ' ' + tone : '');
-    $('run-status-label').textContent = data.label || '未启动';
+    $('run-status-label').textContent = canCommand()?'手动指挥':data.label || '未启动';
     $('run-meta-right').textContent = data.pid ? ('PID ' + data.pid) : (data.sessionTick ? ('刻 ' + data.sessionTick) : '待机');
-    $('run-status-msg').textContent = data.message || '';
+    $('run-status-msg').textContent = canCommand()?'无需 API Key · 已接管 '+data.worldCheck.worldName:data.message || '';
     $('run-status-advice').hidden = !data.advice;
     $('run-status-advice').textContent = data.advice || '';
     $('btn-stop').disabled = !active;
@@ -1801,6 +1966,7 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
     catch (e) { showToast(e.message, true); }
   });
   const saveAndStart = async () => {
+    if(canCommand())return $('cfg-world').value.trim()===currentStatus?.worldCheck?.normalizedPath?switchTab('skills'):choose('manual');
     $('btn-save-start').disabled = true;
     try { const r = await api('/api/agent/start', { method: 'POST', body: { config: collectConfigPayload() } }); if (r.config) applyConfigToForm(r.config); await pollStatus(); showToast('已保存配置并启动母皇会话'); }
     catch (e) { showToast(e.message, true); } finally { $('btn-save-start').disabled = false; }
@@ -1836,7 +2002,7 @@ table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
     await pollStatus();
     await pollSpectator();
     setInterval(pollStatus, 2000);
-    setInterval(() => { if (activeTab !== 'setup') pollSpectator(); }, 2000);
+    setInterval(() => { pollSpectator(); }, 2000);
   }
   window.MWConsole = { switchTab, pollStatus, pollSpectator };
   bootstrap();

@@ -23,7 +23,7 @@ async function safeDir(path) {
   return path
 }
 
-function scrubSecrets(value, secrets = []) {
+export function scrubSecrets(value, secrets = []) {
   if (typeof value === 'string') {
     let out = value
     for (const s of secrets) {
@@ -84,7 +84,7 @@ async function syncToolHistory(sessionDir, queenDocDir, secrets) {
     try { reqObj = await safeReadJson(join(receivedDir, name), 262144) } catch { /* ok if retired */ }
     const existing = byId.get(reqId)
     const entry = {
-      request_id: reqId,
+      request_id: reqId, session_epoch: basename(sessionDir),
       op: reqObj?.op ?? existing?.op ?? '',
       tick: String(resObj.received_tick ?? resObj.delivered_tick ?? existing?.tick ?? '0'),
       accepted: Boolean(resObj.accepted),
@@ -118,7 +118,23 @@ async function syncToolHistory(sessionDir, queenDocDir, secrets) {
   if (dirty && existsSync(queenDocDir)) {
     await writeAtomic(cachePath, merged).catch(() => {})
   }
-  return merged
+  const manual = await manualRows(queenDocDir)
+  const combined = new Map(merged.map(row => [row.request_id,row]))
+  for (const row of manual) {
+    const receipt = combined.get(row.request_id)
+    combined.set(row.request_id, row.error === 'pending_review' && receipt ? {...row,...receipt} : row)
+  }
+  return scrubSecrets([...combined.values()].sort((a,b)=>Number(a.tick)-Number(b.tick)).slice(-200), secrets)
+}
+
+async function manualRows(dir) {
+  return safeReadJson(join(dir,'manual-history.json'), 32*1024*1024).catch(()=>[])
+}
+
+export async function recordManual(bridge,row) {
+  const dir = await safeDir(join(bridge.root,'private_docs',bridge.session.queen_epoch))
+  const rows = await manualRows(dir)
+  await writeAtomic(join(dir,'manual-history.json'),[...rows.slice(-199),row])
 }
 
 export async function readLocalSpectatorBundle(worldDir, panelsModule, secrets = []) {

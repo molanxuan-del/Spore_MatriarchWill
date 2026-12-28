@@ -13,6 +13,16 @@
 
 ---
 
+## Watch, command and test from the web console
+
+Open `母皇 Agent/启动母皇.cmd`, choose the save containing `level.dat`, run `/matriarchwill setup standard` in game and wait for a living Matriarch. Keep the game ticking and use only one console or Agent per save.
+
+- **Managed play**. Configure a model and key, then start the Agent. Track wake-ups, call counts and receipts while manual commands are locked.
+- **Human command**. Stop the Agent and choose 人类指挥 / 调试. No key is needed. Jump from a Mind, team or image to its tool.
+- **Test all 31 tools**. Use the form or JSON, replace example IDs and send. Minecraft handles 24 commands. Seven local tools manage memory and calculations. For random production, request a quote and choose 报价 → 生产. Manual calls have no model fee but can spend game resources. Check timed-out commands before retrying.
+
+Use mock for local rehearsal or open the read-only demo. The separate public dashboard stays redacted and read-only.
+
 ## Table of Contents
 
 - [1. What Is This Mod?](#1-what-is-this-mod)
@@ -362,7 +372,7 @@ Download the **`v0.2.0`** all-in-one Windows bundle or standalone Mod JAR from G
 
 | File | Size (Bytes) | SHA-256 | Description |
 |---|---:|---|---|
-| `Spore-MatriarchWill-0.2.0-B3.1-Windows-x64.zip` | `51,788,135` | `02bb2460ee394d985b33e6b2bb601c54aec0af8885e54bad99acbd4f85edc8c0` | Windows all-in-one bundle: portable Node `24.24.0`, Pi `0.80.3`, OpenCode Go `deepseekv4.1-flash` preset, `母皇 Agent\启动母皇.cmd` (Full RTS Command Deck & Web Console), redacted read-only dashboard, and `mods/matriarchwill-0.2.0.jar` |
+| `Spore-MatriarchWill-0.2.0-B3.1-Windows-x64.zip` | `51,796,243` | `cc719c9f38f4bb51ec375a070f232c1a447cd4c71595653d44b0837c9ee320e2` | Windows all-in-one bundle: portable Node `24.24.0`, Pi `0.80.3`, OpenCode Go `deepseekv4.1-flash` preset, `母皇 Agent\启动母皇.cmd` (Full RTS Command Deck & Web Console), redacted read-only dashboard, and `mods/matriarchwill-0.2.0.jar` |
 | `matriarchwill-0.2.0.jar` | `1,081,425` | `7e33f7a0b06aec684c34f61ce7ccf832169e055dc35bdd4067a3981f90b484c2` | Standalone Forge Mod JAR (with read-only local spectator snapshot, physical-client code strictly isolated) |
 | `SHA256SUMS.txt` | — | Attached on Release page | Checksum verification manifest |
 

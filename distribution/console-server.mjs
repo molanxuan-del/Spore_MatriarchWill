@@ -1,3 +1,4 @@
+import { schemas, takeControl } from './manual-executor.mjs'
 import { createServer } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -726,7 +727,7 @@ function buildConsoleHtml({ base, csrfToken, port }) {
     'window.__MW_CONSOLE__ = ' + JSON.stringify({ csrfToken, port, version: manifest.version, tools: manifest.tools.map(t => ({ op: t.op, group: t.group, layer: t.layer, description: t.description, default_cost_e: t.default_cost_e, default_cost_b: t.default_cost_b, pricing_mode: t.pricing_mode, requires_renderer: t.requires_renderer, mutates_state: t.mutates_state })) }) + ';',
     'const browserOps=' + JSON.stringify(browserOps) + ';',
     formatCode,
-    viewerCode
+    template.includes('id="obs-world-name"') ? viewerCode : ''
   ].join('\n')
   return template.replace('<!--MW_RUNTIME_BUNDLE-->', () => '<script>\n' + injectedScript + '\n</script>')
 }
@@ -766,6 +767,7 @@ export async function startConsoleServer(options = {}) {
   let runToken = 0
   let stopController = null
   let childProc = null
+  let manual = null, busy = false, controlId
 
   function currentSecrets() {
     const out = []
@@ -812,20 +814,24 @@ export async function startConsoleServer(options = {}) {
       stopController = null
     }
     const proc = childProc
+    if (proc?.killed && proc.exitCode === null && !proc.signalCode) throw Error('等待母皇进程退出')
     childProc = null
     if (proc && proc.exitCode === null && !proc.killed) {
       await new Promise(resolveStop => {
         const timer = setTimeout(() => {
-          try { proc.kill('SIGKILL') } catch { /* ignore */ }
+          try { proc.kill('SIGKILL') } catch { /* keep the interlock until exit */ }
+          if (proc.exitCode === null && !proc.signalCode) childProc = proc
           resolveStop()
         }, 3000)
         proc.once('exit', () => {
+          if (childProc === proc) childProc = null
           clearTimeout(timer)
           resolveStop()
         })
-        try { proc.kill('SIGTERM') } catch { clearTimeout(timer); resolveStop() }
+        try { proc.kill('SIGTERM') } catch { clearTimeout(timer); childProc = proc; resolveStop() }
       })
     }
+    if (childProc) throw Error('等待母皇进程退出')
     state.pid = null
     setStatus('stopped', '已停止', reason)
     pushLog('info', reason)
@@ -1028,7 +1034,12 @@ export async function startConsoleServer(options = {}) {
     const pathname = url.pathname
 
     // Mutating API guard: loopback Origin + Sec-Fetch-Site + per-session CSRF token
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
+    const toolsRoute = pathname.startsWith('/api/tools/')
+    if (toolsRoute || (req.method !== 'GET' && req.method !== 'HEAD')) {
+      if (toolsRoute && (req.headers['sec-fetch-site'] !== 'same-origin' ||
+          (req.method !== 'GET' && req.headers.origin !== 'http://' + expectedHost))) {
+        return res.writeHead(403).end(JSON.stringify({ok:false,error:'forbidden_origin'}))
+      }
       const origin = req.headers.origin
       if (origin !== undefined && origin !== 'http://' + expectedHost) {
         return res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' })
@@ -1051,7 +1062,33 @@ export async function startConsoleServer(options = {}) {
       res.end(JSON.stringify(payload))
     }
 
+    const exclusive = req.method === 'POST' && (toolsRoute || pathname.startsWith('/api/agent/') || pathname === '/api/config')
+    if (exclusive && busy) return sendJson(409,{ok:false,error:'上一条操作尚未完成'})
+    if (exclusive) busy = true
     try {
+      if (req.method === 'GET' && pathname === '/api/tools/schemas') return sendJson(200,{ok:true,schemas})
+      if (req.method === 'POST' && pathname === '/api/tools/mode') {
+        const {mode,worldDir} = await parseJsonBody(req)
+        if (childProc || (stopController && !['stopped','error'].includes(state.status))) return sendJson(409,{ok:false,error:'请先停止母皇大脑'})
+        if (!['live','manual','mock'].includes(mode)) throw Error('未知模式')
+        if (mode === 'manual') {
+          const check = await inspectWorldDir(worldDir)
+          if (!check.normalizedPath || !check.valid) throw Error('请选择有效的 MC 存档')
+          manual = await takeControl(check.normalizedPath,activeConfig)
+          stopController = null
+          activeConfig = {...activeConfig,worldDir:check.normalizedPath}
+        } else manual = null
+        state.mode = mode
+        controlId = manual ? randomBytes(16).toString('hex') : null
+        return sendJson(200,{ok:true,mode,controlId})
+      }
+      if (req.method === 'POST' && pathname === '/api/tools/execute') {
+        if (!manual || childProc || stopController) return sendJson(409,{ok:false,error:'当前仅可观战，请先停止大脑并接管'})
+        const body = await parseJsonBody(req)
+        if (body.controlId !== controlId) return sendJson(409,{ok:false,error:'接管已变更，请重新接管'})
+        return sendJson(200,{ok:true,...await manual(body,currentSecrets())})
+      }
+      if (manual && exclusive) return sendJson(409,{ok:false,error:'请先退出手动指挥'})
       if (req.method === 'GET' && pathname === '/') {
         if (!cachedHtml) cachedHtml = buildConsoleHtml({ base, csrfToken, port: actualPort })
         res.writeHead(200, {
@@ -1062,7 +1099,7 @@ export async function startConsoleServer(options = {}) {
       }
 
       if (req.method === 'GET' && pathname === '/api/config') {
-        if (existsSync(configPath)) {
+        if (!manual && existsSync(configPath)) {
           try {
             activeConfig = readJsonFileSync(configPath)
             configExists = true
@@ -1209,8 +1246,8 @@ export async function startConsoleServer(options = {}) {
       return sendJson(404, { ok: false, error: 'not_found' })
     } catch (err) {
       const statusCode = Number.isInteger(err?.statusCode) ? err.statusCode : 400
-      return sendJson(statusCode, { ok: false, error: err?.message || '操作失败' })
-    }
+      return sendJson(statusCode, { ok: false, error: (toolsRoute && !/[一-龥]/.test(err?.message)) ? '会话失效或未授权，请重新接管' : redactLogLine(err?.message || '操作失败',currentSecrets()) })
+    } finally { if (exclusive) busy = false }
   })
 
   // Listen on 127.0.0.1 with automatic port fallback when desiredPort is occupied

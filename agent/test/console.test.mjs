@@ -335,6 +335,7 @@ test('mock agent lifecycle waits for tick advance, redacts secrets in logs, and 
   const statusData = JSON.parse(statusRes.text)
   assert.equal(statusData.status, 'running')
   assert.equal(statusData.pid, 43210)
+  for (const route of ['mode','execute']) assert.equal((await command(srv,route,{mode:'manual'})).status,409)
   assert.ok(!statusRes.text.includes(secretKey), 'logs must redact configured API key')
   assert.ok(!statusRes.text.includes('demo_tok_123456'), 'logs must redact bearer tokens')
 
@@ -384,6 +385,9 @@ test('read-only desktop server strictly isolates config and process control rout
     ['POST', '/api/config'],
     ['POST', '/api/agent/start'],
     ['POST', '/api/world/browse'],
+    ['GET', '/api/tools/schemas'],
+    ['POST', '/api/tools/execute'],
+    ['POST', '/api/tools/mode'],
     ['GET', '/api/spectator'],
     ['GET', '/api/spectator/image/img1'],
     ['POST', '/public']
@@ -470,4 +474,52 @@ test('key masking and log redaction helpers handle edge cases', () => {
   const redacted = redactLogLine('err Authorization: ' + sampleAuth + ' private_docs/q1/a.json', ['my-secret-value'])
   assert.ok(!redacted.includes('abcd1234'))
   assert.ok(!redacted.includes('private_docs'))
+})
+
+function command(srv,route,body,extra={}) {
+  return rawHttp({port:srv.port,path:'/api/tools/'+route,method:body?'POST':'GET',
+    headers:{Origin:'http://127.0.0.1:'+srv.port,'Sec-Fetch-Site':'same-origin','X-MW-CSRF':srv.csrfToken,
+      'Content-Type':'application/json',...extra},body:JSON.stringify(body)})
+}
+
+test('manual console uses Pi schemas, file receipts and persistent private memory without keys',async t=>{
+  const {fixture,respond} = await import('./fixtures.mjs')
+  const {createTools} = await import('../tools.mjs')
+  const {world,session,dir,bridge} = await fixture()
+  await writeFile(join(world,'level.dat'),'test')
+  const srv = await startConsoleServer({base:root,configPath:join(world,'config.local.json'),port:0,open:false})
+  t.after(()=>srv.close())
+  const {schemas} = JSON.parse((await command(srv,'schemas')).text)
+  assert.equal(schemas.length,31)
+  for (const tool of createTools({})) tool.prepareArguments(schemas.find(s=>s.op===tool.name).sample)
+  for (const extra of [{Origin:'https://example.org'},{'Sec-Fetch-Site':'cross-site'},{'X-MW-CSRF':'bad'}])
+    assert.equal((await command(srv,'execute',{},extra)).status,403)
+  assert.equal((await command(srv,'schemas',undefined,{'X-MW-CSRF':'bad'})).status,403)
+  assert.equal((await command(srv,'execute',{})).status,409)
+  const mode = await command(srv,'mode',{mode:'manual',worldDir:world})
+  assert.equal(mode.status,200,mode.text)
+  const {controlId} = JSON.parse(mode.text)
+  assert.equal((await command(srv,'execute',{op:'balance',args:{},controlId:'stale'})).status,409)
+  assert.equal((await rawHttp({port:srv.port,path:'/api/agent/start',method:'POST',
+    headers:{'X-MW-CSRF':srv.csrfToken},body:'{}'})).status,409)
+  const run = async (op,args=schemas.find(s=>s.op===op).sample)=>{
+    const pending = command(srv,'execute',{controlId,op,args})
+    await delay(60)
+    const path = join(bridge.root,'session.json')
+    session.tick = String(BigInt(session.tick)+1n)
+    await writeFile(path+'.new',JSON.stringify(session))
+    await rename(path+'.new',path)
+    const r = await pending
+    assert.equal(r.status,200,r.text)
+    return JSON.parse(r.text).result
+  }
+  const [req,balance] = await Promise.all([respond(dir),run('balance')])
+  assert.equal(req.op,'balance')
+  assert.equal(balance.accepted,true)
+  assert.equal((await run('math_sandbox')).value,14)
+  const {doc_id,rev} = await run('doc_write')
+  assert.equal((await run('doc_archive',{action:'archive',doc_id,expected_rev:rev})).accepted,true)
+  const bundle = JSON.parse((await rawHttp({port:srv.port,path:'/api/spectator'})).text)
+  assert.equal(bundle.docs[0].doc_id,doc_id)
+  assert.deepEqual(bundle.toolHistory.filter(h=>h.source==='manual').map(h=>h.op),['balance','math_sandbox','doc_write','doc_archive'])
 })

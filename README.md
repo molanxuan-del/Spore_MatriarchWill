@@ -13,6 +13,16 @@
 
 ---
 
+## 用 Web 控制台观战、指挥和调试
+
+双击发行包内的 `母皇 Agent/启动母皇.cmd`，选择含 `level.dat` 的存档，在游戏中执行 `/matriarchwill setup standard` 并等待母皇诞生。请保持游戏运行，每个存档只运行一个控制台或 Agent。
+
+- **大模型托管**。配置模型和密钥后启动，查看模型状态、唤醒、调用次数和工具回执。托管期间手动操作锁定。
+- **人类指挥**。先停止大脑，选择「人类指挥 / 调试」，无需密钥。从心智、军团或图片卡片直接跳到对应技能。
+- **31 项工具联调**。用表单或 JSON 填参，替换示例 ID 后发送。24 项指令由游戏裁决，7 项工具在本地读写记忆或计算。随机生产先询价，再点「报价 → 生产」。免模型费，仍会消耗游戏资源，超时先核对再决定是否重发。
+
+本地演练可使用 mock，演示战局只读。独立只读看板仅展示脱敏信息。
+
 ## 目录
 
 - [一、这到底是什么 Mod？](#一这到底是什么-mod)
@@ -363,7 +373,7 @@ flowchart TB
 
 | 文件名 | 大小（字节） | SHA-256 | 说明 |
 |---|---:|---|---|
-| `Spore-MatriarchWill-0.2.0-B3.1-Windows-x64.zip` | `51,788,135` | `02bb2460ee394d985b33e6b2bb601c54aec0af8885e54bad99acbd4f85edc8c0` | Windows 一体包：内置便携 Node `24.24.0`、Pi `0.80.3`、OpenCode Go `deepseekv4.1-flash` 预设、`母皇 Agent\启动母皇.cmd`（全视角 RTS 控制台与实时观察台）、脱敏只读观察台与 `mods/matriarchwill-0.2.0.jar` |
+| `Spore-MatriarchWill-0.2.0-B3.1-Windows-x64.zip` | `51,796,243` | `cc719c9f38f4bb51ec375a070f232c1a447cd4c71595653d44b0837c9ee320e2` | Windows 一体包：内置便携 Node `24.24.0`、Pi `0.80.3`、OpenCode Go `deepseekv4.1-flash` 预设、`母皇 Agent\启动母皇.cmd`（全视角 RTS 控制台与实时观察台）、脱敏只读观察台与 `mods/matriarchwill-0.2.0.jar` |
 | `matriarchwill-0.2.0.jar` | `1,081,425` | `7e33f7a0b06aec684c34f61ce7ccf832169e055dc35bdd4067a3981f90b484c2` | 独立 Forge Mod 本体（含只读本地观战快照，客户端代码物理隔离） |
 | `SHA256SUMS.txt` | — | 见发布页附件 | 发行归档完整性校验清单 |
 
