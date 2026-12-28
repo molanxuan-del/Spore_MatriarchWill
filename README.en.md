@@ -2,6 +2,8 @@
 
 [简体中文](README.md) | English · [Architecture & Gameplay Overview](docs/STAGE-OVERVIEW.en.md) · [Download Latest Release](https://github.com/molanxuan-del/Spore_MatriarchWill/releases/latest)
 
+Bilibili Showcase Video (Chinese): https://www.bilibili.com/video/BV1292WzjEir/
+
 [![Minecraft 1.20.1](https://img.shields.io/badge/Minecraft-1.20.1-62B47A?style=flat-square)](https://www.minecraft.net/)
 [![Forge 47.4.10](https://img.shields.io/badge/Forge-47.4.10-E07A5F?style=flat-square)](https://files.minecraftforge.net/)
 [![Spore 2.2.1b](https://img.shields.io/badge/Fungal%20Infection%3A%20Spore-2.2.1b-8E5572?style=flat-square)](https://www.curseforge.com/minecraft/mc-mods/fungal-infection-spore)
@@ -22,6 +24,20 @@ Open `母皇 Agent/启动母皇.cmd`, choose the save containing `level.dat`, ru
 - **Test all 31 tools**. Use the form or JSON, replace example IDs and send. Minecraft handles 24 commands. Seven local tools manage memory and calculations. For random production, request a quote and choose 报价 → 生产. Manual calls have no model fee but can spend game resources. Check timed-out commands before retrying.
 
 Use mock for local rehearsal or open the read-only demo. The separate public dashboard stays redacted and read-only.
+
+## Interface Preview (3-Mode Web Console & RTS Command Deck)
+
+![Console setup](docs/images/01-console-setup.png)
+
+Choose a Minecraft save, configure the model and copy the in-game setup command.
+
+![Battlefield intelligence](docs/images/02-rts-intel-gallery.png)
+
+Track body temperature and four tentacle cooldowns alongside field reports and sentry snapshots.
+
+![Manual command debugger](docs/images/03-manual-command-debugger.png)
+
+Take command without an API key. Select one of 31 tools, enter parameters and inspect the result.
 
 ## Table of Contents
 
