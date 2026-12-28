@@ -7,7 +7,7 @@ B ????????https://www.bilibili.com/video/BV1292WzjEir/
 [![Minecraft 1.20.1](https://img.shields.io/badge/Minecraft-1.20.1-62B47A?style=flat-square)](https://www.minecraft.net/)
 [![Forge 47.4.10](https://img.shields.io/badge/Forge-47.4.10-E07A5F?style=flat-square)](https://files.minecraftforge.net/)
 [![Spore 2.2.1b](https://img.shields.io/badge/Fungal%20Infection%3A%20Spore-2.2.1b-8E5572?style=flat-square)](https://www.curseforge.com/minecraft/mc-mods/fungal-infection-spore)
-[![Release v0.2.0](https://img.shields.io/badge/Release-v0.2.0-2563EB?style=flat-square)](https://github.com/molanxuan-del/Spore_MatriarchWill/releases/tag/v0.2.0-b3.1.1)
+[![Release v0.2.0](https://img.shields.io/badge/Release-v0.2.0-2563EB?style=flat-square)](https://github.com/molanxuan-del/Spore_MatriarchWill/releases/tag/v0.2.0-b3.1.2)
 [![License GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
 [![31 Atomic Tools](https://img.shields.io/badge/Atomic%20Tools-31-0EA5E9?style=flat-square)](shared/tools-manifest.json)
 [![132 Configs](https://img.shields.io/badge/Configs-132-10B981?style=flat-square)](docs/matriarchwill-common.toml)
@@ -382,16 +382,18 @@ flowchart TB
 ## 四、下载、安装与快速上手
 
 前往 GitHub Releases 获取 **`v0.2.0`** 一体化发行包或独立 Mod 本体：
-- **本版发布页**：[`releases/tag/v0.2.0-b3.1.1`](https://github.com/molanxuan-del/Spore_MatriarchWill/releases/tag/v0.2.0-b3.1.1)
+为独立道具「菌丝回声（`matriarchwill:mycelial_echo`）」换上原创 16×16 血肉菌丝神经核像素贴图。
+
+- **本版发布页**：[`releases/tag/v0.2.0-b3.1.2`](https://github.com/molanxuan-del/Spore_MatriarchWill/releases/tag/v0.2.0-b3.1.2)
 - **最新版直达**：[`releases/latest`](https://github.com/molanxuan-del/Spore_MatriarchWill/releases/latest)
 
 ### Release 交付件与 SHA-256 校验表
 
 | 文件名 | 大小（字节） | SHA-256 | 说明 |
 |---|---:|---|---|
-| `Spore-MatriarchWill-0.2.0-B3.1-Windows-x64.zip` | `51,796,243` | `cc719c9f38f4bb51ec375a070f232c1a447cd4c71595653d44b0837c9ee320e2` | Windows 一体包：内置便携 Node `24.24.0`、Pi `0.80.3`、OpenCode Go `deepseekv4.1-flash` 预设、`母皇 Agent\启动母皇.cmd`（全视角 RTS 控制台与实时观察台）、脱敏只读观察台与 `mods/matriarchwill-0.2.0.jar` |
-| `matriarchwill-0.2.0.jar` | `1,081,425` | `7e33f7a0b06aec684c34f61ce7ccf832169e055dc35bdd4067a3981f90b484c2` | 独立 Forge Mod 本体（含只读本地观战快照，客户端代码物理隔离） |
-| `SHA256SUMS.txt` | `203` | `2d0fa90519afa923ff1dd14afb1a7eed954448bef5857ced07f090b91b090e25` | 发行归档完整性校验清单 |
+| `Spore-MatriarchWill-0.2.0-B3.1-Windows-x64.zip` | `51,796,749` | `60f16f72ebeb4194372665f4ca206caa810bdf5c0e9917c1c14c86e738b751cf` | Windows 一体包：内置便携 Node `24.24.0`、Pi `0.80.3`、OpenCode Go `deepseekv4.1-flash` 预设、`母皇 Agent\启动母皇.cmd`（全视角 RTS 控制台与实时观察台）、脱敏只读观察台与 `mods/matriarchwill-0.2.0.jar` |
+| `matriarchwill-0.2.0.jar` | `1,082,350` | `fe48cbe3d878d776b8385350e0416967e67dfa4cca60ed6ca36845e5b4e83a80` | 独立 Forge Mod 本体（含只读本地观战快照，客户端代码物理隔离） |
+| `SHA256SUMS.txt` | `203` | `26a7af401821d8b514ea1af478241b38fcbf317d13ec70c676ab08a9feadca0b` | 发行归档完整性校验清单 |
 
 > **版权与前置说明**：发行包**不包含** Minecraft、Forge 或 Fungal Infection: Spore 二进制文件，请先自行准备 **Minecraft 1.20.1 + Forge 47.4.10 + Spore 2.2.1b** 实例。
 
