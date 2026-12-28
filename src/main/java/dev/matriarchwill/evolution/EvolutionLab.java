@@ -166,4 +166,27 @@ public final class EvolutionLab implements EvolutionService {
         if (pending != null && pending.tick == tick && authority.templateAvailable(pending.target,pending.template,pending.version))
             authority.inherit(successor,pending.template,pending.version);
     }
+
+    /** Local read-only spectator projection of active natural mutation weight batches. */
+    public com.google.gson.JsonArray spectatorMutations() {
+        var out = new com.google.gson.JsonArray();
+        batches.forEach((node, b) -> {
+            JsonObject row = new JsonObject();
+            row.addProperty("node_ref", node);
+            row.addProperty("batch_id", b.id);
+            row.addProperty("target_species", b.target);
+            if (b.template != null) {
+                row.addProperty("template_id", b.template);
+                row.addProperty("template_ver", b.version);
+            }
+            row.addProperty("level", b.level);
+            row.addProperty("draws_remaining", b.left);
+            row.addProperty("initial_draws", b.initial);
+            row.addProperty("slot_share", (9 + 3 * b.level) + "/36");
+            row.addProperty("template_total_cap", b.cap);
+            row.addProperty("expires_tick", encodeTick(b.expires));
+            out.add(row);
+        });
+        return out;
+    }
 }

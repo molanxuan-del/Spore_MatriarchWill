@@ -442,4 +442,20 @@ public final class MindRuleEngine {
         if (evaluate) evidence.values().forEach(q->q.removeIf(e->now-e.tick>=MAX_WINDOW));
         while (executed.size()>8192) executed.remove(executed.iterator().next());
     }
+
+    /** Local read-only spectator projection of rules attached to a Mind node. */
+    public JsonArray spectatorRules(String nodeRef) {
+        JsonArray out = new JsonArray();
+        for (Rule r : rules.values()) {
+            if (!r.node.equals(nodeRef)) continue;
+            JsonObject row = r.info();
+            row.addProperty("rule_kind", r.kind.name().toLowerCase(Locale.ROOT));
+            if (r.condition != null) row.add("condition", r.condition.deepCopy());
+            if (r.action != null) row.add("contingency_action", r.action.deepCopy());
+            row.addProperty("budget_remaining_b", encodeFixed(r.remaining));
+            row.addProperty("cooldown_ticks", r.cooldown);
+            out.add(row);
+        }
+        return out;
+    }
 }

@@ -448,4 +448,28 @@ public final class QueenLedger implements EconomyService {
             }
         });
     }
+
+    /** Local read-only spectator projection of online Cradles, upkeep and tribute tier. */
+    public com.google.gson.JsonArray spectatorCradles(GovernanceSnapshot g) {
+        var out = new com.google.gson.JsonArray();
+        int idx = 0;
+        for (String ref : onlineCradles) {
+            idx++;
+            boolean active = sustained.containsKey(ref);
+            int tier = active ? sustained.get(ref) : 0;
+            double tribute = !active ? 0.0
+                    : tier == 1 ? g.cradleTributeTier1BPerMin()
+                    : tier == 2 ? g.cradleTributeTier2BPerMin()
+                    : g.cradleTributeTier3BPerMin();
+            var row = new JsonObject();
+            row.addProperty("unit_ref", ref);
+            row.addProperty("order_index", idx);
+            row.addProperty("active", active);
+            row.addProperty("tribute_tier", tier);
+            row.addProperty("tribute_b_per_min", tribute);
+            row.addProperty("energy_upkeep_per_min", active ? g.cradleEnergyUpkeepPerMin() : 0.0);
+            out.add(row);
+        }
+        return out;
+    }
 }

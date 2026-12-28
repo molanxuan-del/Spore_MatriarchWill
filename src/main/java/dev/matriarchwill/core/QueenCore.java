@@ -30,6 +30,7 @@ public final class QueenCore {
         boolean manages(BudgetReservation ticket);
         void committed(ToolRequest request, ToolResult result, long tick);
         JsonObject panels();
+        default JsonObject spectator(long tick, String session, String renderer, JsonObject brief) { return null; }
     }
 
     private final ToolRegistry tools;
@@ -107,6 +108,9 @@ public final class QueenCore {
     public SessionAuthManager auth() { return auth; }
     public ToolPipeline pipeline() { return pipeline; }
     public JsonObject panels() { return lifecycle.panels(); }
+    public JsonObject spectator(long tick, String session, String renderer, JsonObject brief) {
+        return lifecycle.spectator(tick, session, renderer, brief);
+    }
     public JsonObject queryCaps() {
         var g=config.current();
         var out=new JsonObject();

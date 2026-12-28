@@ -182,24 +182,36 @@ Below is a complete, beginner-friendly walkthrough of all **9 gameplay systems**
 
 ---
 
-### System 6 · Multi-Slot Concurrent Hatching, Physical Carriers, Cradle Upkeep & Fungal Mines
+### System 6 · Unit & Organ Deployment, Multi-Slot Hatching, Physical Carriers & Cradle/Mine Ecology
 
-- **What it is**: A physical, interruptible production line with real upkeep trade-offs—no spawning mobs out of thin air and no infinite speed stacking.
+- **What it is**: An end-to-end physical production and deployment pipeline covering placement targeting, geographic pricing, landing verification, concurrent hatching, interruptible carriers, and organ recycling—zero spawning out of thin air and zero speed-stacking exploits.
 - **How it triggers**:
-  - `deploy_and_produce`: `quote`, batch `produce` (1–32 units), `deploy_organ` (including Cradles and Lurker mines), `build_shell`, `queue_list` / `queue_reorder` / `queue_cancel`, and `recycle_organ`.
+  - The Matriarch calls `deploy_and_produce` across 8 actions: free quoting (`quote`), batch unit production (`produce`, **1–32** units per order), organ deployment (`deploy_organ`, including Mounds, Vigils, Usurpers, Cradles, Lurker mines, Hive Tumors, and Proto Minds), shelled Reconstructor construction (`build_shell`), queue inspection/reordering/cancellation (`queue_list` / `queue_reorder` / `queue_cancel`), and free organ recycling (`recycle_organ`); or uses `support_mind` to project organs and reinforcements within `±128` blocks of an online Mind.
 - **How the server handles it**:
-  - **Pure multi-slot concurrency with fixed timers**:
+  - **1. Three Deployment Placement Modes (`placement.mode`)**:
+    - **`program` (auto site selection, `0` b + `0` e)**: searches radially around the producer (base radius `16` blocks for Reconstructors, `≥ 3` blocks for other organs/Verwas, up to `16` bearings × `±2` vertical offset) for a loaded, sturdy-ground, collision-free, unprotected spot;
+    - **`area` (area search, `4` b + `2` e)**: takes center `pos` and `radius` and runs a bounded loaded-chunk search (up to `4,096` candidate blocks, `±4` vertical offset) for a valid supported, collision-free, unprotected landing site;
+    - **`exact` (exact block targeting, `10` b + `5` e)**: deploys strictly at `pos` with zero repositioning.
+  - **2. Coverage Tiers, Distance Surcharges & Blind Drops**:
+    - **Queen Core** (horizontal `≤ 256` blocks, vertical `±64` blocks from Matriarch): **0%** distance surcharge;
+    - **Networked Mind Zone** (outside Core but covered by an online Mind): applies `SupplyNetwork.resolveRoute` loss ratio (direct `+8%` per 256 blocks capped at `40%`; Mind relay `+3%` per hop capped at `20%`) to content biomass;
+    - **Blind Out-of-Range (`out_of_range`)**: outside both Core and Mind coverage; requires explicit `allow_out_of_range = true` (forbidden for `support_mind`) and adds **+50%** content biomass (minimum **8 b**) + **6 energy**, separate from placement fees.
+  - **3. Pricing, Batch Orders & Random Pool `quote_token` Binding**:
+    - Standard unit base prices: Normal **2 b**, Evolved **8 b**, Hyper **24 b**, Special **30 b**, Calamity **100–200 b**; template-bound custom Evolved units cost **28 b + 6 e**. Organs include Mound `30`, Vigil `40`, Usurper `45`, Cradle `80 b + 10 e`, Lurker mine `25 b + 2 e`, Hive Tumor `150`, Proto Mind `300`; `build_shell` charges `40 b + 6 e` shell base plus `60 b + 4 e` per Reconstructor.
+    - **Random species draw**: calling `quote` with `species="spore:random"` and `variant="random"` deterministically samples from the installed native `verwa_summons` pool (excluding Calamities) and issues a single-use **`quote_token`** (`random:<UUID>`) bound to reign, site, placement, count, and expiry tick (allowed even under `blind_species_discovery`). Submitting `produce` with `species="spore:random"` and `variant=<quote_token>` honors the exact quote; expired or altered orders reject with `stale_order`.
+  - **4. Main-Thread Landing Verification**:
+    - At actual spawn time, `resolveLanding` and `samePriceAt` verify on the main thread that the target chunk is loaded, ground support is sturdy, entity collision is clear, territory protection allows placement, Lurker mines under `safe_base` do not threaten protected cores, and the resolved block remains within the paid price tier (otherwise rejected with `budget_limit`).
+  - **5. Pure Multi-Slot Concurrency with Fixed Timers**:
     - Formula: `max_slots = 3 (Matriarch) + 2 × online Minds + 1 × active maintained Cradles` (uncapped by default).
     - Fixed durations per tier: Normal **10s** (200t), Evolved **20s** (400t), Special **25s** (500t), Hyper **40s** (800t), Calamity **120s** (2,400t). More facilities increase **parallel count**, never shortening a Calamity's 120s timer.
-  - **Interruptible physical carriers**:
+  - **6. Interruptible Physical Carriers**:
     - Normal–Hyper units spawn via **`Verwa`** carriers; targeted Calamities deploy a shelled **`Womb`** (`spore:reconstructor` inside `generateProtectiveWomb`). Players can smash the shell and kill the carrier before maturation to cancel the reinforcement!
-  - **Cradle upkeep, soft dormancy & 3-tier diminishing tribute**:
+  - **7. Cradle Upkeep, Soft Dormancy & 3-Tier Diminishing Tribute**:
     - Costs **80 biomass + 10 energy**, drains **1.0 energy/min** upkeep (never touches existing reservations). If energy falls short, excess Cradles enter **soft dormancy** in stable alias order (suspending slots and tribute while preserving native entity behavior) and wake automatically once energy recovers.
     - Tribute diminishes to prevent runaway snowballs: Cradles 1–3 give **6.0 b/min**, 4–6 give **3.0 b/min**, 7+ give **1.5 b/min**.
-  - **Organ recycling (`recycle_organ`)**:
-    - Free action; verifies reign ownership, loaded living state, and protection checks, removes via `discard()` (no death drops), immediately frees upkeep and slot capacity, and refunds up to **60%** of paid base biomass (`min(0.60, recycle_refund_cap, cradle_recycle_refund_ratio)`, capped by free vault space; no placement/out-of-range/energy refund).
-  - **Lurker Fungal Mine (`spore:sinker`)**:
-    - Deployed via `deploy_organ(kind="sinker")`, default base cost **25 biomass + 2 energy** (`cost_organ_sinker` / `cost_organ_sinker_e`), recyclable and base-protection checked; unconfirmed or revoked mines cannot detonate.
+  - **8. Organ Recycling (`recycle_organ`) & Lurker Fungal Mines (`spore:sinker`)**:
+    - `recycle_organ` is free; it verifies reign ownership, loaded living state, and protection checks, removes via `discard()` (no death drops), immediately frees upkeep and slot capacity, and refunds up to **60%** of paid base biomass (`min(0.60, recycle_refund_cap, cradle_recycle_refund_ratio)`, capped by free vault space; no placement/out-of-range/energy refund).
+    - Lurker mines deploy via `deploy_organ(kind="sinker")`, default base cost **25 biomass + 2 energy** (`cost_organ_sinker` / `cost_organ_sinker_e`), recyclable and base-protection checked; unconfirmed or revoked mines cannot detonate.
 - **Fair limits**:
   - Actively hatching rows are locked (only queued waiting rows can be reordered or cancelled);
   - Shrinking capacity never cancels in-progress hatches; destroyed carriers never refund, and death + recycle can never double-refund.
@@ -350,8 +362,8 @@ Download the **`v0.2.0`** all-in-one Windows bundle or standalone Mod JAR from G
 
 | File | Size (Bytes) | SHA-256 | Description |
 |---|---:|---|---|
-| `Spore-MatriarchWill-0.2.0-B3.1-Windows-x64.zip` | `51,669,445` | `f69d355f2a2fc9e2c31ce5616b62ca7a3d9a899e4977d897a09e805678702bc0` | Windows all-in-one bundle: portable Node `24.24.0`, Pi `0.80.3`, OpenCode Go `deepseekv4.1-flash` preset, `母皇 Agent\启动母皇.cmd` launcher, redacted read-only dashboard, and `mods/matriarchwill-0.2.0.jar` |
-| `matriarchwill-0.2.0.jar` | `1,069,884` | `3038074f580c1037ac3993d14bcc00f4b9d360a012c6e158cfd236f3969c7770` | Standalone Forge Mod JAR (430 Java 17 classes, physical-client code strictly isolated) |
+| `Spore-MatriarchWill-0.2.0-B3.1-Windows-x64.zip` | `51,788,135` | `02bb2460ee394d985b33e6b2bb601c54aec0af8885e54bad99acbd4f85edc8c0` | Windows all-in-one bundle: portable Node `24.24.0`, Pi `0.80.3`, OpenCode Go `deepseekv4.1-flash` preset, `母皇 Agent\启动母皇.cmd` (Full RTS Command Deck & Web Console), redacted read-only dashboard, and `mods/matriarchwill-0.2.0.jar` |
+| `matriarchwill-0.2.0.jar` | `1,081,425` | `7e33f7a0b06aec684c34f61ce7ccf832169e055dc35bdd4067a3981f90b484c2` | Standalone Forge Mod JAR (with read-only local spectator snapshot, physical-client code strictly isolated) |
 | `SHA256SUMS.txt` | — | Attached on Release page | Checksum verification manifest |
 
 > **Dependencies note**: Game binaries for Minecraft, Forge, and Fungal Infection: Spore are **not** bundled. Prepare a working **Minecraft 1.20.1 + Forge 47.4.10 + Spore 2.2.1b** instance first.
@@ -359,19 +371,20 @@ Download the **`v0.2.0`** all-in-one Windows bundle or standalone Mod JAR from G
 ### Singleplayer in 3 Steps
 
 1. **Install the Mod**: Extract the Windows bundle and copy `mods/matriarchwill-0.2.0.jar` into your Minecraft instance's `mods/` folder.
-2. **Launch the Matriarch Agent**: Run `母皇 Agent\启动母皇.cmd`, choose your LLM provider, enter your API key, and select your actual world save folder (containing `level.dat`).
-   - Defaults to **OpenCode Go + `deepseekv4.1-flash`** (native multimodal eye-image input, automatic `x-opencode-session` header).
-   - Keys are saved locally in plain-text `config.local.json` — never upload or share it. Live calls may incur API charges, and authorized intel/eye images are sent to your chosen provider.
-3. **Authorize Once In-World**: Run once as an operator:
+2. **Open the Local Web Console**: Double-click `母皇 Agent\启动母皇.cmd`. It starts a loopback server on `http://127.0.0.1:18765` and opens the unified **Local Web Console & Live Observer** in your default browser (closing the terminal window stops the console and Agent):
+   - Pick a provider preset (defaults to **OpenCode Go + `deepseekv4.1-flash`** with native multimodal eye-image input and `x-opencode-session` header) and paste your API key (supports show/hide toggle, masked status badge, and blank-preserves-existing-key behavior);
+   - Click **Browse Folder** (native Windows folder picker) or **Auto-Discover Saves** to pick your world save folder (containing `level.dat`), and adjust cost/rate `limits` visually;
+   - Keys stay locally in `config.local.json` (never sent back in plaintext to the UI or uploaded). Legacy terminal setup remains available via `launch.mjs --cli`.
+3. **Authorize Once In-World & Launch**: Use the one-click copy button in the console and run in Minecraft chat:
    ```text
    /matriarchwill setup standard
    ```
-   Choose `standard` (default), `hardcore`, or `safe_base` (omitting the mode follows `config/matriarchwill-common.toml`). Wait for a Matriarch to emerge naturally!
+   Choose `standard` (default), `hardcore`, or `safe_base` (omitting the mode follows `config/matriarchwill-common.toml`). Click **Save & Start Matriarch**, then switch to the **Live Battle Observer** tab to watch the Matriarch emerge and command in real time!
 
 ### Dedicated Server Deployment
 
 1. Stop the server, back up the world and configs, and install matching **Minecraft 1.20.1 + Forge 47.4.10 + Spore 2.2.1b + `matriarchwill-0.2.0.jar`** on the server and all clients.
-2. Extract the Agent on the server host with restricted permissions on `config.local.json`, the world folder, and `<world>/matriarchwill/`. Run one Agent per world, pointing to the actual `level-name` folder (not a client save or the nested `matriarchwill` subfolder).
+2. Extract the Agent on the server host with restricted permissions on `config.local.json`, the world folder, and `<world>/matriarchwill/`. Run one Agent per world, pointing to the actual `level-name` folder (not a client save or the nested `matriarchwill` subfolder). Headless servers can run directly via `node launch.mjs --config config.local.json --world "<world-dir>" --mode live` (or `--cli`) with no browser needed.
 3. Inform players what authorized intel may be sent to external providers, run `/matriarchwill setup [standard|hardcore|safe_base]`, and verify `<world>/matriarchwill/session.json`.
 4. Dedicated servers without an external renderer automatically disable capture/read at zero cost while every other feature runs normally. See [Server Admin Guide (ZH)](docs/SERVER-ADMIN-GUIDE.md).
 

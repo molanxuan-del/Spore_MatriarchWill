@@ -177,4 +177,14 @@ public final class MentalDomainScanner {
             return null;
         }
     }
+
+    /** Local read-only spectator projection. Uses the exact same live anti-helmet gate. */
+    public JsonArray spectatorExposed(WorldBridgePort world, long tick) {
+        JsonArray out = new JsonArray();
+        for (String target : targets(world)) {
+            JsonObject row = scan(world, target, tick);
+            if (row != null) out.add(row);
+        }
+        return out;
+    }
 }

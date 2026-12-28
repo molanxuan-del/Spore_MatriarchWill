@@ -80,6 +80,8 @@ public final class FileBridge implements AutoCloseable {
                         }
                         write(folder, "state.json", view.state());
                         write(folder, "desk.json", view.desk());
+                        if (view.spectator() != null)
+                            write(folder, "spectator.json", view.spectator());
                         if (published == null || !published.wake().equals(view.wake()))
                             write(folder, "wake.json", view.wake());
                         write(root, "session.json", view.header());

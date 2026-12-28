@@ -1085,4 +1085,95 @@ public final class LegionManager implements LegionService {
                 t.leader.equals(source) ? next : t.leader,t.formation));
         snapshots.replaceAll((key,refs) -> refs.stream().map(x -> x.equals(source) ? next : x).distinct().toList());
     }
+
+    /** Local read-only spectator projection of teams, rallies, direct seats and active tactical orders. */
+    public JsonObject spectatorForces() {
+        JsonObject out = new JsonObject();
+        JsonArray rallyRows = new JsonArray();
+        rallies.forEach((ref, pt) -> {
+            JsonObject r = new JsonObject();
+            r.addProperty("rally_ref", ref);
+            r.addProperty("x", pt.x());
+            r.addProperty("y", pt.y());
+            r.addProperty("z", pt.z());
+            rallyRows.add(r);
+        });
+        out.add("rallies", rallyRows);
+
+        JsonArray directArr = new JsonArray();
+        direct.forEach(directArr::add);
+        out.add("direct_units", directArr);
+
+        JsonArray eliteArr = new JsonArray();
+        elite.forEach(eliteArr::add);
+        out.add("elite_units", eliteArr);
+
+        JsonArray teamRows = new JsonArray();
+        teams.forEach((ref, team) -> {
+            JsonObject row = new JsonObject();
+            row.addProperty("team_ref", ref);
+            row.addProperty("leader_ref", team.leader);
+            row.addProperty("formation", team.formation.name().toLowerCase(Locale.ROOT));
+            JsonArray members = new JsonArray();
+            team.members.forEach(members::add);
+            row.add("members", members);
+            teamRows.add(row);
+        });
+        out.add("teams", teamRows);
+
+        JsonArray orderRows = new JsonArray();
+        for (Run r : orders.values()) {
+            if (r.stopped && orderRows.size() >= 48) continue;
+            Order o = r.order;
+            JsonObject row = new JsonObject();
+            row.addProperty("order_id", o.id);
+            if (o.team != null) row.addProperty("team_ref", o.team);
+            row.addProperty("order_type", o.type.wire());
+            if (o.mode != null) row.addProperty("expedition_mode", o.mode.name().toLowerCase(Locale.ROOT));
+            row.addProperty("state", r.state);
+            row.addProperty("stopped", r.stopped);
+            row.addProperty("indiscriminate", o.indiscriminate);
+            row.addProperty("delivery_only", o.deliveryOnly);
+            row.addProperty("takeover", o.takeover);
+            row.addProperty("start_tick", encodeTick(o.start));
+            row.addProperty("end_tick", encodeTick(o.end));
+            if (o.shape != null) row.addProperty("formation", o.shape.name().toLowerCase(Locale.ROOT));
+            if (o.center != null) {
+                JsonObject dest = new JsonObject();
+                dest.addProperty("x", o.center.x());
+                dest.addProperty("y", o.center.y());
+                dest.addProperty("z", o.center.z());
+                if (o.radius > 0) dest.addProperty("radius", o.radius);
+                row.add("destination", dest);
+            }
+            JsonArray members = new JsonArray();
+            o.members.forEach(members::add);
+            row.add("members", members);
+            if (o.focus != null && !o.focus.isEmpty()) {
+                JsonArray focus = new JsonArray();
+                o.focus.forEach(focus::add);
+                row.add("focus_targets", focus);
+            }
+            row.addProperty("accepted_count", o.members.size());
+            row.addProperty("delivered_count", r.delivered.size());
+            row.addProperty("applied_count", r.applied.size());
+            row.addProperty("observed_count", r.observed.size());
+            row.addProperty("blocked_count", r.blocked.size());
+            row.addProperty("arrived_count", r.arrived.size());
+            row.addProperty("unknown_count", r.unknown.size());
+            JsonArray waypoints = new JsonArray();
+            r.flightDestinations.forEach((u, pt) -> {
+                JsonObject wp = new JsonObject();
+                wp.addProperty("unit_ref", u);
+                wp.addProperty("x", pt.x());
+                wp.addProperty("y", pt.y());
+                wp.addProperty("z", pt.z());
+                waypoints.add(wp);
+            });
+            if (!waypoints.isEmpty()) row.add("waypoints", waypoints);
+            orderRows.add(row);
+        }
+        out.add("orders", orderRows);
+        return out;
+    }
 }

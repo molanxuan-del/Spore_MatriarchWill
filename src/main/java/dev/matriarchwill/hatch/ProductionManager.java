@@ -686,4 +686,64 @@ public final class ProductionManager implements ProductionService, MindNetworkMa
         return new ToolOutcome(result.accepted(),result.delivered(),result.applied(),null,null,result.chargedB(),
                 result.chargedE(),result.heatDelta(),result.error(),result.publicResult(),out);
     }
+
+    /** Local read-only spectator projection of active hatch slots, waiting queue and physical carriers. */
+    public JsonObject spectatorProduction() {
+        JsonObject out = new JsonObject();
+        JsonArray slotRows = new JsonArray();
+        for (HatchQueue.Line l : queue.lines()) {
+            Order o = orders.get(l.id());
+            if (o == null) continue;
+            Plan p = o.plan;
+            JsonObject row = new JsonObject();
+            row.addProperty("queue_id", l.id());
+            row.addProperty("line", l.number());
+            row.addProperty("locked", queue.locked(l));
+            row.addProperty("priority", l.priority());
+            row.addProperty("hatch_ticks", l.ticks());
+            row.addProperty("remaining_ticks", queue.remaining(l));
+            row.addProperty("species", p.species());
+            row.addProperty("carrier_kind", p.kind().id());
+            row.addProperty("placement_mode", p.mode());
+            if (p.center() != null) {
+                JsonObject pos = new JsonObject();
+                pos.addProperty("x", p.center().x());
+                pos.addProperty("y", p.center().y());
+                pos.addProperty("z", p.center().z());
+                row.add("target_pos", pos);
+            }
+            if (p.template() != null) {
+                row.addProperty("template_id", p.template());
+                row.addProperty("template_ver", p.version());
+            }
+            slotRows.add(row);
+        }
+        out.add("slots", slotRows);
+
+        JsonArray carrierRows = new JsonArray();
+        for (var entry : orders.entrySet()) {
+            String orderId = entry.getKey();
+            Order o = entry.getValue();
+            Plan p = o.plan;
+            for (String carrierRef : o.pending) {
+                JsonObject row = new JsonObject();
+                row.addProperty("carrier_ref", carrierRef);
+                row.addProperty("order_id", orderId);
+                row.addProperty("carrier_kind", p.kind().id());
+                if (p.species() != null) row.addProperty("species", p.species());
+                row.addProperty("status", carriers.underReview(carrierRef) ? "review" : "pending");
+                if (p.template() != null) {
+                    row.addProperty("template_id", p.template());
+                    row.addProperty("template_ver", p.version());
+                }
+                carrierRows.add(row);
+            }
+        }
+        out.add("carriers", carrierRows);
+        out.addProperty("delivered_count", carriers.deliveredCount());
+        out.addProperty("failed_count", carriers.failedCount());
+        out.addProperty("pending_count", carriers.pendingCount());
+        out.addProperty("offline_count", carriers.offlineCount());
+        return out;
+    }
 }

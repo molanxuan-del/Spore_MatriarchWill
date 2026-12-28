@@ -22,7 +22,10 @@ public final class Wire {
             return new Output(result.sessionEpoch(), result.requestId(), result.toJson().toString());
         }
     }
-    public record View(String session, String header, String state, String wake, String desk) {
+    public record View(String session, String header, String state, String wake, String desk, String spectator) {
+        public View(String session, String header, String state, String wake, String desk) {
+            this(session, header, state, wake, desk, null);
+        }
         public View { id(session); }
     }
 
@@ -77,6 +80,8 @@ public final class Wire {
             panels.add("balance", balance);
         }
         desk.add("panels", panels);
-        return new View(scope.sessionEpoch(), header.toString(), state.toString(), brief.toString(), desk.toString());
+        JsonObject spectatorObj = core.spectator(tick, scope.sessionEpoch(), renderer, brief);
+        String spectatorJson = spectatorObj == null ? null : spectatorObj.toString();
+        return new View(scope.sessionEpoch(), header.toString(), state.toString(), brief.toString(), desk.toString(), spectatorJson);
     }
 }

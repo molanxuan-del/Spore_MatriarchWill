@@ -716,4 +716,68 @@ public final class PerceptionEngine implements PerceptionService {
         lastReadTick = now;
         freshReads.add(key);
     }
+
+    /** Local read-only spectator projection of lawful intel inbox, units, discovery and mental domain. */
+    public JsonObject spectatorIntel(long now, dev.matriarchwill.api.WorldBridgePort world) {
+        JsonObject out = new JsonObject();
+        out.addProperty("blind_mode", blind);
+        JsonArray disc = new JsonArray();
+        discovered.stream().sorted().forEach(disc::add);
+        out.add("discovered_species", disc);
+        JsonObject aliasMap = new JsonObject();
+        aliases.forEach((species, alias) -> aliasMap.addProperty(alias, species));
+        out.add("anonymous_aliases", aliasMap);
+
+        List<Delivered> events = new ArrayList<>();
+        for (Deque<Delivered> q : inboxes.values()) for (Delivered d : q) {
+            if (readable(d, now)) events.add(d);
+        }
+        events.sort(Comparator.comparingLong((Delivered d) -> d.event.seenTick()).reversed());
+        JsonArray inbox = new JsonArray();
+        for (Delivered d : events.subList(0, Math.min(events.size(), 80))) {
+            Event e = d.event;
+            JsonObject row = new JsonObject();
+            row.addProperty("event_id", e.eventId());
+            row.addProperty("kind", e.kind());
+            row.addProperty("source_ref", e.sourceRef());
+            if (e.nodeRef() != null) row.addProperty("node_ref", e.nodeRef());
+            if (d.species != null) row.addProperty("species", d.species);
+            row.addProperty("seen_tick", encodeTick(e.seenTick()));
+            row.addProperty("received_tick", encodeTick(d.receivedTick));
+            row.addProperty("expires_tick", encodeTick(d.expiresTick));
+            row.addProperty("read", d.read);
+            row.add("payload", e.payload().deepCopy());
+            inbox.add(row);
+        }
+        out.add("inbox", inbox);
+
+        List<Unit> ordered = new ArrayList<>(units.values());
+        ordered.sort(Comparator.comparingInt((Unit u) -> u.direct ? 0 : u.elite ? 1
+                : u.type.tier() == UnitTier.CALAMITY ? 2 : u.type.tier() == UnitTier.ORGANOID ? 3
+                : u.type.tier() == UnitTier.HYPER || u.type.tier() == UnitTier.SPECIAL ? 4 : 5)
+                .thenComparing(Unit::ref));
+        JsonArray unitRows = new JsonArray();
+        for (Unit u : ordered.subList(0, Math.min(ordered.size(), 200))) {
+            JsonObject row = new JsonObject();
+            row.addProperty("unit_ref", u.ref);
+            row.addProperty("species", u.type.species());
+            row.addProperty("tier", u.type.tier().wire());
+            if (u.region != null) row.addProperty("region_ref", u.region);
+            row.addProperty("direct", u.direct);
+            row.addProperty("elite", u.elite);
+            if (u.team != null) row.addProperty("team_ref", u.team);
+            if (u.order != null) row.addProperty("order_id", u.order);
+            row.addProperty("linked", u.linked);
+            row.addProperty("observed", u.observed);
+            row.addProperty("x", u.x);
+            row.addProperty("y", u.y);
+            row.addProperty("z", u.z);
+            row.addProperty("hp", u.hp);
+            row.addProperty("max_hp", u.max);
+            unitRows.add(row);
+        }
+        out.add("units", unitRows);
+        out.add("mental_domain", world != null ? domain.spectatorExposed(world, now) : new JsonArray());
+        return out;
+    }
 }

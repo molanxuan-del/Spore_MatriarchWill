@@ -40,7 +40,7 @@ if($env:MW_ACTION -eq 'create'){
 export function files(dir){
   return readdirSync(dir,{recursive:true,withFileTypes:true}).filter(e=>e.isFile()).map(e=>join(e.parentPath,e.name))
 }
-export const required=['config.example.json','launch.mjs','启动母皇.cmd','先读我.txt','runtime.json','Pi-LICENSE.txt','shared/tools-manifest.json','scripts/desktop.mjs','scripts/打开只读看板.cmd','dashboard/母皇意志-观察台.html','dashboard/panels.mjs','dashboard/viewer.mjs','dashboard/format.cjs','dashboard/sample-replay.jsonl','agent/main.mjs','agent/package.json','agent/bridge-client.mjs','agent/providers.mjs','agent/files.mjs','agent/tools.mjs','agent/documents.mjs','agent/math-sandbox.mjs','agent/pi-runner.mjs','agent/system-prompt.mjs']
+export const required=['config.example.json','launch.mjs','console-server.mjs','spectator-service.mjs','console-ui.html','启动母皇.cmd','先读我.txt','runtime.json','Pi-LICENSE.txt','shared/tools-manifest.json','scripts/desktop.mjs','scripts/打开只读看板.cmd','dashboard/母皇意志-观察台.html','dashboard/panels.mjs','dashboard/viewer.mjs','dashboard/format.cjs','dashboard/sample-replay.jsonl','agent/main.mjs','agent/package.json','agent/bridge-client.mjs','agent/providers.mjs','agent/files.mjs','agent/tools.mjs','agent/documents.mjs','agent/math-sandbox.mjs','agent/pi-runner.mjs','agent/system-prompt.mjs']
 function build(){
   const {values:v}=parseArgs({options:Object.fromEntries(['mod-jar','node-zip','out','version'].map(k=>[k,{type:'string'}]))})
   const version=v.version??'0.2.0-B3.1'

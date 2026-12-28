@@ -46,6 +46,7 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
     final HeatPosting heat;
     final QueenCore core;
     private final DeskProjection desk;
+    private final SpectatorProjection spectator;
     private final Map<String,Deque<Event>> contactBursts = new HashMap<>();
     private int publicationErrors;
     int publicationErrors() { return publicationErrors; }
@@ -105,6 +106,7 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
         core = new QueenCore(tools,blocks,adapters,config,world.auth,world,this,tickets,services,this,heat,ledger::totals);
         core.registerHandlers();
         desk = new DeskProjection(this);
+        spectator = new SpectatorProjection(this);
         state.restore(this);
         if (active()) {
             production.resume();
@@ -431,4 +433,7 @@ final class QueenAssembly implements QueenCore.Lifecycle, EventBusSink, AutoClos
         if (request.op().equals("read_image") || intel) syncCatalog(tick);
     }
     @Override public JsonObject panels() { return desk.panels(); }
+    @Override public JsonObject spectator(long tick, String session, String renderer, JsonObject brief) {
+        return spectator.snapshot(tick, session, renderer, brief);
+    }
 }

@@ -552,4 +552,71 @@ public final class BehaviorEngine implements BehaviorService {
         out.addProperty("structure_grief_mode",mode.wire());
         return out;
     }
+
+    private static JsonArray serializeRules(List<PriorityRule> rules) {
+        JsonArray arr = new JsonArray();
+        for (PriorityRule r : rules) {
+            JsonObject row = new JsonObject();
+            row.addProperty("priority", r.priority());
+            JsonArray conds = new JsonArray();
+            for (PriorityRule.Block c : r.conditions()) {
+                JsonObject b = new JsonObject();
+                b.addProperty("id", c.id());
+                b.add("params", c.params());
+                conds.add(b);
+            }
+            row.add("conditions", conds);
+            JsonArray acts = new JsonArray();
+            for (PriorityRule.Block a : r.actions()) {
+                JsonObject b = new JsonObject();
+                b.addProperty("id", a.id());
+                b.add("params", a.params());
+                acts.add(b);
+            }
+            row.add("actions", acts);
+            arr.add(row);
+        }
+        return arr;
+    }
+
+    /** Local read-only spectator projection of finalized templates, single-unit trials and bindings. */
+    public JsonObject spectatorBehavior() {
+        JsonObject out = new JsonObject();
+        JsonArray tplRows = new JsonArray();
+        latest.forEach((id, rev) -> {
+            Version key = new Version(id, rev);
+            Template t = templates.get(key);
+            if (t == null) return;
+            JsonObject row = new JsonObject();
+            row.addProperty("template_id", id);
+            row.addProperty("version", t.version());
+            row.addProperty("species", t.species());
+            row.addProperty("withdrawn", t.withdrawn());
+            row.addProperty("reserved_slots", reserves.getOrDefault(key, 0));
+            row.add("rules", serializeRules(t.rules()));
+            tplRows.add(row);
+        });
+        out.add("templates", tplRows);
+
+        JsonArray trialRows = new JsonArray();
+        trials.forEach((unitRef, tr) -> {
+            JsonObject row = new JsonObject();
+            row.addProperty("unit_ref", unitRef);
+            row.addProperty("species", tr.species());
+            row.addProperty("trial_only", trialOnly(unitRef));
+            row.add("rules", serializeRules(tr.rules()));
+            trialRows.add(row);
+        });
+        out.add("trials", trialRows);
+
+        JsonObject bindMap = new JsonObject();
+        bindings.forEach((unitRef, ver) -> {
+            JsonObject b = new JsonObject();
+            b.addProperty("template_id", ver.id());
+            b.addProperty("version", ver.rev());
+            bindMap.add(unitRef, b);
+        });
+        out.add("bindings", bindMap);
+        return out;
+    }
 }

@@ -1,10 +1,602 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'">
-<title>母皇意志 · 观察台</title>
+<title>母皇意志 · 只读战局观察台</title>
 <style>
-*{box-sizing:border-box}body{margin:auto;padding:clamp(16px,4vw,64px);max-width:1340px;background:radial-gradient(ellipse at 15% 0,#203f39,transparent 52%),#0b1418;color:#e1efe8;font:15px/1.65 system-ui;font-variant-numeric:tabular-nums}header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:18px;margin-bottom:28px}h1{font-size:clamp(25px,4vw,45px);letter-spacing:.08em;margin:5px 0}small,b{color:#96ceb5;letter-spacing:.1em}label{border:1px solid #80c9ad;padding:10px 20px;border-radius:24px;cursor:pointer}label:hover{background:#235049}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:16px}section{background:#142326ed;border:1px solid #314644;border-radius:18px;padding:22px;overflow-wrap:anywhere;max-height:380px;overflow:auto}h2{font-size:18px;margin:0 0 16px;color:#a8ecd1}section:nth-child(2) h2{color:#ffbe92}p{margin:6px 0;white-space:pre-wrap;border-top:1px solid #ffffff0d;padding-top:5px}progress,input{width:100%;accent-color:#ef9869}#time{margin:0 0 22px}
-</style><header><div><b>B3.1　 /　 只读观察台</b><h1>母皇意志</h1><small></small></div><label>导入公开回放<input hidden type=file id=file accept=".jsonl"></label></header>
-<input hidden id=time type=range min=0 aria-label="回放帧"><main></main><script>
+*,*::before,*::after{box-sizing:border-box}
+:root{
+  color-scheme:dark;
+  --bg-void:#0d0e0d;
+  --bg-deck:#141614;
+  --bg-inset:#1b1e1a;
+  --bg-elevated:#222621;
+  --border-hair:rgba(232,224,200,0.085);
+  --border-mid:rgba(232,224,200,0.16);
+  --border-strong:rgba(232,224,200,0.26);
+  --text-primary:#ece7db;
+  --text-secondary:#a49f91;
+  --text-tertiary:#736f64;
+  --amber:#dca03a;
+  --amber-bright:#eab556;
+  --amber-bg:rgba(220,160,58,0.12);
+  --amber-bd:rgba(220,160,58,0.36);
+  --crimson:#dc5850;
+  --crimson-bg:rgba(220,88,80,0.13);
+  --crimson-bd:rgba(220,88,80,0.38);
+  --emerald:#42ba85;
+  --emerald-bg:rgba(66,186,133,0.12);
+  --emerald-bd:rgba(66,186,133,0.36);
+  --sans:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"Cascadia Mono","Consolas","Courier New",ui-monospace,monospace;
+  --ease:cubic-bezier(0.22,1,0.36,1);
+}
+html,body{margin:0;padding:0;min-height:100%;background:radial-gradient(ellipse 80% 42% at 50% -8%,rgba(220,160,58,0.065),transparent 70%),var(--bg-void);color:var(--text-primary);font:14px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit;min-width:0}
+h1,h2,h3,h4,p{margin:0}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.muted{color:var(--text-secondary)}
+.dim{color:var(--text-tertiary)}
+.accent-amber{color:var(--amber-bright)}
+.accent-emerald{color:var(--emerald)}
+.accent-crimson{color:var(--crimson)}
+[hidden]{display:none!important}
+
+/* Shell & Top Navigation */
+.topbar{position:sticky;top:0;z-index:30;background:rgba(13,14,13,0.95);border-bottom:1px solid var(--border-hair)}
+.topbar-inner{max-width:1400px;margin:0 auto;padding:0 24px;height:58px;display:flex;align-items:center;justify-content:space-between;gap:16px}
+.brand{display:flex;align-items:center;gap:11px;min-width:0}
+.brand-crest{width:32px;height:32px;border-radius:8px;background:var(--bg-inset);border:1px solid var(--amber-bd);display:grid;place-items:center;color:var(--amber);flex:none}
+.brand-title{font-size:15px;font-weight:700;letter-spacing:0.06em;color:var(--text-primary);white-space:nowrap}
+.brand-sub{font-size:12px;color:var(--text-tertiary);margin-left:4px;font-family:var(--mono)}
+
+.nav-tabs{display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:9px;background:var(--bg-deck);border:1px solid var(--border-hair)}
+.nav-tab{border:1px solid transparent;background:transparent;color:var(--text-secondary);padding:6px 15px;border-radius:6px;cursor:pointer;font-size:13px;font-weight:600;display:inline-flex;align-items:center;gap:7px;transition:color .16s var(--ease),background .16s var(--ease),border-color .16s var(--ease)}
+.nav-tab:hover{color:var(--text-primary);background:var(--bg-inset)}
+.nav-tab.active{background:var(--bg-elevated);color:var(--text-primary);border-color:var(--border-mid)}
+.nav-tab svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.7}
+
+.top-right{display:flex;align-items:center;gap:10px}
+.status-chip{display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--border-hair);background:var(--bg-deck);color:var(--text-secondary);white-space:nowrap}
+.status-chip.running{border-color:var(--emerald-bd);background:var(--emerald-bg);color:var(--emerald)}
+.status-chip.waiting{border-color:var(--amber-bd);background:var(--amber-bg);color:var(--amber-bright)}
+.status-chip.error{border-color:var(--crimson-bd);background:var(--crimson-bg);color:var(--crimson)}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block;flex:none}
+.dot-emerald{background:var(--emerald)}
+.dot-amber{background:var(--amber)}
+.dot-crimson{background:var(--crimson)}
+.dot-muted{background:var(--text-tertiary)}
+
+/* Buttons */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:8px 14px;border-radius:7px;border:1px solid var(--border-mid);background:var(--bg-inset);color:var(--text-primary);font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .15s var(--ease),border-color .15s var(--ease),color .15s var(--ease)}
+.btn:hover:not(:disabled){background:var(--bg-elevated);border-color:var(--border-strong)}
+.btn:disabled{opacity:0.45;cursor:not-allowed}
+.btn svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.75;flex:none}
+.btn-primary{background:var(--amber);border-color:var(--amber);color:#14120c}
+.btn-primary:hover:not(:disabled){background:var(--amber-bright);border-color:var(--amber-bright)}
+.btn-danger{background:var(--crimson-bg);border-color:var(--crimson-bd);color:#f28c85}
+.btn-danger:hover:not(:disabled){background:rgba(220,88,80,0.22);border-color:var(--crimson)}
+.btn-ghost{background:transparent;border-color:var(--border-hair);color:var(--text-secondary)}
+.btn-ghost:hover:not(:disabled){color:var(--text-primary);background:var(--bg-inset);border-color:var(--border-mid)}
+.btn-sm{padding:5px 10px;font-size:12px;border-radius:6px}
+:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+
+/* Page container */
+.page{max-width:1400px;margin:0 auto;padding:18px 24px 36px}
+
+/* Pills & Tags */
+.pill,.tag{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--border-hair);background:var(--bg-inset);color:var(--text-secondary);white-space:nowrap}
+.pill-emerald,.tag-emerald{color:var(--emerald);background:var(--emerald-bg);border-color:var(--emerald-bd)}
+.pill-amber,.tag-amber{color:var(--amber-bright);background:var(--amber-bg);border-color:var(--amber-bd)}
+.pill-crimson,.tag-crimson{color:#f28c85;background:var(--crimson-bg);border-color:var(--crimson-bd)}
+.pill-sample{color:#d8b878;background:rgba(216,184,120,0.1);border-color:rgba(216,184,120,0.32)}
+.pill-muted,.tag-muted{color:var(--text-secondary);background:var(--bg-inset);border-color:var(--border-hair)}
+.pill-live::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--emerald)}
+
+/* Panels */
+.deck{background:var(--bg-deck);border:1px solid var(--border-hair);border-radius:11px;padding:18px 20px}
+.deck-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;padding-bottom:11px;border-bottom:1px solid var(--border-hair)}
+.deck-title{display:flex;align-items:center;gap:9px;font-size:15px;font-weight:700;letter-spacing:0.03em}
+.deck-title svg{width:17px;height:17px;stroke:var(--amber);fill:none;stroke-width:1.7}
+.deck-sub{font-size:12px;color:var(--text-tertiary)}
+
+/* 4-Step Guide Bar */
+.stepper{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:16px}
+.step-item{display:flex;align-items:center;gap:11px;padding:11px 14px;border-radius:9px;background:var(--bg-deck);border:1px solid var(--border-hair);transition:border-color .16s var(--ease)}
+.step-item.done{border-color:var(--emerald-bd);background:rgba(66,186,133,0.05)}
+.step-item.current{border-color:var(--amber-bd);background:rgba(220,160,58,0.06)}
+.step-num{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font:700 12px var(--mono);border:1px solid var(--border-mid);color:var(--text-secondary);background:var(--bg-inset);flex:none}
+.step-item.done .step-num{background:var(--emerald);border-color:var(--emerald);color:#0b1711}
+.step-item.current .step-num{border-color:var(--amber);color:var(--amber-bright);background:var(--amber-bg)}
+.step-copy{min-width:0}
+.step-title{font-size:13px;font-weight:700;color:var(--text-primary);line-height:1.25}
+.step-desc{font-size:12px;color:var(--text-secondary);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* Console Asymmetric 2-Column Grid */
+.console-grid{display:grid;grid-template-columns:minmax(0,1.52fr) minmax(350px,1fr);gap:16px;align-items:start}
+.stack{display:flex;flex-direction:column;gap:16px}
+
+/* Provider Preset Row */
+.preset-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-bottom:15px}
+.preset-card{text-align:left;padding:10px 11px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-inset);cursor:pointer;display:flex;flex-direction:column;gap:4px;transition:border-color .15s var(--ease),background .15s var(--ease)}
+.preset-card:hover{border-color:var(--border-strong);background:var(--bg-elevated)}
+.preset-card.selected{border-color:var(--amber);background:var(--amber-bg)}
+.preset-name{font-size:13px;font-weight:700;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.preset-meta{font-size:11px;color:var(--text-secondary);line-height:1.3}
+.preset-card.selected .preset-meta{color:var(--amber-bright)}
+
+/* Form Elements */
+.form-row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+.form-row-3{display:grid;grid-template-columns:1.2fr 1.3fr 0.85fr;gap:12px;margin-bottom:12px}
+.field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.field label{font-size:12px;font-weight:600;color:var(--text-secondary);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.input,select.input{width:100%;height:38px;padding:0 11px;border-radius:7px;border:1px solid var(--border-mid);background:var(--bg-void);color:var(--text-primary);font-size:13px;transition:border-color .15s var(--ease)}
+.input:focus{outline:none;border-color:var(--amber)}
+.input::placeholder{color:var(--text-tertiary)}
+.input-group{display:flex;align-items:center;gap:6px}
+.input-group .input{flex:1}
+.key-box{position:relative;display:flex;align-items:center}
+.key-box .input{padding-right:42px}
+.icon-btn{position:absolute;right:5px;width:30px;height:28px;border-radius:5px;border:1px solid transparent;background:transparent;color:var(--text-secondary);cursor:pointer;display:grid;place-items:center}
+.icon-btn:hover{color:var(--text-primary);background:var(--bg-elevated)}
+.icon-btn svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.7}
+
+.security-note{display:flex;align-items:flex-start;gap:9px;padding:9px 12px;border-radius:8px;background:var(--bg-inset);border:1px solid var(--border-hair);font-size:12px;color:var(--text-secondary);line-height:1.5;margin-top:4px}
+.security-note svg{width:15px;height:15px;stroke:var(--amber);fill:none;stroke-width:1.7;margin-top:2px;flex:none}
+
+/* World Selector & Discovered Saves */
+.world-actions{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.world-status-box{padding:10px 12px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-inset);margin-top:10px;display:flex;flex-direction:column;gap:6px}
+.world-status-top{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.world-status-detail{font-size:12px;color:var(--text-secondary);line-height:1.5}
+.discovered-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:11px;max-height:216px;overflow:auto;padding-right:2px}
+.save-card{text-align:left;padding:10px 12px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void);cursor:pointer;display:flex;flex-direction:column;gap:5px;transition:border-color .15s var(--ease),background .15s var(--ease)}
+.save-card:hover{border-color:var(--amber-bd);background:var(--bg-inset)}
+.save-card.active{border-color:var(--amber);background:var(--amber-bg)}
+.save-card-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.save-name{font-size:13px;font-weight:700;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.save-meta{font-size:11px;color:var(--text-tertiary);display:flex;align-items:center;justify-content:space-between;gap:8px}
+
+/* Right Rail: Control, Setup Cmds, Limits */
+.run-banner{padding:13px 14px;border-radius:9px;border:1px solid var(--border-hair);background:var(--bg-inset);margin-bottom:13px}
+.run-banner.running{border-color:var(--emerald-bd);background:rgba(66,186,133,0.07)}
+.run-banner.waiting{border-color:var(--amber-bd);background:rgba(220,160,58,0.07)}
+.run-banner.error{border-color:var(--crimson-bd);background:rgba(220,88,80,0.08)}
+.run-banner-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.run-banner-msg{font-size:13px;color:var(--text-primary);line-height:1.5}
+.run-banner-advice{font-size:12px;color:var(--amber-bright);margin-top:6px;line-height:1.45}
+
+.cta-grid{display:grid;grid-template-columns:1fr;gap:8px}
+.cta-row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.mode-toggle{display:inline-flex;border:1px solid var(--border-hair);border-radius:6px;overflow:hidden;background:var(--bg-void)}
+.mode-toggle button{border:none;background:transparent;padding:4px 10px;font-size:12px;font-weight:600;color:var(--text-secondary);cursor:pointer}
+.mode-toggle button.active{background:var(--bg-elevated);color:var(--text-primary)}
+
+.cmd-list{display:flex;flex-direction:column;gap:8px}
+.cmd-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 11px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void)}
+.cmd-code{font:12px/1.35 var(--mono);color:var(--amber-bright);word-break:break-all}
+.cmd-desc{font-size:11px;color:var(--text-tertiary);margin-top:2px}
+
+.limits-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.limit-field{padding:9px 11px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void);display:flex;flex-direction:column;gap:5px}
+.limit-field label{font-size:12px;color:var(--text-secondary)}
+.limit-input-row{display:flex;align-items:center;gap:6px}
+.limit-input-row input{width:100%;height:32px;padding:0 8px;border-radius:6px;border:1px solid var(--border-mid);background:var(--bg-deck);color:var(--text-primary);font:600 13px var(--mono)}
+.limit-unit{font-size:11px;color:var(--text-tertiary);white-space:nowrap}
+
+/* Collapsible Redacted Logs */
+.log-drawer{margin-top:16px}
+.log-toggle{width:100%;display:flex;align-items:center;justify-content:space-between;padding:12px 18px;border-radius:10px;border:1px solid var(--border-hair);background:var(--bg-deck);cursor:pointer;color:var(--text-primary)}
+.log-toggle:hover{border-color:var(--border-mid)}
+.log-body{margin-top:8px;border-radius:10px;border:1px solid var(--border-hair);background:#0a0b0a;padding:12px 14px;max-height:220px;overflow:auto;font:12px/1.6 var(--mono)}
+.log-line{display:grid;grid-template-columns:72px 58px 1fr;gap:10px;padding:2px 0;border-bottom:1px solid rgba(255,255,255,0.03)}
+.log-line:last-child{border-bottom:none}
+.log-lvl-info{color:var(--text-secondary)}
+.log-lvl-success{color:var(--emerald)}
+.log-lvl-error{color:var(--crimson)}
+
+/* Toast */
+.toast{position:fixed;right:24px;bottom:24px;z-index:60;padding:10px 16px;border-radius:8px;border:1px solid var(--amber-bd);background:#1b1913;color:var(--text-primary);font-size:13px;font-weight:600;box-shadow:0 12px 32px rgba(0,0,0,0.45)}
+.toast.error{border-color:var(--crimson-bd);background:#211414;color:#f4a29c}
+
+/* ================= OBSERVER DECK ================= */
+.obs-ribbon{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:12px 16px;border-radius:10px;background:var(--bg-deck);border:1px solid var(--border-hair);margin-bottom:14px}
+.obs-meta-group{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+.obs-kv{display:flex;align-items:baseline;gap:6px;font-size:12px}
+.obs-kv span{color:var(--text-tertiary)}
+.obs-kv strong{color:var(--text-primary);font-weight:600}
+.obs-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+.replay-bar{display:flex;align-items:center;gap:10px;padding:9px 14px;border-radius:9px;background:var(--bg-deck);border:1px solid var(--amber-bd);margin-bottom:14px}
+.replay-bar input[type=range]{flex:1;accent-color:var(--amber);cursor:pointer}
+
+.obs-row-top{display:grid;grid-template-columns:1.22fr 1.05fr 0.88fr;gap:14px;margin-bottom:14px}
+.obs-row-mid{display:grid;grid-template-columns:0.86fr 1.38fr;gap:14px;margin-bottom:14px}
+.obs-row-tac{display:grid;grid-template-columns:1.05fr 1fr;gap:14px;margin-bottom:14px}
+
+/* Economy Meters */
+.meter-block{margin-bottom:14px}
+.meter-block:last-child{margin-bottom:0}
+.meter-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:6px}
+.meter-label{font-size:12px;font-weight:600;color:var(--text-secondary)}
+.meter-nums{display:flex;align-items:baseline;gap:6px}
+.meter-big{font-size:24px;font-weight:700;letter-spacing:-0.02em;color:var(--text-primary)}
+.meter-cap{font-size:12px;color:var(--text-tertiary)}
+.bar-track{height:7px;border-radius:4px;background:var(--bg-void);border:1px solid var(--border-hair);overflow:hidden}
+.bar-fill{height:100%;border-radius:3px;transition:width .25s var(--ease)}
+.bar-fill.amber{background:var(--amber)}
+.bar-fill.emerald{background:var(--emerald)}
+.meter-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:5px;font-size:12px;color:var(--text-secondary)}
+.recycle-strip{margin-top:12px;padding-top:10px;border-top:1px solid var(--border-hair);font-size:12px;color:var(--text-secondary)}
+
+/* Thermal SVG Gauge & Tendrils */
+.thermal-wrap{display:grid;grid-template-columns:148px 1fr;gap:14px;align-items:center}
+.gauge-box{position:relative;width:148px;height:112px;display:grid;place-items:center}
+.gauge-box svg{width:148px;height:112px;overflow:visible}
+.gauge-readout{position:absolute;bottom:14px;text-align:center}
+.gauge-num{font-size:24px;font-weight:700;line-height:1.1;color:var(--text-primary)}
+.gauge-cap{font-size:11px;color:var(--text-tertiary);margin-top:2px}
+.tendril-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:8px}
+.tendril{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:6px;border:1px solid var(--border-hair);background:var(--bg-void);font-size:12px}
+.tendril-dot{width:7px;height:7px;border-radius:50%;flex:none}
+.tendril.alive{border-color:var(--emerald-bd)}
+.tendril.alive .tendril-dot{background:var(--emerald)}
+.tendril.dead{border-color:var(--crimson-bd);background:rgba(220,88,80,0.06)}
+.tendril.dead .tendril-dot{background:var(--crimson)}
+.tendril.unknown .tendril-dot{background:var(--text-tertiary)}
+.tendril-name{color:var(--text-secondary)}
+.tendril-state{margin-left:auto;font-weight:600;font-size:11px}
+.tendril.alive .tendril-state{color:var(--emerald)}
+.tendril.dead .tendril-state{color:var(--crimson)}
+.cooling-line{margin-top:10px;padding-top:9px;border-top:1px solid var(--border-hair);font-size:12px;color:var(--text-secondary)}
+
+/* Hatch Slots & Cradles */
+.slot-header{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:9px}
+.slot-cells{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:12px}
+.slot-cell{width:20px;height:14px;border-radius:3px;border:1px solid var(--border-mid);background:var(--bg-void)}
+.slot-cell.active{background:var(--amber);border-color:var(--amber-bright)}
+.slot-cell.overflow{background:var(--crimson);border-color:#f28c85}
+.slot-cell.free{background:var(--bg-inset);border-color:var(--border-mid)}
+.slot-more{font-size:11px;color:var(--text-secondary);align-self:center}
+.cradle-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding-top:10px;border-top:1px solid var(--border-hair)}
+.mini-stat{padding:8px 9px;border-radius:7px;background:var(--bg-void);border:1px solid var(--border-hair)}
+.mini-stat span{display:block;font-size:11px;color:var(--text-tertiary)}
+.mini-stat strong{display:block;font-size:15px;font-weight:700;margin-top:2px}
+
+/* Minds & Transfers */
+.mind-list{display:flex;flex-direction:column;gap:8px;max-height:310px;overflow:auto}
+.mind-row{padding:10px 12px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void);display:flex;flex-direction:column;gap:6px}
+.mind-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mind-nums{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;flex-wrap:wrap}
+
+.supply-summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.supply-kpi{padding:5px 10px;border-radius:7px;background:var(--bg-void);border:1px solid var(--border-hair);font-size:12px;display:inline-flex;align-items:baseline;gap:6px}
+.supply-kpi span{color:var(--text-tertiary)}
+.tribute-bar{padding:7px 10px;border-radius:7px;background:var(--bg-inset);border:1px solid var(--border-hair);font-size:12px;color:var(--text-secondary);margin-bottom:10px}
+.transfer-list{display:flex;flex-direction:column;gap:8px;max-height:260px;overflow:auto}
+.transfer-item{padding:10px 12px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void);display:flex;flex-direction:column;gap:7px}
+.transfer-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.transfer-route{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.id-chip{padding:2px 6px;border-radius:4px;background:var(--bg-inset);border:1px solid var(--border-mid);font-size:11px;color:var(--amber-bright)}
+.route-chain{font-size:13px;font-weight:600;color:var(--text-primary)}
+.transfer-badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.mini-bar-wrap{display:flex;align-items:center;gap:10px}
+.mini-bar{flex:1;height:5px;border-radius:3px;background:var(--bg-inset);overflow:hidden}
+.mini-fill{display:block;height:100%;border-radius:3px}
+.mini-fill.amber{background:var(--amber)}
+.mini-bar-label{font-size:11px;color:var(--text-secondary);white-space:nowrap}
+.transfer-meta{display:flex;align-items:center;flex-wrap:wrap;gap:12px;font-size:12px}
+
+/* Forces, Orders, Registries & 31-Tool Matrix */
+.chip-row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.tier-chip,.force-chip,.evo-chip{padding:4px 9px;border-radius:6px;background:var(--bg-void);border:1px solid var(--border-hair);font-size:12px}
+.evo-chip.tpl{border-color:var(--amber-bd);color:var(--amber-bright)}
+.order-list{display:flex;flex-direction:column;gap:8px;max-height:250px;overflow:auto}
+.order-row{padding:10px 12px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void);display:flex;flex-direction:column;gap:7px}
+.order-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.stage-pipe{display:flex;align-items:center;flex-wrap:wrap;gap:5px;font-size:11px}
+.pipe-step{padding:2px 7px;border-radius:4px;background:var(--bg-inset);border:1px solid var(--border-hair);color:var(--text-tertiary)}
+.pipe-step.on{border-color:var(--emerald-bd);color:var(--emerald);background:var(--emerald-bg)}
+.pipe-extra{margin-left:auto;color:var(--text-secondary)}
+
+.reg-row{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:10px}
+.reg-pill{display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:6px;border:1px solid var(--border-hair);background:var(--bg-void);font-size:11px;color:var(--text-secondary)}
+.reg-pill.ready{border-color:var(--emerald-bd);color:var(--text-primary)}
+.tool-matrix{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
+.tool-group{padding:8px 10px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void)}
+.tool-group-title{font-size:11px;font-weight:700;color:var(--text-secondary);margin-bottom:6px;letter-spacing:0.04em}
+.tool-chips{display:flex;flex-wrap:wrap;gap:4px}
+.tool-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:4px;font-size:11px;border:1px solid var(--border-hair);background:var(--bg-inset);color:var(--text-secondary)}
+.tool-chip.used{border-color:var(--emerald-bd);background:var(--emerald-bg);color:var(--text-primary)}
+.tool-chip.err{border-color:var(--crimson-bd);background:var(--crimson-bg);color:#f28c85}
+.tool-chip-cnt{font-size:10px;font-weight:700;color:var(--amber-bright)}
+
+/* Timeline Table */
+.tl-controls{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:10px}
+.filter-pills{display:inline-flex;gap:4px;flex-wrap:wrap}
+.filter-pill{border:1px solid var(--border-hair);background:var(--bg-void);color:var(--text-secondary);padding:5px 11px;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer}
+.filter-pill.active{border-color:var(--amber-bd);background:var(--amber-bg);color:var(--amber-bright)}
+.tl-search{width:240px;height:32px;padding:0 10px;border-radius:6px;border:1px solid var(--border-mid);background:var(--bg-void);font-size:12px}
+.tl-wrap{max-height:280px;overflow:auto;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void)}
+table.tl-table{width:100%;border-collapse:collapse;font-size:12.5px}
+.tl-table th{position:sticky;top:0;background:var(--bg-inset);color:var(--text-secondary);font-weight:600;text-align:left;padding:8px 12px;border-bottom:1px solid var(--border-hair)}
+.tl-table td{padding:8px 12px;border-bottom:1px solid rgba(255,255,255,0.04);vertical-align:middle}
+.tl-table tr:last-child td{border-bottom:none}
+.op-sub{font-size:11px;color:var(--text-tertiary);margin-left:7px}
+.empty-state,.empty-cell{padding:22px 14px;text-align:center;color:var(--text-tertiary);font-size:12.5px}
+
+/* Drop Overlay */
+.drop-overlay{position:fixed;inset:0;z-index:50;background:rgba(13,14,13,0.88);display:grid;place-items:center}
+.drop-box{padding:36px 48px;border-radius:14px;border:2px dashed var(--amber);background:var(--bg-deck);text-align:center}
+.drop-box h3{font-size:18px;color:var(--amber-bright);margin-bottom:6px}
+
+.obs-footer{margin-top:14px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:12px;color:var(--text-tertiary)}
+
+@media(max-width:1180px){
+  .console-grid,.obs-row-top,.obs-row-mid,.obs-row-tac{grid-template-columns:1fr}
+  .preset-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .stepper{grid-template-columns:repeat(2,1fr)}
+}
+@media(max-width:720px){
+  .topbar-inner{padding:0 14px;height:auto;padding-block:10px;flex-wrap:wrap}
+  .page{padding:14px}
+  .preset-grid,.form-row,.form-row-3,.discovered-list,.tool-matrix,.reg-row{grid-template-columns:1fr}
+  .thermal-wrap{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <div class="brand-crest" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2C10 5 8.5 7.5 8.5 10.5L4 6.5 6 15.5 12 21.5 18 15.5 20 6.5 15.5 10.5C15.5 7.5 14 5 12 2Z"/>
+          <circle cx="12" cy="13" r="2.2" fill="currentColor" stroke="none"/>
+        </svg>
+      </div>
+      <div>
+        <span class="brand-title">母皇意志</span>
+        <span class="brand-sub">B3.1 · 只读战局观察台</span>
+      </div>
+    </div>
+    <div class="top-right">
+      <span class="pill pill-muted">纯只读模式 · 零配置写入</span>
+    </div>
+  </div>
+</header>
+<div class="page">
+<div id="mw-observer-root">
+      <small hidden></small>
+      <main hidden></main>
+
+      <section class="obs-ribbon" aria-label="战局状态顶栏">
+        <div class="obs-meta-group">
+          <span class="pill pill-muted" id="obs-source-badge">等待存档发布</span>
+          <div class="obs-kv"><span>世界</span><strong id="obs-world-name">—</strong></div>
+          <div class="obs-kv"><span>存档刻</span><strong class="mono" id="obs-tick">—</strong></div>
+          <div class="obs-kv"><span>任期</span><strong id="obs-reign">未上报</strong></div>
+          <div class="obs-kv"><span>护家档位</span><strong id="obs-grief">—</strong></div>
+          <div class="obs-kv"><span>心智</span><strong id="obs-minds-count">—</strong></div>
+          <div class="obs-kv"><span>渲染端</span><strong id="obs-renderer">—</strong></div>
+        </div>
+        <div class="obs-actions">
+          <input type="file" id="file" accept=".jsonl" hidden>
+          <label for="file" class="btn btn-sm" style="cursor:pointer">导入公开 JSONL</label>
+          <button type="button" class="btn btn-sm" id="obs-load-sample">载入演示样例</button>
+          <button type="button" class="btn btn-sm btn-primary" id="obs-return-live" hidden>切回实时</button>
+        </div>
+      </section>
+
+      <section class="replay-bar" id="obs-replay-bar" hidden aria-label="回放时间轴">
+        <button type="button" class="btn btn-sm" id="obs-prev-frame">上一帧</button>
+        <input id="time" type="range" min="0" value="0" aria-label="回放帧">
+        <button type="button" class="btn btn-sm" id="obs-next-frame">下一帧</button>
+        <span class="mono muted" style="font-size:12px;white-space:nowrap" id="obs-replay-pos">第 1 / 1 帧</span>
+      </section>
+
+      <!-- Row 1: Economy, Thermal/Chest/Tendrils, Hatch/Cradles -->
+      <div class="obs-row-top">
+        <section class="deck">
+          <div class="deck-head">
+            <div class="deck-title">
+              <svg viewBox="0 0 24 24"><path d="M12 2C7 7 5 10.5 5 14a7 7 0 0 0 14 0c0-3.5-2-7-7-12Z"/></svg>
+              生物质总仓与精力池
+            </div>
+            <span class="deck-sub">定点比例 120,000</span>
+          </div>
+          <div class="meter-block">
+            <div class="meter-head">
+              <span class="meter-label">生物质库存</span>
+              <div class="meter-nums mono">
+                <span class="meter-big accent-amber" id="obs-vault-val">—</span>
+                <span class="meter-cap" id="obs-vault-cap">/ — 质</span>
+              </div>
+            </div>
+            <div class="bar-track"><div class="bar-fill amber" id="obs-vault-bar" style="width:0%"></div></div>
+            <div class="meter-foot">
+              <span class="mono" id="obs-vault-res">预留 — 质</span>
+              <span>不含私密账目</span>
+            </div>
+          </div>
+
+          <div class="meter-block">
+            <div class="meter-head">
+              <span class="meter-label">母皇精力池</span>
+              <div class="meter-nums mono">
+                <span class="meter-big accent-emerald" id="obs-energy-val">—</span>
+                <span class="meter-cap" id="obs-energy-cap">/ — 精</span>
+              </div>
+            </div>
+            <div class="bar-track"><div class="bar-fill emerald" id="obs-energy-bar" style="width:0%"></div></div>
+            <div class="meter-foot">
+              <span class="mono" id="obs-energy-regen">恢复 +—/秒</span>
+              <span class="mono">摇篮维护 <strong id="obs-cradle-upkeep">— 精/分</strong></span>
+            </div>
+          </div>
+          <div class="recycle-strip mono" id="obs-recycle-info">最近回收：返还 — 质 · 释放 — 精/分</div>
+        </section>
+
+        <section class="deck">
+          <div class="deck-head">
+            <div class="deck-title">
+              <svg viewBox="0 0 24 24"><path d="M12 2c2 5-3 7-2 11l-2.5-3C3.5 18 14 23 18.5 15.5 21 11 16 7 15 4l-1.2 3.4C14.5 5 13 3.2 12 2Z"/></svg>
+              母皇体温与胸腔超频
+            </div>
+            <span class="pill pill-muted" id="obs-vent-badge">胸腔状态未上报</span>
+          </div>
+          <div class="thermal-wrap">
+            <div class="gauge-box">
+              <svg viewBox="0 0 160 118" aria-hidden="true">
+                <path d="M 31.5 102 A 56 56 0 1 1 128.5 102" fill="none" stroke="rgba(232,224,200,0.1)" stroke-width="10" stroke-linecap="round"/>
+                <path id="obs-heat-arc" d="M 31.5 102 A 56 56 0 1 1 128.5 102" fill="none" stroke="var(--amber)" stroke-width="10" stroke-linecap="round" stroke-dasharray="234.57" stroke-dashoffset="234.57" style="transition:stroke-dashoffset .3s var(--ease),stroke .2s var(--ease)"/>
+              </svg>
+              <div class="gauge-readout">
+                <div class="gauge-num mono" id="obs-heat-val">—</div>
+                <div class="gauge-cap mono" id="obs-heat-cap">/ 100 热刻度</div>
+              </div>
+            </div>
+            <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px">
+                <span class="muted">四组冷却触手</span>
+                <strong class="mono" id="obs-tendril-summary">存活 — / 4 组</strong>
+              </div>
+              <div class="tendril-grid" id="obs-tendrils"></div>
+            </div>
+          </div>
+          <div class="cooling-line mono" id="obs-cooling-breakdown">原版 — + 心智 — + 开胸 — = — /秒</div>
+        </section>
+
+        <section class="deck">
+          <div class="deck-head">
+            <div class="deck-title">
+              <svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="13" width="7" height="7" rx="1.5"/><rect x="14" y="13" width="7" height="7" rx="1.5"/></svg>
+              并发孵化槽与摇篮
+            </div>
+            <span class="deck-sub">3 + 2×心智 + 1×摇篮</span>
+          </div>
+          <div class="slot-header">
+            <span class="muted" style="font-size:12px">物理载体并发槽位</span>
+            <strong class="mono" style="font-size:20px" id="obs-slot-val">— / —</strong>
+          </div>
+          <div class="slot-cells" id="obs-slot-cells"></div>
+          <div class="cradle-stats">
+            <div class="mini-stat"><span>队列等待</span><strong class="mono accent-amber" id="obs-queue-val">—</strong></div>
+            <div class="mini-stat"><span>生效摇篮</span><strong class="mono accent-emerald" id="obs-cradle-active">—</strong></div>
+            <div class="mini-stat"><span>软休眠摇篮</span><strong class="mono muted" id="obs-cradle-sleep">—</strong></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Row 2: Mind Network & Bidirectional Logistics -->
+      <div class="obs-row-mid">
+        <section class="deck">
+          <div class="deck-head">
+            <div class="deck-title">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.7 7.2 6.3 15.8m7-8.6 4.4 8.6M7.5 18h9"/></svg>
+              心智节点与研究网
+            </div>
+            <span class="deck-sub">仅展示脱敏短号</span>
+          </div>
+          <div class="mind-list" id="obs-minds-list"></div>
+        </section>
+
+        <section class="deck">
+          <div class="deck-head">
+            <div class="deck-title">
+              <svg viewBox="0 0 24 24"><path d="M4 17h13m0 0-3.5-3.5M17 17l-3.5 3.5M20 7H7m0 0 3.5-3.5M7 7l3.5 3.5"/></svg>
+              双向生物质调拨与截胡态势
+            </div>
+            <span class="pill pill-crimson" id="obs-tr-refund-chip" hidden></span>
+          </div>
+          <div class="supply-summary mono">
+            <div class="supply-kpi"><span>在途</span><strong class="accent-amber" id="obs-tr-transit">0</strong><span>笔</span></div>
+            <div class="supply-kpi"><span>在途净额</span><strong id="obs-tr-net">—</strong></div>
+            <div class="supply-kpi"><span>中继线路</span><strong id="obs-tr-relay">0</strong><span>笔</span></div>
+            <div class="supply-kpi"><span>待复核</span><strong id="obs-tr-review">0</strong><span>笔</span></div>
+          </div>
+          <div class="tribute-bar mono" id="obs-last-tribute" hidden></div>
+          <div class="transfer-list" id="obs-transfers-list"></div>
+        </section>
+      </div>
+
+      <!-- Row 3: Forces/Orders + Registries/31-Tool Matrix -->
+      <div class="obs-row-tac">
+        <section class="deck">
+          <div class="deck-head">
+            <div class="deck-title">
+              <svg viewBox="0 0 24 24"><path d="M12 3 4 7v6c0 4.5 3.4 7.7 8 9 4.6-1.3 8-4.5 8-9V7l-8-4Z"/></svg>
+              军团编队、直属席位与军令回执
+            </div>
+            <span class="mono muted" style="font-size:12px">直属席 <strong id="obs-direct-val">— / —</strong></span>
+          </div>
+          <div class="bar-track" style="margin-bottom:10px"><div class="bar-fill emerald" id="obs-direct-bar" style="width:0%"></div></div>
+          <div class="chip-row" id="obs-tiers"></div>
+          <div class="chip-row" id="obs-forces"></div>
+          <div class="order-list" id="obs-orders-list"></div>
+        </section>
+
+        <section class="deck">
+          <div class="deck-head">
+            <div class="deck-title">
+              <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+              演化积木、注册表与 31 项工具矩阵
+            </div>
+            <span class="deck-sub">A–F 六组实时活跃计数</span>
+          </div>
+          <div class="reg-row" id="obs-registries"></div>
+          <div class="chip-row" id="obs-evo-chips"></div>
+          <div class="tool-matrix" id="obs-tool-matrix"></div>
+        </section>
+      </div>
+
+      <!-- Row 4: Redacted Event Timeline -->
+      <section class="deck">
+        <div class="deck-head">
+          <div class="deck-title">
+            <svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-7 5 14 2.5-7H21"/></svg>
+            脱敏事件与工具调用时间线
+          </div>
+          <span class="mono muted" style="font-size:12px" id="obs-timeline-count">共 0 条</span>
+        </div>
+        <div class="tl-controls">
+          <div class="filter-pills">
+            <button type="button" class="filter-pill active" data-obs-filter="all">全部记录</button>
+            <button type="button" class="filter-pill" data-obs-filter="ok">执行通过</button>
+            <button type="button" class="filter-pill" data-obs-filter="err">异常与拦截</button>
+            <button type="button" class="filter-pill" data-obs-filter="alert">调拨与散热</button>
+          </div>
+          <input type="search" class="tl-search" id="obs-search" placeholder="筛选工具名、事件或游戏刻…" maxlength="64">
+        </div>
+        <div class="tl-wrap">
+          <table class="tl-table">
+            <thead>
+              <tr>
+                <th style="width:96px">游戏刻</th>
+                <th>工具或事件</th>
+                <th style="width:96px">所属分组</th>
+                <th style="width:128px">阶段与状态</th>
+                <th>公开结果摘要</th>
+              </tr>
+            </thead>
+            <tbody id="obs-timeline-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <div class="obs-footer">
+        <span>严格脱敏边界：仅渲染公开遥测字段，零 API Key、零私有档案、零眼位原图、零真实坐标</span>
+        <span>支持将公开 JSONL 拖入页面任意位置离线逐帧回放（上限 8 MiB / 256 帧）</span>
+      </div>
+    </div>
+</div>
+<div class="drop-overlay" id="obs-drop-overlay" hidden>
+  <div class="drop-box">
+    <h3>松开鼠标导入公开 JSONL 回放</h3>
+    <p class="muted">自动切换至离线只读回放模式，绝不影响正在运行的本地 Agent</p>
+  <script>
 const browserOps=["catalog","balance","schedule_wakeup","vent_heat","doc_list","doc_read","doc_write","doc_search","doc_organize","doc_archive","math_sandbox","get_units","query_units","read_intel","observe_unit","capture_image","list_images","read_image","query_minds","transfer_biomass","set_mind_rule","assign_research","support_mind","manage_direct","manage_force","order_force","bombard_point","order_status","deploy_and_produce","edit_behavior","tune_mutation"]
 const publicOps=new Set(typeof module==='undefined'?browserOps:require('../shared/tools-manifest.json').tools.map(x=>x.op))
 // Counts describe one batch only. No count means unknown, never borrow totals from the live desk.
@@ -165,59 +757,787 @@ function describe(input) {
 if(typeof module!=='undefined') module.exports={project,describe,mergeFrame,eventFrame,transferEvent}
 
 const statusLine=document.querySelector('small'), grid=document.querySelector('main'), slider=document.querySelector('#time')
+const richRoot=document.querySelector('#mw-observer-root')
 let frames=[],offline=location.protocol==='file:'
-function paint(data,label){
-  const safe=project(data)
-  statusLine.textContent=label+'   ·   刻 '+(safe.tick??'—')+'   ·   '+(safe.reign_mode??'未上报')
-  grid.replaceChildren()
-  for(const [title,...lines] of describe(safe)){
-    const card=document.createElement('section')
-    for(const [i,line] of [title,...lines].entries()){
-      const el=document.createElement(i?'p':'h2')
-      el.textContent=line
-      card.append(el)
+
+if(!richRoot){
+  function paint(data,label){
+    const safe=project(data)
+    statusLine.textContent=label+'   ·   刻 '+(safe.tick??'—')+'   ·   '+(safe.reign_mode??'未上报')
+    grid.replaceChildren()
+    for(const [title,...lines] of describe(safe)){
+      const card=document.createElement('section')
+      for(const [i,line] of [title,...lines].entries()){
+        const el=document.createElement(i?'p':'h2')
+        el.textContent=line
+        card.append(el)
+      }
+      if(title==='胸腔超频'){
+        const meter=document.createElement('progress'),b={...safe,...safe.balance,...safe.vent_heat}
+        meter.max=Number(b.heat_cap)||100
+        if(b.heat!==undefined) meter.value=Number(b.heat)
+        card.append(meter)
+      }
+      grid.append(card)
     }
-    if(title==='胸腔超频'){
-      const meter=document.createElement('progress'),b={...safe,...safe.balance,...safe.vent_heat}
-      meter.max=Number(b.heat_cap)||100
-      if(b.heat!==undefined) meter.value=Number(b.heat)
-      card.append(meter)
+  }
+  function replay(){paint(frames[slider.value],'回放 '+(+slider.value+1)+' / '+frames.length)}
+  slider.oninput=replay
+  function loadFrames(rows) {
+    let current={}
+    frames=rows.slice(-256).map(row=>current=mergeFrame(current,row))
+    slider.hidden=frames.length<2
+    slider.max=frames.length-1
+    slider.value=slider.max
+  }
+  document.querySelector('#file').onchange=async e=>{
+    const f=e.target.files[0]
+    if(!f||!/^.+\.jsonl$/i.test(f.name)||f.size>8388608)return
+    try{
+      const lines=(await f.text()).split(/\r?\n/).filter(Boolean).slice(-256)
+      if(!lines.length)throw Error()
+      loadFrames(lines.map(JSON.parse))
+      offline=true
+      replay()
+    }catch{paint({},'回放无效')}
+  }
+  async function refresh(){
+    if(offline)return
+    try{
+      const response=await fetch('/public',{cache:'no-store'})
+      if(!response.ok)throw Error()
+      const data=await response.json()
+      if(!offline && (slider.hidden || slider.value===slider.max)){
+        loadFrames([...(data.history??[]),data.current])
+        paint(frames.at(-1),'本地只读')
+      }
+    }catch{if(!offline && !frames.length)paint({},'等待存档发布')}
+    setTimeout(refresh,1500)
+  }
+  paint({},'导入公开 JSONL 回放')
+  refresh()
+} else {
+  const TOOL_GROUPS=[
+    {id:'A',name:'A 总览与散热',ops:['catalog','balance','schedule_wakeup','vent_heat']},
+    {id:'B',name:'B 记忆与数学',ops:['doc_list','doc_read','doc_write','doc_search','doc_organize','doc_archive','math_sandbox']},
+    {id:'C',name:'C 侦察与眼位',ops:['get_units','query_units','read_intel','observe_unit','capture_image','list_images','read_image']},
+    {id:'D',name:'D 心智与补给',ops:['query_minds','transfer_biomass','set_mind_rule','assign_research','support_mind']},
+    {id:'E',name:'E 军团与炮击',ops:['manage_direct','manage_force','order_force','bombard_point','order_status']},
+    {id:'F',name:'F 孵化与演化',ops:['deploy_and_produce','edit_behavior','tune_mutation']}
+  ]
+  const OP_GROUP=Object.fromEntries(TOOL_GROUPS.flatMap(g=>g.ops.map(op=>[op,g.id])))
+  const OP_CN={
+    catalog:'查询目录',balance:'查账总览',schedule_wakeup:'定时唤醒',vent_heat:'主动开胸散热',
+    doc_list:'私文目录',doc_read:'读取私文',doc_write:'写入私文',doc_search:'检索私文',doc_organize:'整理归类',doc_archive:'归档恢复',math_sandbox:'数学沙箱',
+    get_units:'兵力统计',query_units:'单位详情',read_intel:'拉取情报',observe_unit:'眼位检查',capture_image:'实拍截图',list_images:'待阅图库',read_image:'查阅原图',
+    query_minds:'心智态势',transfer_biomass:'双向调拨',set_mind_rule:'心智规则',assign_research:'研究职责',support_mind:'辖区支援',
+    manage_direct:'直属任免',manage_force:'编队管理',order_force:'下达军令',bombard_point:'空点轰炸',order_status:'订单战报',
+    deploy_and_produce:'投放与孵化',edit_behavior:'行为积木',tune_mutation:'变异调权'
+  }
+  const EVENT_CN={
+    tool_limit:'单回合工具上限',hour_limit:'小时调用上限',daily_limit:'每日费用上限',
+    request_timeout:'模型请求超时',provider_error:'模型接口异常',session_changed:'游戏会话切换',pending_review:'需人工复核'
+  }
+  const REIGN_CN={active:'母皇在线',waiting_matriarch:'等待母皇诞生',waiting_setup:'待游戏授权',paused:'已暂停'}
+  const GRIEF_CN={standard:'标准对抗',hardcore:'硬核抄家',safe_base:'护档模式'}
+  const RENDERER_CN={local_client:'本机渲染',external:'外接渲染',unavailable:'无渲染端'}
+  const TIER_CN={normal:'普通',evolved:'进化',hyper:'高阶',special:'特殊',calamity:'灾厄',organoid:'器官',unknown:'未知'}
+  const ORDER_CN={march:'行军',attack_move:'行进攻击',attack_area:'区域进攻',focus_targets:'集火',guard:'驻守',retreat:'撤退',expedition:'远征',bombard_point:'空点轰炸'}
+  const STAGE_CN={accepted:'已受理',delivered:'已投递',applied:'已执行',observed:'已观测',unknown:'未知',in_transit:'在途',blocked:'受阻',arrived:'已抵达',in_position:'已到位',stopped:'已停止',expired:'已过期',cancelled:'已取消',superseded:'已替代',pending_review:'待复核'}
+  const TRANSFER_STATE_CN={in_transit:'在途',arrived:'已抵达',aborted:'已截断',pending_refund:'待退回',pending_review:'待复核'}
+  const BUILTIN_SAMPLE=[
+    {tick:0,reign_mode:'waiting_matriarch'},
+    {tick:'600',reign_mode:'active',renderer_status:'local_client',structure_grief_mode:'standard',panels:{
+      balance:{vault_b:'14400000',vault_cap_b:'216000000',vault_reserved_b:'120000',energy:'2160000',energy_cap:'12000000',energy_regen_per_sec:'24000',heat:67,heat_cap:100,direct_used:1,direct_cap:2,hatch_queue_len:12},
+      production:{active_hatch_slots:8,max_hatch_slots:8,active_cradles:3,suspended_cradles:1,cradle_energy_upkeep_per_min:'360000',refunded_b:'5760000',freed_energy_upkeep_per_min:'120000'},
+      vent_heat:{heat_readable:true,heat_opening:true,vent_state:'open',surviving_tendril_groups:3,tendrils:[{alive:true},{alive:true},{alive:false},{alive:true}],cooling_breakdown:{native_per_sec:6,mind_bonus_per_sec:1.5,chest_open_bonus_per_sec:7.5,total_per_sec:15}},
+      minds:[
+        {node_ref:'m1',online:true,is_research:true,balance_b:'360000',reserved_b:'120000',available_b:'240000'},
+        {node_ref:'m2',online:true,is_research:false,balance_b:'480000',reserved_b:'0',available_b:'480000'},
+        {node_ref:'m3',online:true,is_research:false,balance_b:'180000',reserved_b:'60000',available_b:'120000'},
+        {node_ref:'m4',online:false,is_research:false,balance_b:'91201',reserved_b:'0',available_b:'91201'}
+      ],
+      transfers:[
+        {transfer_id:'t3',status:'in_transit',tick:'595',start_tick:'595',arrive_tick:'845',from:'vault',to:'m4',route_mode:'relay',distance_blocks:1000,path_blocks:1000,loss_ratio:0.09,relay_hops:3,relay_node_refs:['m1','m2','m3'],amount_b:'120001',origin_debited_b:'120001',distance_loss_b:'10800',net_deliver_b:'109201',in_transit_b:'109201',destination_credited_b:'0',abort_loss_b:'0',refund_b:'0',origin_refunded_b:'0',total_conserved:true,direction:'to_mind',node_ref:'m4'},
+        {transfer_id:'t2',status:'aborted',tick:'580',start_tick:'450',arrive_tick:'700',from:'vault',to:'m4',route_mode:'relay',distance_blocks:1000,path_blocks:1000,loss_ratio:0.09,relay_hops:3,relay_node_refs:['m1','m2','m3'],amount_b:'120001',origin_debited_b:'120001',distance_loss_b:'10800',net_deliver_b:'109201',in_transit_b:'0',destination_credited_b:'0',abort_loss_b:'54601',refund_b:'54600',origin_refunded_b:'54600',total_conserved:true,direction:'to_mind',node_ref:'m4'},
+        {transfer_id:'t1',status:'arrived',tick:'501',start_tick:'1',arrive_tick:'501',from:'vault',to:'m4',route_mode:'direct',distance_blocks:1000,path_blocks:1000,loss_ratio:0.24,relay_hops:0,relay_node_refs:[],amount_b:'120001',origin_debited_b:'120001',distance_loss_b:'28800',net_deliver_b:'91201',in_transit_b:'0',destination_credited_b:'91201',abort_loss_b:'0',refund_b:'0',origin_refunded_b:'0',total_conserved:true,direction:'to_mind',node_ref:'m4'}
+      ],
+      tiers:[{tier:'evolved',count:5},{tier:'normal',count:11},{tier:'hyper',count:2}],
+      forces:[{team_ref:'t1',snapshot_id:'s1',frozen_members:5},{team_ref:'t2',snapshot_id:'s2',frozen_members:8}],
+      orders:[
+        {tick:598,order_id:'o1',order_type:'bombard_point',snapshot_id:'s1',state:'applied',rounds_fired:3,blocked_count:0,arrived_count:5,accepted_count:5,delivered_count:4,applied_count:3,observed_count:2,unknown_count:1},
+        {tick:590,order_id:'o2',order_type:'expedition',snapshot_id:'s2',state:'in_position',blocked_count:1,arrived_count:7,accepted_count:8,delivered_count:8,applied_count:7,observed_count:7,unknown_count:0}
+      ],
+      templates:[{template_ref:'v1',rev:3},{template_ref:'v2',rev:1}],
+      blocks:[{block_ref:'guard',version:1},{block_ref:'breach_path',version:2},{block_ref:'bombard_wall',version:1}],
+      registries:[{registry:'ToolRegistry',status:'ready'},{registry:'BehaviorBlockRegistry',status:'ready'},{registry:'AdapterRegistry',status:'ready'},{registry:'GovernanceRegistry',status:'ready'}],
+      tools:[
+        {op:'balance',tick:'582',stage:'observed',ok:true},
+        {op:'query_minds',tick:'584',stage:'observed',ok:true},
+        {op:'math_sandbox',tick:'586',stage:'applied',ok:true},
+        {op:'deploy_and_produce',tick:'590',stage:'applied',ok:true},
+        {op:'transfer_biomass',tick:'595',stage:'in_transit',ok:true,in_transit_count:1,transfer_review_count:0},
+        {op:'bombard_point',tick:'598',stage:'applied',ok:true},
+        {op:'vent_heat',tick:'599',stage:'applied',ok:true}
+      ],
+      in_transit_count:1,transfer_review_count:0,in_transit_b:'109201',relay_transfer_count:1,vault_inbound_b:'0',
+      last_tribute:{tick:'200',local_debited_b:'120000',vault_credited_b:'109200',distance_loss_b:'10800',route_mode:'relay',relay_hops:3}
+    }}
+  ]
+
+  let sourceKind=location.protocol==='file:'?'empty':'waiting'
+  let liveWorldName=''
+  let currentFilter='all'
+  let currentQuery=''
+  let latestFrame={}
+  const isConsole=typeof window!=='undefined' && Boolean(window.__MW_CONSOLE__)
+  const el=id=>document.getElementById(id)
+  const fmtPt=(v,digits=2)=>{
+    if(v===undefined||v===null||v==='') return '—'
+    const n=Number(v)/120000
+    if(!Number.isFinite(n)) return '—'
+    return n.toLocaleString('zh-CN',{maximumFractionDigits:digits})
+  }
+  const fmtNum=(v,digits=1)=>{
+    if(v===undefined||v===null||v==='') return '—'
+    const n=Number(v)
+    if(!Number.isFinite(n)) return String(v)
+    return n.toLocaleString('zh-CN',{maximumFractionDigits:digits})
+  }
+  const pct=(a,b)=>{
+    const na=Number(a), nb=Number(b)
+    if(!Number.isFinite(na)||!Number.isFinite(nb)||nb<=0) return 0
+    return Math.max(0,Math.min(100,(na/nb)*100))
+  }
+  const node=(tag,cls,text)=>{
+    const d=document.createElement(tag)
+    if(cls) d.className=cls
+    if(text!==undefined) d.textContent=text
+    return d
+  }
+  const setText=(id,val)=>{const e=el(id); if(e) e.textContent=val}
+  const isIntStr=x=>/^-?\d+$/.test(String(x))&&(typeof x==='string'||Number.isSafeInteger(x))
+
+  function conservationStatus(t){
+    if(t.status==='pending_review') return {text:'待复核',tone:'amber'}
+    const keys=['origin_debited_b','distance_loss_b','in_transit_b','destination_credited_b','abort_loss_b','refund_b']
+    if(t.origin_debited_b===undefined){
+      const a=t.vault_delta_b, d=t.mind_delta_b
+      if(![a,d].every(isIntStr)) return {text:'待核对',tone:'muted'}
+      return BigInt(a)+BigInt(d)===0n ? {text:'整数守恒',tone:'emerald'} : {text:'差额异常',tone:'crimson'}
     }
-    grid.append(card)
+    const vals=keys.map(k=>t[k])
+    if(!vals.every(x=>isIntStr(x)&&BigInt(x)>=0n)) return {text:'待核对',tone:'muted'}
+    const sum=vals.slice(1).reduce((s,v)=>s+BigInt(v),0n)
+    return sum===BigInt(vals[0]) ? {text:'整数守恒',tone:'emerald'} : {text:'差额异常',tone:'crimson'}
+  }
+
+  function renderSourceBadge(){
+    const badge=el('obs-source-badge')
+    const backBtn=el('obs-return-live')
+    if(!badge) return
+    const map={
+      live:{text:'实时本机',cls:'pill pill-emerald pill-live'},
+      replay:{text:'离线 JSONL 回放',cls:'pill pill-amber'},
+      sample:{text:'演示样例（非实时）',cls:'pill pill-sample'},
+      waiting:{text:'等待存档发布',cls:'pill pill-muted'},
+      empty:{text:'离线只读 · 未载入',cls:'pill pill-muted'},
+      invalid:{text:'回放格式无效',cls:'pill pill-crimson'}
+    }
+    const cfg=map[sourceKind]||map.empty
+    badge.className=cfg.cls
+    badge.textContent=cfg.text
+    if(backBtn) backBtn.hidden=location.protocol==='file:' || sourceKind==='live' || sourceKind==='waiting'
+    if(statusLine) statusLine.textContent=cfg.text+' · 刻 '+(latestFrame.tick??'—')
+  }
+
+  function renderThermalGauge(heat,cap,readable,ventState,opening){
+    const arc=el('obs-heat-arc')
+    const valEl=el('obs-heat-val')
+    const capEl=el('obs-heat-cap')
+    const stateEl=el('obs-vent-badge')
+    const totalLen=234.57
+    if(!readable){
+      if(arc){arc.style.strokeDashoffset=String(totalLen); arc.style.stroke='var(--text-tertiary)'}
+      if(valEl) valEl.textContent='未知'
+      if(capEl) capEl.textContent='读数不可用'
+      if(stateEl){stateEl.className='pill pill-muted'; stateEl.textContent='胸腔状态未知'}
+      return
+    }
+    const h=Number(heat)
+    const c=Number(cap)>0?Number(cap):100
+    const ratio=Number.isFinite(h)?Math.max(0,Math.min(1,h/c)):0
+    if(arc){
+      arc.style.strokeDashoffset=String(totalLen*(1-ratio))
+      arc.style.stroke=opening||ratio>=0.75?'var(--crimson)':ratio>=0.45?'var(--amber)':'var(--emerald)'
+    }
+    if(valEl) valEl.textContent=Number.isFinite(h)?fmtNum(h,1):'—'
+    if(capEl) capEl.textContent='/ '+fmtNum(c,0)+' 热刻度'
+    if(stateEl){
+      if(ventState==='open'||opening){
+        stateEl.className='pill pill-crimson'
+        stateEl.textContent='主动开胸散热 · 弱点暴露'
+      }else if(ventState==='closing'){
+        stateEl.className='pill pill-amber'
+        stateEl.textContent='闭胸延迟中（弱点仍暴露）'
+      }else if(ventState==='closed'){
+        stateEl.className='pill pill-emerald'
+        stateEl.textContent='胸腔闭锁 · 正常运转'
+      }else{
+        stateEl.className='pill pill-muted'
+        stateEl.textContent='胸腔状态未上报'
+      }
+    }
+  }
+
+  function renderTendrils(tendrils,surviving){
+    const wrap=el('obs-tendrils')
+    if(!wrap) return
+    wrap.replaceChildren()
+    for(let i=0;i<4;i++){
+      const alive=tendrils?.[i]?.alive
+      const cls=alive===true?'tendril alive':alive===false?'tendril dead':'tendril unknown'
+      const item=node('div',cls)
+      item.append(node('span','tendril-dot'),node('span','tendril-name','组 '+(i+1)),node('span','tendril-state',alive===true?'完好':alive===false?'已损毁':'—'))
+      wrap.append(item)
+    }
+    setText('obs-tendril-summary',surviving!==undefined?('存活 '+surviving+' / 4 组'):'存活 — / 4 组')
+  }
+
+  function renderHatchSlots(active,max,queueLen){
+    const wrap=el('obs-slot-cells')
+    if(!wrap) return
+    wrap.replaceChildren()
+    const a=Number(active)||0, m=Number(max)||0
+    const total=Math.max(a,m,3)
+    const capDisplay=Math.min(total,24)
+    for(let i=0;i<capDisplay;i++){
+      const cell=node('span','slot-cell')
+      if(i<a && i>=m) cell.classList.add('overflow')
+      else if(i<a) cell.classList.add('active')
+      else if(i<m) cell.classList.add('free')
+      wrap.append(cell)
+    }
+    if(total>capDisplay) wrap.append(node('span','slot-more','+'+(total-capDisplay)))
+    setText('obs-slot-val',(active??'—')+' / '+(max??'—'))
+    setText('obs-queue-val',queueLen!==undefined?String(queueLen):'—')
+  }
+
+  function renderMinds(minds){
+    const wrap=el('obs-minds-list')
+    if(!wrap) return
+    wrap.replaceChildren()
+    if(!Array.isArray(minds)||!minds.length){
+      wrap.append(node('div','empty-state','暂无心智节点上报。游戏内存在联网心智后将在此展示余额与研究状态。'))
+      return
+    }
+    for(const m of minds){
+      const row=node('div','mind-row')
+      const head=node('div','mind-head')
+      head.append(node('span',m.online?'dot dot-emerald':'dot dot-muted'))
+      head.append(node('strong','mono',m.node_ref??'—'))
+      head.append(node('span',m.online?'tag tag-emerald':'tag tag-muted',m.online?'在线':'离线'))
+      if(m.is_research) head.append(node('span','tag tag-amber','研究心智'))
+      const nums=node('div','mind-nums mono')
+      nums.append(
+        node('span','','余额 '+fmtPt(m.balance_b)),
+        node('span','muted','预留 '+fmtPt(m.reserved_b)),
+        node('span','accent-emerald','可用 '+fmtPt(m.available_b))
+      )
+      row.append(head,nums)
+      wrap.append(row)
+    }
+  }
+
+  function renderTransfers(transfers,b,curTick){
+    const wrap=el('obs-transfers-list')
+    if(!wrap) return
+    setText('obs-tr-transit',b.in_transit_count!==undefined?String(b.in_transit_count):'0')
+    setText('obs-tr-net',fmtPt(b.in_transit_b))
+    setText('obs-tr-relay',b.relay_transfer_count!==undefined?String(b.relay_transfer_count):'0')
+    setText('obs-tr-review',b.transfer_review_count!==undefined?String(b.transfer_review_count):'0')
+    const refundChip=el('obs-tr-refund-chip')
+    if(refundChip){
+      const hasPending=Number(b.pending_refund_count)>0
+      refundChip.hidden=!hasPending
+      if(hasPending) refundChip.textContent='待退回 '+b.pending_refund_count+' 笔 · 尚欠 '+fmtPt(b.pending_refund_b)+' 质'
+    }
+    const tribEl=el('obs-last-tribute')
+    if(tribEl){
+      if(b.last_tribute){
+        const t=b.last_tribute
+        tribEl.hidden=false
+        tribEl.textContent='最近上交：本地扣 '+fmtPt(t.local_debited_b)+' · 路损 '+fmtPt(t.distance_loss_b)+' · 入总仓 '+fmtPt(t.vault_credited_b)
+      }else{
+        tribEl.hidden=true
+      }
+    }
+    wrap.replaceChildren()
+    if(!Array.isArray(transfers)||!transfers.length){
+      wrap.append(node('div','empty-state','近期无生物质调拨记录。发起 transfer_biomass 后将展示路线、中继跳数与守恒校验。'))
+      return
+    }
+    const sorted=[...transfers].sort((a,b)=>Number(b.status==='in_transit')-Number(a.status==='in_transit')).slice(0,16)
+    for(const t of sorted){
+      const item=node('div','transfer-item')
+      const top=node('div','transfer-top')
+      const endpoint=v=>v==='vault'?'总仓':(v??'—')
+      const routeText=node('div','transfer-route')
+      routeText.append(node('span','mono id-chip',t.transfer_id??'—'))
+      const pathChain=node('span','route-chain mono')
+      const hops=[endpoint(t.from),...(Array.isArray(t.relay_node_refs)?t.relay_node_refs:[]),endpoint(t.to)]
+      pathChain.textContent=hops.join(' → ')
+      routeText.append(pathChain)
+      const badges=node('div','transfer-badges')
+      const stCls=t.status==='in_transit'?'tag tag-amber':t.status==='arrived'?'tag tag-emerald':t.status==='aborted'?'tag tag-crimson':'tag tag-muted'
+      badges.append(node('span',stCls,TRANSFER_STATE_CN[t.status]??'待核对'))
+      badges.append(node('span','tag tag-muted',t.route_mode==='relay'?('中继 '+(t.relay_hops??0)+' 跳'):'直连'))
+      const cons=conservationStatus(t)
+      badges.append(node('span','tag tag-'+cons.tone,cons.text))
+      top.append(routeText,badges)
+      item.append(top)
+
+      if(t.status==='in_transit' && t.start_tick!==undefined && t.arrive_tick!==undefined){
+        const st=Number(t.start_tick), at=Number(t.arrive_tick), ct=Number(curTick??t.tick??st)
+        const prog=at>st?Math.max(4,Math.min(100,((ct-st)/(at-st))*100)):50
+        const barWrap=node('div','mini-bar-wrap')
+        const bar=node('div','mini-bar')
+        const fill=node('span','mini-fill amber')
+        fill.style.width=prog.toFixed(1)+'%'
+        bar.append(fill)
+        const hint=node('span','mini-bar-label mono','直距 '+fmtNum(t.distance_blocks,0)+' 格 · 预计刻 '+t.arrive_tick+' · 截胡风险 50%')
+        barWrap.append(bar,hint)
+        item.append(barWrap)
+      }
+
+      const meta=node('div','transfer-meta mono')
+      if(t.origin_debited_b!==undefined){
+        meta.append(
+          node('span','','发出 '+fmtPt(t.origin_debited_b)),
+          node('span','muted','路损 '+fmtPt(t.distance_loss_b)),
+          node('span',Number(t.in_transit_b)>0?'accent-amber':'muted','在途 '+fmtPt(t.in_transit_b)),
+          node('span',Number(t.destination_credited_b)>0?'accent-emerald':'muted','到账 '+fmtPt(t.destination_credited_b)),
+          node('span',Number(t.abort_loss_b)>0?'accent-crimson':'muted','截损 '+fmtPt(t.abort_loss_b)),
+          node('span','','退回 '+fmtPt(t.origin_refunded_b??t.refund_b))
+        )
+        if(t.status==='pending_refund') meta.append(node('span','accent-crimson','尚欠 '+fmtPt(t.pending_refund_b)))
+      }else{
+        meta.append(node('span','','总仓变动 '+fmtPt(t.vault_delta_b)),node('span','','心智变动 '+fmtPt(t.mind_delta_b)))
+      }
+      item.append(meta)
+      wrap.append(item)
+    }
+  }
+
+  function renderForcesAndOrders(safe,b){
+    setText('obs-direct-val',(b.direct_used??'—')+' / '+(b.direct_cap??'—'))
+    const dBar=el('obs-direct-bar')
+    if(dBar) dBar.style.width=pct(b.direct_used,b.direct_cap).toFixed(1)+'%'
+
+    const tiersWrap=el('obs-tiers')
+    if(tiersWrap){
+      tiersWrap.replaceChildren()
+      if(Array.isArray(safe.tiers)&&safe.tiers.length){
+        for(const x of safe.tiers){
+          const chip=node('span','tier-chip')
+          chip.append(node('span','muted',TIER_CN[x.tier]??x.tier??'—'),node('strong','mono',' × '+(x.count??0)))
+          tiersWrap.append(chip)
+        }
+      }else tiersWrap.append(node('span','muted','暂无兵力层级统计'))
+    }
+
+    const forcesWrap=el('obs-forces')
+    if(forcesWrap){
+      forcesWrap.replaceChildren()
+      if(Array.isArray(safe.forces)&&safe.forces.length){
+        for(const f of safe.forces){
+          const chip=node('span','force-chip mono')
+          chip.textContent=(f.state==='snapshot'?'冻结选区':(f.team_ref??'编队'))+' · 快照 '+(f.snapshot_id??'—')+' · '+(f.frozen_members??0)+' 员'
+          forcesWrap.append(chip)
+        }
+      }else forcesWrap.append(node('span','muted','暂无活跃编队'))
+    }
+
+    const ordersWrap=el('obs-orders-list')
+    if(!ordersWrap) return
+    ordersWrap.replaceChildren()
+    if(!Array.isArray(safe.orders)||!safe.orders.length){
+      ordersWrap.append(node('div','empty-state','暂无活跃军令或空点轰炸回执。'))
+      return
+    }
+    const stages=['accepted','delivered','applied','observed','unknown']
+    for(const o of safe.orders.slice(-12).reverse()){
+      const card=node('div','order-row')
+      const head=node('div','order-head')
+      head.append(
+        node('span','mono id-chip',o.order_id??'—'),
+        node('strong','',ORDER_CN[o.order_type]??o.order_type??'未知军令'),
+        node('span','tag tag-muted mono','刻 '+(o.tick??'—'))
+      )
+      const st=o.state??o.stage??'unknown'
+      const stCls=st==='blocked'?'tag tag-crimson':(st==='applied'||st==='observed'||st==='in_position')?'tag tag-emerald':'tag tag-amber'
+      head.append(node('span',stCls,STAGE_CN[st]??st))
+      if(o.order_type==='bombard_point'){
+        head.append(node('span','tag tag-amber mono','已发 '+(o.rounds_fired??'未知')+' 轮'))
+      }
+      card.append(head)
+      const pipe=node('div','stage-pipe mono')
+      for(const s of stages){
+        const val=o[s+'_count']??(o[s]===true?1:o.stage===s?1:undefined)
+        const pill=node('span',val?(s==='unknown'?'pipe-step warn':'pipe-step on'):'pipe-step')
+        pill.textContent=(STAGE_CN[s]??s)+' '+(val??'—')
+        pipe.append(pill)
+      }
+      if(o.blocked_count!==undefined||o.arrived_count!==undefined||o.in_position_count!==undefined){
+        pipe.append(node('span','pipe-extra','阻塞 '+(o.blocked_count??'—')+' · 到位 '+(o.arrived_count??o.in_position_count??'—')))
+      }
+      card.append(pipe)
+      ordersWrap.append(card)
+    }
+  }
+
+  function renderRegistriesAndMatrix(safe){
+    const regWrap=el('obs-registries')
+    if(regWrap){
+      regWrap.replaceChildren()
+      const names=['ToolRegistry','BehaviorBlockRegistry','AdapterRegistry','GovernanceRegistry']
+      const shortNames={ToolRegistry:'工具注册表',BehaviorBlockRegistry:'行为积木表',AdapterRegistry:'模组适配表',GovernanceRegistry:'治理配置表'}
+      for(const k of names){
+        const st=Array.isArray(safe.registries)?safe.registries.find(x=>x.registry===k)?.status:undefined
+        const cls=st==='ready'?'reg-pill ready':st?'reg-pill warn':'reg-pill'
+        const p=node('span',cls)
+        p.append(node('span',st==='ready'?'dot dot-emerald':'dot dot-muted'),node('span','',shortNames[k]))
+        regWrap.append(p)
+      }
+    }
+    const evoWrap=el('obs-evo-chips')
+    if(evoWrap){
+      evoWrap.replaceChildren()
+      for(const b of (safe.blocks??[])){
+        evoWrap.append(node('span','evo-chip mono','积木 '+(b.block_ref??'—')+' v'+(b.version??'—')))
+      }
+      for(const t of (safe.templates??[])){
+        evoWrap.append(node('span','evo-chip tpl mono','模板 '+(t.template_ref??'—')+' v'+(t.rev??'—')))
+      }
+      if(!evoWrap.children.length) evoWrap.append(node('span','muted','暂无已定型行为模板或自定义积木'))
+    }
+    const matrixWrap=el('obs-tool-matrix')
+    if(!matrixWrap) return
+    matrixWrap.replaceChildren()
+    const stats=new Map()
+    for(const row of (safe.tools??[])){
+      if(!row.op) continue
+      const prev=stats.get(row.op)||{count:0,lastOk:null}
+      prev.count++
+      prev.lastOk=row.ok
+      stats.set(row.op,prev)
+    }
+    for(const group of TOOL_GROUPS){
+      const box=node('div','tool-group')
+      box.append(node('div','tool-group-title',group.name+' ('+group.ops.length+')'))
+      const list=node('div','tool-chips')
+      for(const op of group.ops){
+        const st=stats.get(op)
+        const cls=st?(st.lastOk===false?'tool-chip err':'tool-chip used'):'tool-chip'
+        const chip=node('span',cls)
+        chip.title=op+' · '+(OP_CN[op]??op)
+        chip.append(node('span','tool-chip-name',OP_CN[op]??op))
+        if(st) chip.append(node('span','tool-chip-cnt mono',String(st.count)))
+        list.append(chip)
+      }
+      box.append(list)
+      matrixWrap.append(box)
+    }
+  }
+
+  function renderTimeline(safe){
+    const tbody=el('obs-timeline-body')
+    if(!tbody) return
+    const items=[...(safe.tools??(safe.op||safe.event?[safe]:[]))].reverse()
+    setText('obs-timeline-count','共 '+items.length+' 条')
+    const filtered=items.filter(x=>{
+      if(currentFilter==='ok' && x.ok!==true) return false
+      if(currentFilter==='err' && x.ok!==false && !x.event && x.stage!=='pending_review') return false
+      if(currentFilter==='alert' && !x.event && x.op!=='transfer_biomass' && x.op!=='vent_heat') return false
+      if(currentQuery){
+        const hay=[x.op,OP_CN[x.op],x.event,EVENT_CN[x.event],x.stage,STAGE_CN[x.stage],x.tick].filter(Boolean).join(' ').toLowerCase()
+        if(!hay.includes(currentQuery.toLowerCase())) return false
+      }
+      return true
+    })
+    tbody.replaceChildren()
+    if(!filtered.length){
+      const tr=node('tr')
+      const td=node('td','empty-cell','当前筛选条件下无公开事件记录。')
+      td.colSpan=5
+      tr.append(td)
+      tbody.append(tr)
+      return
+    }
+    for(const x of filtered.slice(0,120)){
+      const tr=node('tr')
+      tr.append(node('td','mono muted',x.tick!==undefined?String(x.tick):'—'))
+      const nameTd=node('td')
+      const mainName=x.op?(OP_CN[x.op]??x.op):(EVENT_CN[x.event]??x.event??'未知事件')
+      nameTd.append(node('strong','',mainName),node('span','mono op-sub',x.op??x.event??''))
+      tr.append(nameTd)
+      const grp=x.op?(OP_GROUP[x.op]??'—'):'系统'
+      tr.append(node('td','mono',grp==='系统'?'系统事件':(grp+' 组')))
+      const stTd=node('td')
+      let stText, stCls
+      if(x.op==='transfer_biomass'){
+        stText=x.stage==='pending_review'?'待核 / 未确认':x.stage==='in_transit'?'在途':'未确认'
+        stCls=x.stage==='in_transit'?'tag tag-emerald':x.stage==='pending_review'?'tag tag-amber':'tag tag-crimson'
+      }else{
+        stText=STAGE_CN[x.stage]??(x.ok===true?'成功':x.ok===false?'失败':'已记录')
+        stCls=x.ok===false?'tag tag-crimson':x.stage==='pending_review'?'tag tag-amber':'tag tag-emerald'
+      }
+      stTd.append(node('span',stCls,stText))
+      tr.append(stTd)
+      let summary='公开回执已记录'
+      if(x.op==='transfer_biomass'){
+        summary='已发出 '+(x.in_transit_count??'—')+' 笔 · 待核 '+(x.transfer_review_count??'—')+' 笔'
+      }else if(x.event){
+        summary='运行护栏或会话事件：'+(EVENT_CN[x.event]??x.event)
+      }else if(x.ok===true){
+        summary='执行通过'
+      }else if(x.ok===false){
+        summary='未执行或被护栏拦截'
+      }
+      tr.append(node('td','muted',summary))
+      tbody.append(tr)
+    }
+  }
+
+  function paintRich(data){
+    const safe=project(data)
+    latestFrame=safe
+    const b={...safe,...safe.balance,...safe.production,...safe.vent_heat}
+    if(safe.op==='transfer_biomass'){
+      b.in_transit_count=safe.balance?.in_transit_count
+      b.transfer_review_count=safe.balance?.transfer_review_count
+    }
+    const c=b.cooling_breakdown||{}
+
+    renderSourceBadge()
+    setText('obs-world-name',liveWorldName||'—')
+    setText('obs-tick',safe.tick!==undefined?String(safe.tick):'—')
+    setText('obs-reign',REIGN_CN[safe.reign_mode]??'未上报')
+    setText('obs-grief',GRIEF_CN[b.structure_grief_mode]??'—')
+    setText('obs-renderer',RENDERER_CN[b.renderer_status]??'—')
+    const onlineMinds=b.online_minds!==undefined?b.online_minds:(Array.isArray(safe.minds)?safe.minds.filter(m=>m.online).length:undefined)
+    setText('obs-minds-count',onlineMinds!==undefined?(onlineMinds+' 座在线'):'—')
+
+    // Biomass & Energy
+    setText('obs-vault-val',fmtPt(b.vault_b))
+    setText('obs-vault-cap','/ '+fmtPt(b.vault_cap_b)+' 质')
+    setText('obs-vault-res','预留 '+fmtPt(b.vault_reserved_b)+' 质')
+    const vBar=el('obs-vault-bar')
+    if(vBar) vBar.style.width=pct(b.vault_b,b.vault_cap_b).toFixed(1)+'%'
+
+    setText('obs-energy-val',fmtPt(b.energy))
+    setText('obs-energy-cap','/ '+fmtPt(b.energy_cap)+' 精')
+    setText('obs-energy-regen','恢复 +'+fmtPt(b.energy_regen_per_sec,3)+'/秒')
+    const eBar=el('obs-energy-bar')
+    if(eBar) eBar.style.width=pct(b.energy,b.energy_cap).toFixed(1)+'%'
+
+    setText('obs-cradle-active',b.active_cradles!==undefined?String(b.active_cradles):'—')
+    setText('obs-cradle-sleep',b.suspended_cradles!==undefined?String(b.suspended_cradles):'—')
+    setText('obs-cradle-upkeep',fmtPt(b.cradle_energy_upkeep_per_min)+' 精/分')
+    setText('obs-recycle-info','最近回收：返还 '+fmtPt(b.refunded_b)+' 质 · 释放 '+fmtPt(b.freed_energy_upkeep_per_min)+' 精/分')
+
+    // Thermal + Tendrils
+    const readable=b.heat_readable!==false
+    renderThermalGauge(b.heat,b.heat_cap,readable,b.active_vent_state??b.vent_state,b.heat_opening)
+    renderTendrils(b.tendrils,b.surviving_tendril_groups)
+    const coolText=readable
+      ? ('原版 '+fmtNum(c.native_per_sec,1)+' + 心智 '+fmtNum(c.mind_bonus_per_sec,1)+' + 开胸 '+fmtNum(c.chest_open_bonus_per_sec,1)+' = '+fmtNum(b.cooling_per_sec??c.total_per_sec,1)+' /秒')
+      : '散热读数不可用'
+    setText('obs-cooling-breakdown',coolText)
+
+    // Hatch slots
+    renderHatchSlots(b.active_hatch_slots,b.max_hatch_slots,b.hatch_queue_len)
+
+    // Networks, Forces, Matrix, Timeline
+    renderMinds(safe.minds)
+    renderTransfers(safe.transfers??b.transfers,b,safe.tick)
+    renderForcesAndOrders(safe,b)
+    renderRegistriesAndMatrix(safe)
+    renderTimeline(safe)
+  }
+
+  function updateReplayBar(){
+    const bar=el('obs-replay-bar')
+    const pos=el('obs-replay-pos')
+    const prevBtn=el('obs-prev-frame')
+    const nextBtn=el('obs-next-frame')
+    if(bar) bar.hidden=frames.length<2
+    if(slider){
+      slider.hidden=frames.length<2
+      slider.max=String(Math.max(0,frames.length-1))
+    }
+    const idx=Number(slider?.value??0)
+    if(pos) pos.textContent='第 '+(idx+1)+' / '+frames.length+' 帧 · 刻 '+(frames[idx]?.tick??'—')
+    if(prevBtn) prevBtn.disabled=idx<=0
+    if(nextBtn) nextBtn.disabled=idx>=frames.length-1
+  }
+
+  function loadFramesRich(rows,kind){
+    let current={}
+    frames=rows.slice(-256).map(row=>current=mergeFrame(current,row))
+    sourceKind=kind
+    if(slider){
+      slider.max=String(Math.max(0,frames.length-1))
+      slider.value=slider.max
+    }
+    updateReplayBar()
+    paintRich(frames.at(-1)??{})
+  }
+
+  function stepReplay(delta){
+    if(!slider||frames.length<2) return
+    const next=Math.max(0,Math.min(frames.length-1,Number(slider.value)+delta))
+    slider.value=String(next)
+    updateReplayBar()
+    paintRich(frames[next]??{})
+  }
+
+  if(slider){
+    slider.oninput=()=>{
+      updateReplayBar()
+      paintRich(frames[Number(slider.value)]??{})
+    }
+  }
+  el('obs-prev-frame')?.addEventListener('click',()=>stepReplay(-1))
+  el('obs-next-frame')?.addEventListener('click',()=>stepReplay(1))
+
+  async function importJsonlFile(file){
+    if(!file||!/^.+\.jsonl$/i.test(file.name)||file.size>8388608){
+      sourceKind='invalid'
+      paintRich({})
+      return
+    }
+    try{
+      const lines=(await file.text()).split(/\r?\n/).filter(Boolean).slice(-256)
+      if(!lines.length) throw Error()
+      offline=true
+      liveWorldName=file.name
+      loadFramesRich(lines.map(JSON.parse),'replay')
+    }catch{
+      sourceKind='invalid'
+      paintRich({})
+    }
+  }
+
+  const fileInput=document.querySelector('#file')
+  if(fileInput){
+    fileInput.onchange=async e=>{
+      const f=e.target.files?.[0]
+      if(f) await importJsonlFile(f)
+      fileInput.value=''
+    }
+  }
+
+  // Drag & drop support for offline JSONL replay
+  const dropZone=el('obs-drop-overlay')
+  let dragDepth=0
+  window.addEventListener('dragenter',e=>{
+    if(!e.dataTransfer?.types?.includes('Files')) return
+    dragDepth++
+    if(dropZone) dropZone.hidden=false
+  })
+  window.addEventListener('dragover',e=>{
+    if(e.dataTransfer?.types?.includes('Files')) e.preventDefault()
+  })
+  window.addEventListener('dragleave',()=>{
+    dragDepth=Math.max(0,dragDepth-1)
+    if(dragDepth===0 && dropZone) dropZone.hidden=true
+  })
+  window.addEventListener('drop',async e=>{
+    dragDepth=0
+    if(dropZone) dropZone.hidden=true
+    const f=e.dataTransfer?.files?.[0]
+    if(!f) return
+    e.preventDefault()
+    await importJsonlFile(f)
+  })
+
+  // Load demo sample (explicitly marked non-live, never reusing real world name)
+  el('obs-load-sample')?.addEventListener('click',()=>{
+    offline=true
+    liveWorldName='演示样例'
+    loadFramesRich(BUILTIN_SAMPLE,'sample')
+  })
+
+  el('obs-return-live')?.addEventListener('click',()=>{
+    offline=false
+    sourceKind='waiting'
+    frames=[]
+    liveWorldName=''
+    updateReplayBar()
+    paintRich({})
+    pollLiveOnce()
+  })
+
+  for(const btn of document.querySelectorAll('[data-obs-filter]')){
+    btn.addEventListener('click',()=>{
+      currentFilter=btn.getAttribute('data-obs-filter')||'all'
+      for(const b of document.querySelectorAll('[data-obs-filter]')) b.classList.toggle('active',b===btn)
+      renderTimeline(latestFrame)
+    })
+  }
+  el('obs-search')?.addEventListener('input',e=>{
+    currentQuery=e.target.value||''
+    renderTimeline(latestFrame)
+  })
+
+  async function pollLiveOnce(){
+    if(offline||location.protocol==='file:') return
+    try{
+      if(isConsole){
+        const r=await fetch('/api/public',{cache:'no-store'})
+        if(!r.ok) throw Error()
+        const payload=await r.json()
+        liveWorldName=payload.worldName||''
+        if(payload.live && payload.snapshot){
+          const atTail=!slider||slider.hidden||slider.value===slider.max
+          if(!offline && atTail){
+            loadFramesRich([...(payload.snapshot.history??[]),payload.snapshot.current],'live')
+          }
+        }else if(!offline && !frames.length){
+          sourceKind='waiting'
+          paintRich({})
+        }
+      }else{
+        const r=await fetch('/public',{cache:'no-store'})
+        if(!r.ok) throw Error()
+        const data=await r.json()
+        const atTail=!slider||slider.hidden||slider.value===slider.max
+        if(!offline && atTail){
+          loadFramesRich([...(data.history??[]),data.current],'live')
+        }
+      }
+    }catch{
+      if(!offline && !frames.length){
+        sourceKind='waiting'
+        paintRich({})
+      }
+    }
+  }
+
+  window.MWObserver={
+    loadSample:()=>el('obs-load-sample')?.click(),
+    refreshLive:pollLiveOnce,
+    setWorldName:name=>{if(sourceKind==='sample'||sourceKind==='replay')return; liveWorldName=name||''; setText('obs-world-name',liveWorldName||'—')}
+  }
+
+  paintRich({})
+  if(location.protocol!=='file:'){
+    pollLiveOnce()
+    setInterval(pollLiveOnce,1500)
   }
 }
-function replay(){paint(frames[slider.value],'回放 '+(+slider.value+1)+' / '+frames.length)}
-slider.oninput=replay
-function loadFrames(rows) {
-  let current={}
-  frames=rows.slice(-256).map(row=>current=mergeFrame(current,row))
-  slider.hidden=frames.length<2
-  slider.max=frames.length-1
-  slider.value=slider.max
-}
-document.querySelector('#file').onchange=async e=>{
-  const f=e.target.files[0]
-  if(!f||!/^.+\.jsonl$/i.test(f.name)||f.size>8388608)return
-  try{
-    const lines=(await f.text()).split(/\r?\n/).filter(Boolean).slice(-256)
-    if(!lines.length)throw Error()
-    loadFrames(lines.map(JSON.parse))
-    offline=true
-    replay()
-  }catch{paint({},'回放无效')}
-}
-async function refresh(){
-  if(offline)return
-  try{
-    const response=await fetch('/public',{cache:'no-store'})
-    if(!response.ok)throw Error()
-    const data=await response.json()
-    if(!offline && (slider.hidden || slider.value===slider.max)){
-      loadFrames([...(data.history??[]),data.current])
-      paint(frames.at(-1),'本地只读')
-    }
-  }catch{if(!offline && !frames.length)paint({},'等待存档发布')}
-  setTimeout(refresh,1500)
-}
-paint({},'导入公开 JSONL 回放')
-refresh()</script></html>
+
+</script>
+</body>
+</html>

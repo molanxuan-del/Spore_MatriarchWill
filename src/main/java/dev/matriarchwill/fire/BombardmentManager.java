@@ -359,4 +359,33 @@ public final class BombardmentManager implements BombardService {
         if (m.nuke) out.addProperty("armed_release_cannot_be_recalled",true);
         return out;
     }
+
+    /** Local read-only spectator projection of empty-point bombardment missions. */
+    public JsonArray spectatorBombards() {
+        JsonArray out = new JsonArray();
+        for (Progress p : orders.values()) {
+            if (p.stopped && out.size() >= 32) continue;
+            Mission m = p.m;
+            JsonObject row = new JsonObject();
+            row.addProperty("order_id", m.id);
+            row.addProperty("state", state(p));
+            row.addProperty("stopped", p.stopped);
+            row.addProperty("aim_kind", m.aim.kind().wire());
+            if (m.aim.x() != null) row.addProperty("x", m.aim.x());
+            if (m.aim.y() != null) row.addProperty("y", m.aim.y());
+            if (m.aim.z() != null) row.addProperty("z", m.aim.z());
+            if (m.aim.rangeMin() != null) row.addProperty("range_min", m.aim.rangeMin());
+            if (m.aim.rangeMax() != null) row.addProperty("range_max", m.aim.rangeMax());
+            row.addProperty("max_rounds", m.limit);
+            row.addProperty("current_round", p.round);
+            row.addProperty("rounds_fired", p.coordinated.size());
+            row.addProperty("allow_armed_nuke", m.nuke);
+            row.addProperty("start_tick", encodeTick(m.start));
+            row.addProperty("end_tick", encodeTick(m.end));
+            row.add("shooters", strings(m.members));
+            row.add("retired_shooters", strings(List.copyOf(p.retired)));
+            out.add(row);
+        }
+        return out;
+    }
 }

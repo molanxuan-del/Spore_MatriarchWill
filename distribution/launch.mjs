@@ -46,9 +46,45 @@ function validate(c){
   if(c.baseUrl){const url=new URL(c.baseUrl);requireOk(url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&!url.hash,'请使用无凭据的 HTTPS 地址')}
   for(const key of ['dailyCostUsdCap','maxApiCallsPerHour','maxToolCallsPerTurn'])requireOk(Number.isFinite(c.limits?.[key])&&c.limits[key]>=0,'费用限制无效')
 }
+async function runWebConsole(v){
+  const [major,minor]=process.versions.node.split('.').map(Number)
+  requireOk(major>22||major===22&&minor>=19,'需要 Node >=22.19')
+  const {startConsoleServer}=await import(new URL('./console-server.mjs',import.meta.url))
+  const port=v.port!==undefined?Number(v.port):18765
+  requireOk(Number.isInteger(port)&&port>=0&&port<=65535,'端口参数无效')
+  const server=await startConsoleServer({
+    base,
+    configPath:v.config?resolve(v.config):undefined,
+    port,
+    open:!v['no-open']
+  })
+  console.log('母皇控制台已打开：'+server.url)
+  console.log('关闭此窗口将停止本地控制台与 Agent。')
+  const shutdown=async()=>{
+    await server.close().catch(()=>{})
+    process.exit(0)
+  }
+  process.once('SIGINT',shutdown)
+  process.once('SIGTERM',shutdown)
+}
 async function main(){
-  const {values:v}=parseArgs({options:{config:{type:'string'},world:{type:'string'},mode:{type:'string'},'check-only':{type:'boolean'}}})
-  const check=v['check-only']
+  const {values:v}=parseArgs({options:{
+    config:{type:'string'},
+    world:{type:'string'},
+    mode:{type:'string'},
+    port:{type:'string'},
+    'check-only':{type:'boolean'},
+    cli:{type:'boolean'},
+    web:{type:'boolean'},
+    'no-open':{type:'boolean'}
+  }})
+  const check=Boolean(v['check-only'])
+  const headlessFlags=Boolean(v.config||v.world||v.mode)
+  const useWeb=Boolean(v.web)||(!check&&!v.cli&&!headlessFlags)
+  if(useWeb){
+    await runWebConsole(v)
+    return
+  }
   const local=[here,agent].map(x=>join(x,'config.local.json'))
   let path=v.config?resolve(v.config):local.find(existsSync)
   if(!path&&(check||v.mode==='mock'))path=example
@@ -62,6 +98,7 @@ async function main(){
   requireOk(major>22||major===22&&minor>=19,'需要 Node >=22.19')
   if(check){
     requireOk(existsSync(entry),'缺少 Agent 入口')
+    requireOk(existsSync(join(here,'console-server.mjs'))&&existsSync(join(here,'spectator-service.mjs'))&&existsSync(join(here,'console-ui.html')),'缺少本地 Web 控制台文件')
     const manifest=read(join(base,'shared/tools-manifest.json'))
     const names=new Set(manifest.tools.map(t=>t.op))
     requireOk(manifest.version==='0.2.0' && names.size===31 && names.has('vent_heat') && manifest.tools.length===31 &&

@@ -1,0 +1,1846 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>母皇意志 · 全视角 RTS 游戏操作台与本地控制台</title>
+<style>
+*,*::before,*::after{box-sizing:border-box}
+:root{
+  color-scheme:dark;
+  --bg-void:#0d0e0d;
+  --bg-deck:#141614;
+  --bg-inset:#1b1e1a;
+  --bg-elevated:#222621;
+  --border-hair:rgba(232,224,200,0.085);
+  --border-mid:rgba(232,224,200,0.16);
+  --border-strong:rgba(232,224,200,0.28);
+  --text-primary:#ece7db;
+  --text-secondary:#a49f91;
+  --text-tertiary:#736f64;
+  --amber:#dca03a;
+  --amber-bright:#eab556;
+  --amber-bg:rgba(220,160,58,0.12);
+  --amber-bd:rgba(220,160,58,0.38);
+  --crimson:#dc5850;
+  --crimson-bg:rgba(220,88,80,0.13);
+  --crimson-bd:rgba(220,88,80,0.40);
+  --emerald:#42ba85;
+  --emerald-bg:rgba(66,186,133,0.12);
+  --emerald-bd:rgba(66,186,133,0.38);
+  --sans:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"Cascadia Mono","Consolas","Courier New",ui-monospace,monospace;
+  --ease:cubic-bezier(0.22,1,0.36,1);
+}
+html,body{margin:0;padding:0;min-height:100%;background:radial-gradient(ellipse 80% 40% at 50% -10%,rgba(220,160,58,0.065),transparent 70%),var(--bg-void);color:var(--text-primary);font:13.5px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit;min-width:0}
+h1,h2,h3,h4,p,pre{margin:0}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.muted{color:var(--text-secondary)}
+.dim{color:var(--text-tertiary)}
+.accent-amber{color:var(--amber-bright)}
+.accent-emerald{color:var(--emerald)}
+.accent-crimson{color:#f28c85}
+[hidden]{display:none!important}
+:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+
+/* Top Navigation Bar */
+.topbar{position:sticky;top:0;z-index:40;background:rgba(13,14,13,0.96);border-bottom:1px solid var(--border-hair)}
+.topbar-inner{max-width:1420px;margin:0 auto;padding:0 20px;height:56px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.brand{display:flex;align-items:center;gap:10px;flex:none}
+.brand-crest{width:30px;height:30px;border-radius:7px;background:var(--bg-inset);border:1px solid var(--amber-bd);display:grid;place-items:center;color:var(--amber);flex:none}
+.brand-title{font-size:15px;font-weight:700;letter-spacing:0.05em;white-space:nowrap}
+.brand-mode{font-size:11px;padding:2px 7px;border-radius:4px;background:var(--bg-inset);border:1px solid var(--border-hair);color:var(--text-secondary);white-space:nowrap}
+
+.nav-tabs{display:inline-flex;align-items:center;gap:3px;padding:3px;border-radius:9px;background:var(--bg-deck);border:1px solid var(--border-hair);overflow-x:auto}
+.nav-tab{border:1px solid transparent;background:transparent;color:var(--text-secondary);padding:6px 12px;border-radius:6px;cursor:pointer;font-size:12.5px;font-weight:600;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;transition:color .15s var(--ease),background .15s var(--ease),border-color .15s var(--ease)}
+.nav-tab:hover{color:var(--text-primary);background:var(--bg-inset)}
+.nav-tab.active{background:var(--bg-elevated);color:var(--text-primary);border-color:var(--border-mid)}
+.nav-tab svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.75;flex:none}
+
+.top-right{display:flex;align-items:center;gap:8px;flex:none}
+.status-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--border-hair);background:var(--bg-deck);color:var(--text-secondary);white-space:nowrap}
+.status-chip.running{border-color:var(--emerald-bd);background:var(--emerald-bg);color:var(--emerald)}
+.status-chip.waiting{border-color:var(--amber-bd);background:var(--amber-bg);color:var(--amber-bright)}
+.status-chip.error{border-color:var(--crimson-bd);background:var(--crimson-bg);color:#f28c85}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block;flex:none}
+.dot-emerald{background:var(--emerald)}
+.dot-amber{background:var(--amber)}
+.dot-crimson{background:var(--crimson)}
+.dot-muted{background:var(--text-tertiary)}
+
+/* Persistent RTS Resource HUD Strip */
+.rts-hud{background:var(--bg-deck);border-bottom:1px solid var(--border-hair)}
+.rts-hud-inner{max-width:1420px;margin:0 auto;padding:6px 20px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:nowrap}
+.hud-strip{display:flex;align-items:center;gap:10px;flex-wrap:nowrap;overflow-x:auto}
+.hud-item{display:flex;align-items:baseline;gap:5px;font-size:11.5px;white-space:nowrap}
+.hud-item span{color:var(--text-tertiary)}
+.hud-item strong{font-size:12.5px;font-weight:700}
+.hud-sep{width:1px;height:13px;background:var(--border-hair);flex:none}
+.hud-actions{display:flex;align-items:center;gap:6px;flex:none}
+
+/* Buttons & Pills */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 13px;border-radius:7px;border:1px solid var(--border-mid);background:var(--bg-inset);color:var(--text-primary);font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .15s var(--ease),border-color .15s var(--ease),color .15s var(--ease)}
+.btn:hover:not(:disabled){background:var(--bg-elevated);border-color:var(--border-strong)}
+.btn:disabled{opacity:0.45;cursor:not-allowed}
+.btn svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.75;flex:none}
+.btn-primary{background:var(--amber);border-color:var(--amber);color:#14120c}
+.btn-primary:hover:not(:disabled){background:var(--amber-bright);border-color:var(--amber-bright)}
+.btn-danger{background:var(--crimson-bg);border-color:var(--crimson-bd);color:#f28c85}
+.btn-danger:hover:not(:disabled){background:rgba(220,88,80,0.22);border-color:var(--crimson)}
+.btn-ghost{background:transparent;border-color:var(--border-hair);color:var(--text-secondary)}
+.btn-ghost:hover:not(:disabled){color:var(--text-primary);background:var(--bg-inset);border-color:var(--border-mid)}
+.btn-sm{padding:4px 9px;font-size:12px;border-radius:6px}
+
+.pill,.tag{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;border:1px solid var(--border-hair);background:var(--bg-inset);color:var(--text-secondary);white-space:nowrap}
+.pill-emerald,.tag-emerald{color:var(--emerald);background:var(--emerald-bg);border-color:var(--emerald-bd)}
+.pill-amber,.tag-amber{color:var(--amber-bright);background:var(--amber-bg);border-color:var(--amber-bd)}
+.pill-crimson,.tag-crimson{color:#f28c85;background:var(--crimson-bg);border-color:var(--crimson-bd)}
+.pill-sample{color:#e2be78;background:rgba(220,160,58,0.11);border-color:rgba(220,160,58,0.34)}
+.pill-muted,.tag-muted{color:var(--text-secondary);background:var(--bg-inset);border-color:var(--border-hair)}
+.pill-live::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--emerald)}
+
+/* Layout & Panels */
+.page{max-width:1420px;margin:0 auto;padding:14px 20px 28px}
+.deck{background:var(--bg-deck);border:1px solid var(--border-hair);border-radius:10px;padding:14px 17px}
+.deck-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:11px;padding-bottom:8px;border-bottom:1px solid var(--border-hair)}
+.deck-title{display:flex;align-items:center;gap:8px;font-size:14.5px;font-weight:700;letter-spacing:0.02em}
+.deck-title svg{width:16px;height:16px;stroke:var(--amber);fill:none;stroke-width:1.75;flex:none}
+.deck-sub{font-size:11.5px;color:var(--text-tertiary)}
+.beginner-hint{padding:8px 11px;border-radius:7px;background:var(--bg-inset);border:1px solid var(--border-hair);font-size:12px;color:var(--text-secondary);line-height:1.5;margin-bottom:11px}
+
+.grid-2{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
+.grid-2-asym{display:grid;grid-template-columns:1.15fr 0.85fr;gap:14px;align-items:start}
+.grid-2-rev{display:grid;grid-template-columns:0.88fr 1.12fr;gap:14px;align-items:start}
+.grid-3-top{display:grid;grid-template-columns:1.05fr 1.15fr 0.85fr;gap:14px;margin-bottom:14px}
+.stack{display:flex;flex-direction:column;gap:14px}
+.mb-14{margin-bottom:14px}
+
+/* Progress Bars */
+.bar-track{height:6px;border-radius:4px;background:var(--bg-void);border:1px solid var(--border-hair);overflow:hidden}
+.bar-fill{height:100%;border-radius:3px;transition:width .25s var(--ease)}
+.bar-fill.amber{background:var(--amber)}
+.bar-fill.emerald{background:var(--emerald)}
+.bar-fill.crimson{background:var(--crimson)}
+
+/* Thermal Gauge & Tendrils */
+.thermal-wrap{display:grid;grid-template-columns:130px 1fr;gap:12px;align-items:center}
+.gauge-box{position:relative;width:130px;height:104px;display:grid;place-items:center}
+.gauge-box svg{width:130px;height:104px;overflow:visible}
+.gauge-readout{position:absolute;bottom:10px;text-align:center}
+.gauge-num{font-size:22px;font-weight:700;line-height:1.1}
+.gauge-cap{font-size:10.5px;color:var(--text-tertiary);margin-top:2px}
+.tendril-grid{display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-top:7px}
+.tendril{display:flex;align-items:center;gap:5px;padding:5px 7px;border-radius:6px;border:1px solid var(--border-hair);background:var(--bg-void);font-size:11.5px;white-space:nowrap}
+.tendril-dot{width:6px;height:6px;border-radius:50%;flex:none}
+.tendril.alive{border-color:var(--emerald-bd)}
+.tendril.alive .tendril-dot{background:var(--emerald)}
+.tendril.dead{border-color:var(--crimson-bd);background:rgba(220,88,80,0.06)}
+.tendril.dead .tendril-dot{background:var(--crimson)}
+.tendril.unknown .tendril-dot{background:var(--text-tertiary)}
+.tendril-state{margin-left:auto;font-weight:600;font-size:11px}
+.tendril.alive .tendril-state{color:var(--emerald)}
+.tendril.dead .tendril-state{color:#f28c85}
+
+/* Intel Inbox & Eye Gallery */
+.intel-list{display:flex;flex-direction:column;gap:8px;max-height:360px;overflow:auto}
+.intel-item{padding:10px 12px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void);display:flex;flex-direction:column;gap:5px}
+.intel-item.unread{border-color:var(--amber-bd);background:rgba(220,160,58,0.04)}
+.intel-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.intel-body{font-size:12.5px;color:var(--text-primary);line-height:1.5}
+.intel-meta{font-size:11.5px;color:var(--text-tertiary);display:flex;gap:10px;flex-wrap:wrap}
+
+.eye-gallery{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.eye-card{border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void);overflow:hidden;display:flex;flex-direction:column}
+.eye-img{width:100%;aspect-ratio:16/9;object-fit:cover;display:block;background:#0a0b0a;border-bottom:1px solid var(--border-hair)}
+.eye-meta{padding:8px 10px;display:flex;flex-direction:column;gap:4px}
+.eye-meta-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+
+.domain-box{padding:10px 12px;border-radius:8px;border:1px solid var(--crimson-bd);background:rgba(220,88,80,0.06);margin-bottom:10px}
+.inv-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.inv-chip{padding:2px 7px;border-radius:5px;border:1px solid var(--border-mid);background:var(--bg-void);font-size:11.5px}
+
+/* Minds, Logistics, Cradles & Mines */
+.mind-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.mind-card{padding:11px 13px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void);display:flex;flex-direction:column;gap:7px}
+.mind-card.online{border-color:rgba(66,186,133,0.25)}
+.mind-top{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.mind-kv-row{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;font-size:11.5px}
+.mind-kv{padding:5px 7px;border-radius:6px;background:var(--bg-deck);border:1px solid var(--border-hair)}
+.mind-kv span{display:block;font-size:10.5px;color:var(--text-tertiary)}
+.mind-kv strong{display:block;font-size:12.5px;margin-top:1px}
+.rule-list{display:flex;flex-wrap:wrap;gap:5px}
+
+.transfer-list{display:flex;flex-direction:column;gap:8px}
+.transfer-item{padding:10px 12px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void);display:flex;flex-direction:column;gap:6px}
+.transfer-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.id-chip{padding:2px 6px;border-radius:4px;background:var(--bg-inset);border:1px solid var(--border-mid);font-size:11px;color:var(--amber-bright)}
+.transfer-meta{display:flex;flex-wrap:wrap;gap:11px;font-size:11.5px}
+.mini-bar-wrap{display:flex;align-items:center;gap:10px}
+.mini-bar{flex:1;height:5px;border-radius:3px;background:var(--bg-inset);overflow:hidden}
+.mini-fill{display:block;height:100%;background:var(--amber)}
+
+.facility-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.facility-card{padding:9px 11px;border-radius:7px;border:1px solid var(--border-hair);background:var(--bg-void);display:flex;flex-direction:column;gap:4px}
+
+/* Forces, Direct Guards, Hatchery, Bombard */
+.team-card{padding:11px 13px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void);display:flex;flex-direction:column;gap:7px;margin-bottom:9px}
+.team-card:last-child{margin-bottom:0}
+.unit-table{width:100%;border-collapse:collapse;font-size:12px}
+.unit-table th{text-align:left;padding:6px 9px;color:var(--text-tertiary);border-bottom:1px solid var(--border-hair);font-weight:600;background:var(--bg-inset)}
+.unit-table td{padding:7px 9px;border-bottom:1px solid rgba(255,255,255,0.04)}
+.unit-table tr:last-child td{border-bottom:none}
+.hp-bar{width:68px;height:5px;border-radius:3px;background:var(--bg-inset);overflow:hidden;display:inline-block;vertical-align:middle;margin-right:6px}
+.hp-fill{display:block;height:100%;background:var(--emerald)}
+
+.slot-list{display:flex;flex-direction:column;gap:7px;max-height:310px;overflow:auto}
+.slot-row{padding:9px 11px;border-radius:7px;border:1px solid var(--border-hair);background:var(--bg-void);display:flex;flex-direction:column;gap:5px}
+.slot-row.running{border-color:var(--amber-bd)}
+.slot-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+
+/* RTS 31-Skill Action Deck */
+.rts-skill-layout{display:grid;grid-template-columns:minmax(0,1.42fr) minmax(360px,0.92fr);gap:14px;align-items:start}
+.skill-cat{margin-bottom:13px}
+.skill-cat:last-child{margin-bottom:0}
+.skill-cat-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:7px}
+.skill-cat-title{font-size:12.5px;font-weight:700;color:var(--amber-bright);letter-spacing:0.03em}
+.skill-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.skill-btn{text-align:left;padding:9px 10px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void);cursor:pointer;display:flex;flex-direction:column;gap:4px;position:relative;transition:border-color .15s var(--ease),background .15s var(--ease)}
+.skill-btn:hover{border-color:var(--border-strong);background:var(--bg-inset)}
+.skill-btn.selected{border-color:var(--amber);background:var(--amber-bg)}
+.skill-btn.recent-cast{border-color:var(--emerald);box-shadow:0 0 0 1px rgba(66,186,133,0.35)}
+.skill-btn-top{display:flex;align-items:center;justify-content:space-between;gap:5px}
+.skill-name{font-size:12.5px;font-weight:700;color:var(--text-primary)}
+.skill-cost{font-size:10.5px;color:var(--amber-bright);font-family:var(--mono)}
+.skill-brief{font-size:11.5px;color:var(--text-secondary);line-height:1.38}
+.skill-foot{display:flex;align-items:center;justify-content:space-between;margin-top:2px;font-size:10.5px;color:var(--text-tertiary)}
+
+.inspector-box{position:sticky;top:114px}
+.code-pre{padding:9px 11px;border-radius:7px;background:#0a0b0a;border:1px solid var(--border-hair);font:11.5px/1.5 var(--mono);color:#d7d2c4;overflow:auto;max-height:170px;white-space:pre-wrap;word-break:break-word}
+.spec-dl{display:grid;grid-template-columns:84px 1fr;gap:6px 10px;font-size:12px;margin:10px 0}
+.spec-dl dt{color:var(--text-tertiary)}
+.spec-dl dd{margin:0;color:var(--text-primary)}
+
+/* Brain, Docs, Behavior Translator & Math Sandbox */
+.doc-list{display:flex;flex-direction:column;gap:8px;max-height:420px;overflow:auto}
+.doc-card{padding:11px 13px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void);display:flex;flex-direction:column;gap:6px}
+.doc-body{font-size:12.5px;color:var(--text-primary);white-space:pre-wrap;line-height:1.6;padding:8px 10px;border-radius:6px;background:var(--bg-deck);border:1px solid var(--border-hair)}
+
+.behavior-card{padding:11px 13px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void);display:flex;flex-direction:column;gap:7px;margin-bottom:9px}
+.rule-clause{padding:7px 10px;border-radius:6px;background:var(--bg-deck);border:1px solid var(--border-hair);font-size:12px;line-height:1.55}
+.block-pill{display:inline-flex;padding:1px 6px;border-radius:4px;background:var(--crimson-bg);border:1px solid var(--crimson-bd);color:#f28c85;font:11px var(--mono);margin:2px 3px 0 0}
+
+/* Decision Loop Timeline */
+.tl-wrap{max-height:260px;overflow:auto;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void)}
+table.tl-table{width:100%;border-collapse:collapse;font-size:12px}
+.tl-table th{position:sticky;top:0;background:var(--bg-inset);color:var(--text-secondary);font-weight:600;text-align:left;padding:7px 10px;border-bottom:1px solid var(--border-hair)}
+.tl-table td{padding:7px 10px;border-bottom:1px solid rgba(255,255,255,0.04);vertical-align:middle}
+
+/* ================= SETUP CONSOLE STYLES ================= */
+.stepper{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:13px}
+.step-item{display:flex;align-items:center;gap:10px;padding:9px 13px;border-radius:9px;background:var(--bg-deck);border:1px solid var(--border-hair)}
+.step-item.done{border-color:var(--emerald-bd);background:rgba(66,186,133,0.05)}
+.step-item.current{border-color:var(--amber-bd);background:rgba(220,160,58,0.06)}
+.step-num{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font:700 12px var(--mono);border:1px solid var(--border-mid);color:var(--text-secondary);background:var(--bg-inset);flex:none}
+.step-item.done .step-num{background:var(--emerald);border-color:var(--emerald);color:#0b1711}
+.step-item.current .step-num{border-color:var(--amber);color:var(--amber-bright);background:var(--amber-bg)}
+.step-copy{min-width:0}
+.step-title{font-size:13px;font-weight:700;line-height:1.25}
+.step-desc{font-size:11.5px;color:var(--text-secondary);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.console-grid{display:grid;grid-template-columns:minmax(0,1.52fr) minmax(350px,1fr);gap:14px;align-items:start}
+.preset-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.preset-card{text-align:left;padding:9px 10px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-inset);cursor:pointer;display:flex;flex-direction:column;gap:3px}
+.preset-card:hover{border-color:var(--border-strong);background:var(--bg-elevated)}
+.preset-card.selected{border-color:var(--amber);background:var(--amber-bg)}
+.preset-name{font-size:12.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.preset-meta{font-size:11px;color:var(--text-secondary)}
+.preset-card.selected .preset-meta{color:var(--amber-bright)}
+
+.form-row-3{display:grid;grid-template-columns:1.2fr 1.3fr 0.85fr;gap:11px;margin-bottom:11px}
+.field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.field label{font-size:12px;font-weight:600;color:var(--text-secondary);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.field label.inline-label{display:block}
+.input,select.input{width:100%;height:36px;padding:0 10px;border-radius:7px;border:1px solid var(--border-mid);background:var(--bg-void);color:var(--text-primary);font-size:13px}
+.input:focus{outline:none;border-color:var(--amber)}
+.input-group{display:flex;align-items:center;gap:6px}
+.input-group .input{flex:1}
+.key-box{position:relative;display:flex;align-items:center}
+.key-box .input{padding-right:40px}
+.icon-btn{position:absolute;right:4px;width:28px;height:28px;border-radius:5px;border:none;background:transparent;color:var(--text-secondary);cursor:pointer;display:grid;place-items:center}
+.icon-btn:hover{color:var(--text-primary);background:var(--bg-elevated)}
+.icon-btn svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.7}
+
+.security-note{display:flex;align-items:flex-start;gap:8px;padding:8px 11px;border-radius:8px;background:var(--bg-inset);border:1px solid var(--border-hair);font-size:11.5px;color:var(--text-secondary);line-height:1.5;margin-top:4px}
+.security-note svg{width:15px;height:15px;stroke:var(--amber);fill:none;stroke-width:1.7;margin-top:2px;flex:none}
+
+.world-actions{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:9px}
+.world-status-box{padding:9px 11px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-inset);margin-top:9px;display:flex;flex-direction:column;gap:5px}
+.world-status-top{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.discovered-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:9px;max-height:190px;overflow:auto}
+.save-card{text-align:left;padding:9px 11px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void);cursor:pointer;display:flex;flex-direction:column;gap:4px}
+.save-card:hover{border-color:var(--amber-bd);background:var(--bg-inset)}
+.save-card.active{border-color:var(--amber);background:var(--amber-bg)}
+.save-card-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.save-name{font-size:12.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.save-meta{font-size:11px;color:var(--text-tertiary);display:flex;justify-content:space-between;gap:8px}
+
+.run-banner{padding:11px 13px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-inset);margin-bottom:11px}
+.run-banner.running{border-color:var(--emerald-bd);background:rgba(66,186,133,0.07)}
+.run-banner.waiting{border-color:var(--amber-bd);background:rgba(220,160,58,0.07)}
+.run-banner.error{border-color:var(--crimson-bd);background:rgba(220,88,80,0.08)}
+.run-banner-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:5px}
+.run-banner-advice{font-size:11.5px;color:var(--amber-bright);margin-top:5px}
+.cta-grid{display:grid;gap:8px}
+.cta-row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px}
+.mode-toggle{display:inline-flex;border:1px solid var(--border-hair);border-radius:6px;overflow:hidden;background:var(--bg-void)}
+.mode-toggle button{border:none;background:transparent;padding:4px 9px;font-size:11.5px;font-weight:600;color:var(--text-secondary);cursor:pointer}
+.mode-toggle button.active{background:var(--bg-elevated);color:var(--text-primary)}
+
+.cmd-list{display:flex;flex-direction:column;gap:7px}
+.cmd-item{display:flex;align-items:center;justify-content:space-between;gap:9px;padding:7px 10px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void)}
+.cmd-code{font:11.5px/1.35 var(--mono);color:var(--amber-bright);word-break:break-all}
+.cmd-desc{font-size:11px;color:var(--text-tertiary);margin-top:2px}
+
+.limits-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.limit-field{padding:8px 10px;border-radius:8px;border:1px solid var(--border-hair);background:var(--bg-void);display:flex;flex-direction:column;gap:4px}
+.limit-field label{font-size:11.5px;color:var(--text-secondary)}
+.limit-input-row{display:flex;align-items:center;gap:6px}
+.limit-input-row input{width:100%;height:30px;padding:0 8px;border-radius:6px;border:1px solid var(--border-mid);background:var(--bg-deck);color:var(--text-primary);font:600 12.5px var(--mono)}
+.limit-unit{font-size:11px;color:var(--text-tertiary);white-space:nowrap}
+
+.log-drawer{margin-top:14px}
+.log-toggle{width:100%;display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-radius:9px;border:1px solid var(--border-hair);background:var(--bg-deck);cursor:pointer;color:var(--text-primary)}
+.log-body{margin-top:7px;border-radius:9px;border:1px solid var(--border-hair);background:#0a0b0a;padding:10px 12px;max-height:200px;overflow:auto;font:11.5px/1.55 var(--mono)}
+.log-line{display:grid;grid-template-columns:68px 54px 1fr;gap:8px;padding:2px 0;border-bottom:1px solid rgba(255,255,255,0.03)}
+.log-lvl-info{color:var(--text-secondary)}
+.log-lvl-success{color:var(--emerald)}
+.log-lvl-error{color:var(--crimson)}
+
+.empty-state{padding:20px 14px;text-align:center;color:var(--text-tertiary);font-size:12px}
+.toast{position:fixed;right:20px;bottom:20px;z-index:60;padding:9px 15px;border-radius:8px;border:1px solid var(--amber-bd);background:#1b1913;color:var(--text-primary);font-size:12.5px;font-weight:600;box-shadow:0 12px 32px rgba(0,0,0,0.45)}
+.toast.error{border-color:var(--crimson-bd);background:#211414;color:#f4a29c}
+
+@media(max-width:1180px){
+  .console-grid,.rts-skill-layout,.grid-2,.grid-2-asym,.grid-2-rev,.grid-3-top{grid-template-columns:1fr}
+  .skill-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .stepper{grid-template-columns:repeat(2,1fr)}
+}
+@media(max-width:760px){
+  .preset-grid,.form-row-3,.mind-grid,.eye-gallery,.skill-grid,.discovered-list,.facility-grid{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <div class="brand-crest" aria-hidden="true">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2C10 5 8.5 7.5 8.5 10.5L4 6.5 6 15.5 12 21.5 18 15.5 20 6.5 15.5 10.5C15.5 7.5 14 5 12 2Z"/>
+          <circle cx="12" cy="13" r="2.2" fill="currentColor" stroke="none"/>
+        </svg>
+      </div>
+      <span class="brand-title">母皇意志</span>
+      <span class="brand-mode">RTS 观战只读 · 仅由母皇操控</span>
+    </div>
+
+    <nav class="nav-tabs" aria-label="母皇全视角指挥台导航">
+      <button type="button" class="nav-tab active" data-tab="setup" id="tab-setup">
+        <svg viewBox="0 0 24 24"><path d="M12 3v3m0 12v3M4.9 6.5l2.2 2.2m9.8 9.8l2.2 2.2M3 12h3m12 0h3"/><circle cx="12" cy="12" r="3.5"/></svg>
+        启动与配置
+      </button>
+      <button type="button" class="nav-tab" data-tab="intel" id="tab-intel">
+        <svg viewBox="0 0 24 24"><path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+        视野与情报
+      </button>
+      <button type="button" class="nav-tab" data-tab="minds" id="tab-minds">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.7 7.2 6.3 15.8m7-8.6 4.4 8.6M7.5 18h9"/></svg>
+        心智与后勤
+      </button>
+      <button type="button" class="nav-tab" data-tab="forces" id="tab-forces">
+        <svg viewBox="0 0 24 24"><path d="M12 3 4 7v6c0 4.5 3.4 7.7 8 9 4.6-1.3 8-4.5 8-9V7l-8-4Z"/></svg>
+        军队与孵化
+      </button>
+      <button type="button" class="nav-tab" data-tab="skills" id="tab-skills">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        31项技能栏
+      </button>
+      <button type="button" class="nav-tab" data-tab="brain" id="tab-brain">
+        <svg viewBox="0 0 24 24"><path d="M5 4h11l4 4v12H5V4Zm10 0v5h5M9 13h6M9 17h4"/></svg>
+        大脑与记忆
+      </button>
+    </nav>
+
+    <div class="top-right">
+      <div class="status-chip" id="top-status-chip">
+        <span class="dot dot-muted" id="top-status-dot"></span>
+        <span id="top-status-text">未启动</span>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm" id="top-quick-action">启动母皇</button>
+    </div>
+  </div>
+</header>
+
+<!-- Persistent RTS HUD Strip (visible on all 5 RTS Spectator tabs) -->
+<div class="rts-hud" id="rts-hud" hidden>
+  <div class="rts-hud-inner">
+    <div class="hud-strip">
+      <span class="pill pill-muted" id="hud-source">等待游戏会话</span>
+      <div class="hud-item"><span>生物质</span><strong class="mono accent-amber" id="hud-vault">—</strong></div>
+      <div class="hud-sep"></div>
+      <div class="hud-item"><span>精力</span><strong class="mono accent-emerald" id="hud-energy">—</strong></div>
+      <div class="hud-sep"></div>
+      <div class="hud-item"><span>体温/胸腔</span><strong class="mono" id="hud-heat">—</strong></div>
+      <div class="hud-sep"></div>
+      <div class="hud-item"><span>孵化槽</span><strong class="mono" id="hud-slots">—</strong></div>
+      <div class="hud-sep"></div>
+      <div class="hud-item"><span>心智</span><strong class="mono" id="hud-minds">—</strong></div>
+      <div class="hud-sep"></div>
+      <div class="hud-item"><span>直属亲卫</span><strong class="mono" id="hud-direct">—</strong></div>
+      <div class="hud-sep"></div>
+      <div class="hud-item"><span>刻 / 护家</span><strong class="mono" id="hud-tick">—</strong></div>
+    </div>
+    <div class="hud-actions">
+      <button type="button" class="btn btn-sm" id="rts-load-sample">演示战局</button>
+      <button type="button" class="btn btn-sm btn-primary" id="rts-back-live" hidden>切回实时</button>
+    </div>
+  </div>
+</div>
+
+<div class="page">
+  <!-- ================= TAB 0: SETUP & LAUNCH CONSOLE ================= -->
+  <div id="panel-setup">
+    <section class="stepper" aria-label="开局四步引导">
+      <div class="step-item current" id="step-1">
+        <span class="step-num" id="step-1-num">1</span>
+        <div class="step-copy"><div class="step-title">模型与密钥</div><div class="step-desc" id="step-1-desc">选择服务商并配置 API Key</div></div>
+      </div>
+      <div class="step-item" id="step-2">
+        <span class="step-num" id="step-2-num">2</span>
+        <div class="step-copy"><div class="step-title">选择 MC 存档</div><div class="step-desc" id="step-2-desc">点选或自动发现世界目录</div></div>
+      </div>
+      <div class="step-item" id="step-3">
+        <span class="step-num" id="step-3-num">3</span>
+        <div class="step-copy"><div class="step-title">游戏内授权</div><div class="step-desc" id="step-3-desc">执行 /matriarchwill setup</div></div>
+      </div>
+      <div class="step-item" id="step-4">
+        <span class="step-num" id="step-4-num">4</span>
+        <div class="step-copy"><div class="step-title">启动母皇大脑</div><div class="step-desc" id="step-4-desc">未启动</div></div>
+      </div>
+    </section>
+
+    <div class="console-grid">
+      <div class="stack">
+        <section class="deck">
+          <div class="deck-head">
+            <div class="deck-title">
+              <svg viewBox="0 0 24 24"><path d="M12 2 3 7l9 5 9-5-9-5ZM3 12l9 5 9-5M3 17l9 5 9-5"/></svg>
+              模型厂商与 API Key 配置
+            </div>
+            <span class="pill pill-muted" id="key-saved-badge">未保存本地密钥</span>
+          </div>
+          <div class="preset-grid" id="preset-grid" role="radiogroup" aria-label="模型厂商预设"></div>
+          <div class="form-row-3">
+            <div class="field">
+              <label for="cfg-model">模型 ID</label>
+              <input class="input mono" id="cfg-model" type="text" placeholder="deepseekv4.1-flash" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="cfg-baseurl">接口地址 (HTTPS Base URL)</label>
+              <input class="input mono" id="cfg-baseurl" type="text" placeholder="默认随厂商自动配置" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="cfg-images">多模态眼位看图</label>
+              <select class="input" id="cfg-images">
+                <option value="true">开启（直接看截图）</option>
+                <option value="auto">自动识别</option>
+                <option value="false">关闭（仅文本）</option>
+              </select>
+            </div>
+          </div>
+          <div class="field" style="margin-bottom:8px">
+            <label for="cfg-apikey"><span>API Key</span><span class="dim" id="key-hint">留空不会覆盖已保存密钥</span></label>
+            <div class="key-box">
+              <input class="input mono" id="cfg-apikey" type="password" placeholder="粘贴 API Key（已保存时留空即可）" autocomplete="new-password" spellcheck="false">
+              <button type="button" class="icon-btn" id="toggle-key-vis" title="切换明暗显示" aria-label="切换明暗显示">
+                <svg viewBox="0 0 24 24"><path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="security-note">
+            <svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.4 8.6 8 10 4.6-1.4 8-5 8-10V6l-8-3Z"/><path d="M12 9v4m0 3h.01"/></svg>
+            <span>本地安全提示：密钥仅明文保存在本机 <code class="mono">config.local.json</code>，页面永不回传明文，绝不外泄。请勿分享该文件或提交至仓库。</span>
+          </div>
+        </section>
+
+        <section class="deck">
+          <div class="deck-head">
+            <div class="deck-title">
+              <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>
+              Minecraft 存档目录选择
+            </div>
+            <span class="pill pill-muted" id="world-badge">未选择存档</span>
+          </div>
+          <div class="world-actions">
+            <button type="button" class="btn btn-primary" id="btn-browse-world">
+              <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>
+              浏览文件夹
+            </button>
+            <button type="button" class="btn" id="btn-discover-worlds">
+              <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              自动发现本机存档
+            </button>
+          </div>
+          <div class="field">
+            <label for="cfg-world" class="inline-label">存档目录路径（包含 <code class="mono">level.dat</code> 的世界文件夹）</label>
+            <div class="input-group">
+              <input class="input mono" id="cfg-world" type="text" placeholder="点击上方浏览文件夹，或粘贴 saves/你的世界名 路径" autocomplete="off" spellcheck="false">
+              <button type="button" class="btn btn-ghost" id="btn-check-world">校验</button>
+            </div>
+          </div>
+          <div class="world-status-box">
+            <div class="world-status-top">
+              <strong id="world-status-name">尚未选择存档目录</strong>
+              <div style="display:flex;gap:6px;flex-wrap:wrap" id="world-status-tags"></div>
+            </div>
+            <div class="muted" style="font-size:12px" id="world-status-detail">点击“浏览文件夹”直接点选，或点击“自动发现本机存档”扫描常见启动器目录。</div>
+          </div>
+          <div id="discovered-wrap" hidden>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:10px">
+              <span style="font-size:12px;font-weight:600;color:var(--text-secondary)" id="discovered-title">已发现的本机存档</span>
+              <span class="dim" style="font-size:11px">点击卡片立即选中</span>
+            </div>
+            <div class="discovered-list" id="discovered-list"></div>
+          </div>
+        </section>
+      </div>
+
+      <div class="stack">
+        <section class="deck">
+          <div class="deck-head">
+            <div class="deck-title"><svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>运行控制与状态</div>
+            <div class="mode-toggle"><button type="button" class="active" id="mode-live">实战 live</button><button type="button" id="mode-mock">演练 mock</button></div>
+          </div>
+          <div class="run-banner" id="run-banner">
+            <div class="run-banner-head"><strong id="run-status-label">未启动</strong><span class="mono dim" id="run-meta-right">待机</span></div>
+            <div style="font-size:12.5px" id="run-status-msg">完成左侧配置与游戏内授权后，点击“保存并启动母皇”。</div>
+            <div class="run-banner-advice" id="run-status-advice" hidden></div>
+          </div>
+          <div class="cta-grid">
+            <button type="button" class="btn btn-primary" id="btn-save-start" style="height:40px;font-size:13.5px">保存并启动母皇</button>
+            <div class="cta-row">
+              <button type="button" class="btn btn-danger" id="btn-stop" disabled>停止母皇</button>
+              <button type="button" class="btn" id="btn-restart" disabled>重启</button>
+              <button type="button" class="btn btn-ghost" id="btn-save-only">仅保存</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="deck">
+          <div class="deck-head">
+            <div class="deck-title"><svg viewBox="0 0 24 24"><path d="m7 8 4 4-4 4m6 0h5"/><rect x="3" y="4" width="18" height="16" rx="2"/></svg>游戏内一次性授权命令</div>
+            <span class="deck-sub">进游戏聊天框粘贴</span>
+          </div>
+          <div class="cmd-list">
+            <div class="cmd-item"><div><div class="cmd-code">/matriarchwill setup standard</div><div class="cmd-desc">标准对抗（默认）：可拆可见阻挡，爆破波及受保护核心否决</div></div><button type="button" class="btn btn-sm" data-copy="/matriarchwill setup standard">复制</button></div>
+            <div class="cmd-item"><div><div class="cmd-code">/matriarchwill setup safe_base</div><div class="cmd-desc">护档模式：全面保护箱子、床、重生锚与领地核心，禁核弹</div></div><button type="button" class="btn btn-sm" data-copy="/matriarchwill setup safe_base">复制</button></div>
+            <div class="cmd-item"><div><div class="cmd-code">/matriarchwill setup hardcore</div><div class="cmd-desc">硬核抄家：允许优先破坏可见容器与床，仍守视线与领地保护</div></div><button type="button" class="btn btn-sm" data-copy="/matriarchwill setup hardcore">复制</button></div>
+          </div>
+        </section>
+
+        <section class="deck">
+          <div class="deck-head">
+            <div class="deck-title"><svg viewBox="0 0 24 24"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>费用与频率护栏</div>
+            <span class="deck-sub" id="usage-mini-badge">本地账单护栏</span>
+          </div>
+          <div class="limits-grid">
+            <div class="limit-field"><label for="lim-cost">每日估算费用上限</label><div class="limit-input-row"><input id="lim-cost" type="number" min="0" max="10000" step="0.5" value="2"><span class="limit-unit">USD / 天</span></div></div>
+            <div class="limit-field"><label for="lim-hour">每小时最大调用</label><div class="limit-input-row"><input id="lim-hour" type="number" min="1" max="10000" step="1" value="120"><span class="limit-unit">次 / 时</span></div></div>
+            <div class="limit-field"><label for="lim-turn">单回合最大工具数</label><div class="limit-input-row"><input id="lim-turn" type="number" min="1" max="100" step="1" value="12"><span class="limit-unit">次 / 回合</span></div></div>
+            <div class="limit-field"><label for="lim-timeout">单次请求超时</label><div class="limit-input-row"><input id="lim-timeout" type="number" min="5" max="300" step="1" value="45"><span class="limit-unit">秒</span></div></div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <div class="log-drawer">
+      <button type="button" class="log-toggle" id="log-toggle" aria-expanded="false">
+        <span style="display:flex;align-items:center;gap:8px;font-weight:700;font-size:12.5px"><span class="dot dot-emerald"></span>脱敏运行日志<span class="tag tag-muted mono" id="log-count-badge">0 条</span></span>
+        <span class="dim" style="font-size:11.5px" id="log-toggle-hint">已自动过滤 API Key 与私密上下文 · 点击展开</span>
+      </button>
+      <div class="log-body" id="log-body" hidden></div>
+    </div>
+  </div>
+
+  <!-- ================= TAB 1: VISION & INTEL ================= -->
+  <div id="panel-intel" hidden>
+    <div class="grid-3-top">
+      <section class="deck">
+        <div class="deck-head">
+          <div class="deck-title"><svg viewBox="0 0 24 24"><path d="M12 2c2 5-3 7-2 11l-2.5-3C3.5 18 14 23 18.5 15.5 21 11 16 7 15 4l-1.2 3.4C14.5 5 13 3.2 12 2Z"/></svg>母皇体温、开胸散热与四组触手</div>
+          <span class="pill pill-muted" id="v-vent-badge">—</span>
+        </div>
+        <div class="thermal-wrap">
+          <div class="gauge-box">
+            <svg viewBox="0 0 160 118" aria-hidden="true">
+              <path d="M 31.5 102 A 56 56 0 1 1 128.5 102" fill="none" stroke="rgba(232,224,200,0.1)" stroke-width="10" stroke-linecap="round"/>
+              <path id="v-heat-arc" d="M 31.5 102 A 56 56 0 1 1 128.5 102" fill="none" stroke="var(--amber)" stroke-width="10" stroke-linecap="round" stroke-dasharray="234.57" stroke-dashoffset="234.57"/>
+            </svg>
+            <div class="gauge-readout"><div class="gauge-num mono" id="v-heat-num">—</div><div class="gauge-cap mono" id="v-heat-cap">/ 100</div></div>
+          </div>
+          <div>
+            <div style="display:flex;justify-content:space-between;font-size:12px"><span class="muted">冷却触手完好度</span><strong class="mono" id="v-tendril-cnt">— / 4</strong></div>
+            <div class="tendril-grid" id="v-tendrils"></div>
+          </div>
+        </div>
+        <div class="muted mono" style="font-size:11.5px;margin-top:9px;padding-top:8px;border-top:1px solid var(--border-hair)" id="v-cooling-line">散热拆解：—</div>
+      </section>
+
+      <section class="deck">
+        <div class="deck-head">
+          <div class="deck-title"><svg viewBox="0 0 24 24"><path d="M12 8v4l3 2"/><circle cx="12" cy="12" r="9"/></svg>最近唤醒原因与母皇本体坐标</div>
+          <span class="pill pill-amber mono" id="v-wake-tick">刻 —</span>
+        </div>
+        <div class="beginner-hint" style="margin-bottom:8px" id="v-wake-summary">母皇平时休眠不烧 API 钱；仅在心智告警、定时闹钟或重大战况时醒来。</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:9px" id="v-wake-reasons"></div>
+        <div class="muted mono" style="font-size:12px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-top:8px;border-top:1px solid var(--border-hair)">
+          <span id="v-queen-pos">母皇坐标：—</span>
+          <span id="v-catalog-stats">目录条目：—</span>
+        </div>
+      </section>
+
+      <section class="deck">
+        <div class="deck-head">
+          <div class="deck-title"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 12l2 2 4-4"/></svg>战争迷雾与盲盒图鉴解锁</div>
+          <span class="pill pill-muted" id="v-blind-badge">常规认知</span>
+        </div>
+        <div class="beginner-hint" style="margin-bottom:8px">母皇绝不开全图挂。开启盲盒探索后，未目击物种仅显示匿名代号，须真实交战或目击才解锁真名。</div>
+        <div style="display:flex;flex-wrap:wrap;gap:5px;max-height:112px;overflow:auto" id="v-species-chips"></div>
+      </section>
+    </div>
+
+    <div class="grid-2-asym">
+      <section class="deck">
+        <div class="deck-head">
+          <div class="deck-title"><svg viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/></svg>前线合法情报收件箱（母皇能看到什么）</div>
+          <span class="mono muted" style="font-size:12px" id="v-inbox-cnt">0 条</span>
+        </div>
+        <div class="beginner-hint">普通杂兵保持沉默；只有进化体、高阶体、灾厄与哨戒体在合法视线或真实碰壁后上报的情报，以及进入 ±256/±64 格精神领域且未戴防精神头盔的玩家信息，才会送达此处。</div>
+        <div id="v-domain-wrap"></div>
+        <div class="intel-list" id="v-inbox-list"></div>
+      </section>
+
+      <section class="deck">
+        <div class="deck-head">
+          <div class="deck-title"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg>哨戒体第一视角原图画廊（640×360 无 HUD）</div>
+          <span class="mono muted" style="font-size:12px" id="v-img-cnt">0 张</span>
+        </div>
+        <div class="beginner-hint">单人局由本机离屏实拍前线真图，母皇需花费 8 精力调用 read_image 才会把图片送给多模态大模型亲眼查看（独立服无渲染端时自动 0 费关闭）。</div>
+        <div class="eye-gallery" id="v-eye-gallery"></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ================= TAB 2: MINDS & LOGISTICS ================= -->
+  <div id="panel-minds" hidden>
+    <div class="beginner-hint mb-14"><strong>白话机制说明</strong>：心智（Proto）先于母皇出现，既是本地自卫中枢，也是母皇的后勤中继站与散热节点（每座在线心智 +1.5 热/秒散热、+2 并发孵化槽）。超出老巢 256 格直连调拨路损高达 8%–40%，建心智中继链可降至每跳 3%（封顶 20%）并提速至 80 格/秒；但在途生物质不可撤单，若沿途中继被玩家击毁，净额直接永久蒸发 50%！</div>
+
+    <div class="grid-2-asym mb-14">
+      <section class="deck">
+        <div class="deck-head">
+          <div class="deck-title"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.7 7.2 6.3 15.8m7-8.6 4.4 8.6M7.5 18h9"/></svg>实时心智节点明细（坐标 · 距离档位 · 应急规则）</div>
+          <span class="mono muted" style="font-size:12px" id="m-mind-cnt">0 座</span>
+        </div>
+        <div class="mind-grid" id="m-mind-grid"></div>
+      </section>
+
+      <section class="deck">
+        <div class="deck-head">
+          <div class="deck-title"><svg viewBox="0 0 24 24"><path d="M4 17h13m0 0-3.5-3.5M17 17l-3.5 3.5M20 7H7m0 0 3.5-3.5M7 7l3.5 3.5"/></svg>在途生物质调拨队列与截胡风险</div>
+          <span class="pill pill-amber mono" id="m-tr-summary">在途 0 笔</span>
+        </div>
+        <div class="muted mono" style="font-size:12px;margin-bottom:9px" id="m-tribute-line">最近上交：—</div>
+        <div class="transfer-list" id="m-transfer-list"></div>
+      </section>
+    </div>
+
+    <div class="grid-2">
+      <section class="deck">
+        <div class="deck-head">
+          <div class="deck-title"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M8 12h8"/></svg>摇篮（Cradle）维护与三档递减上交实况</div>
+          <span class="mono muted" style="font-size:12px" id="m-cradle-summary">—</span>
+        </div>
+        <div class="beginner-hint">每座摇篮造价 80 质 + 10 精、维护费 1.0 精/分、提供 +1 并发槽；上交税第 1–3 座 6 质/分、4–6 座 3 质/分、7 座起 1.5 质/分。精力不足时自动软休眠保命。</div>
+        <div class="facility-grid" id="m-cradle-grid"></div>
+      </section>
+
+      <section class="deck">
+        <div class="deck-head">
+          <div class="deck-title"><svg viewBox="0 0 24 24"><path d="M12 3 3 19h18L12 3Z"/><path d="M12 9v4m0 3h.01"/></svg>潜伏体真菌地雷（Sinker）布防实况</div>
+          <span class="mono muted" style="font-size:12px" id="m-sinker-summary">0 枚</span>
+        </div>
+        <div class="beginner-hint">潜伏体地雷基础造价 25 质 + 2 精，支持 recycle_organ 免费回收（最高退 60% 基础质），在 safe_base 护档模式下爆破范围严禁波及受保护箱子与床。</div>
+        <div class="facility-grid" id="m-sinker-grid"></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ================= TAB 3: FORCES, DIRECT GUARDS & HATCHERY ================= -->
+  <div id="panel-forces" hidden>
+    <div class="beginner-hint mb-14"><strong>白话机制说明</strong>：母皇像经典 RTS 指挥官一样先框选建队（4 种阵型）、再下达 7 类军令或 3D 分段远征，也可对无活体空点坐标发起多轮重炮洗地。所有产兵严格走固定工期并发孵化槽（<code class="mono">3 + 2×心智 + 1×摇篮</code>），到点生成真实物理载体 <strong>Verwa 保育体</strong> 或带保护壳的 <strong>Womb 重构体</strong>，玩家可打断！</div>
+
+    <div class="grid-2-asym mb-14">
+      <section class="deck">
+        <div class="deck-head">
+          <div class="deck-title"><svg viewBox="0 0 24 24"><path d="M12 3 4 7v6c0 4.5 3.4 7.7 8 9 4.6-1.3 8-4.5 8-9V7l-8-4Z"/></svg>军团编队、活跃军令与三维远征航点</div>
+          <span class="mono muted" style="font-size:12px" id="f-team-cnt">0 支编队</span>
+        </div>
+        <div id="f-teams-list"></div>
+      </section>
+
+      <section class="deck">
+        <div class="deck-head">
+          <div class="deck-title"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/></svg>空点重炮轰炸（bombard_point）任务实况</div>
+          <span class="mono muted" style="font-size:12px" id="f-bombard-cnt">0 个炮单</span>
+        </div>
+        <div id="f-bombard-list"></div>
+      </section>
+    </div>
+
+    <div class="grid-2-asym">
+      <section class="deck">
+        <div class="deck-head">
+          <div class="deck-title"><svg viewBox="0 0 24 24"><path d="M12 2 15 9l7 .5-5.3 4.6 1.7 6.9L12 17.3 5.6 21l1.7-6.9L2 9.5 9 9l3-7Z"/></svg>直属亲卫、试验位与核心前线单位明细</div>
+          <span class="mono muted" style="font-size:12px" id="f-direct-cnt">直属 — / —</span>
+        </div>
+        <div style="max-height:310px;overflow:auto;border:1px solid var(--border-hair);border-radius:8px;background:var(--bg-void)">
+          <table class="unit-table">
+            <thead>
+              <tr><th>编号</th><th>物种与阶位</th><th>身份与编队</th><th>生命值</th><th>最新合法坐标</th><th>挂载 AI 模板</th></tr>
+            </thead>
+            <tbody id="f-units-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="deck">
+        <div class="deck-head">
+          <div class="deck-title"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="13" width="7" height="7" rx="1.5"/><rect x="14" y="13" width="7" height="7" rx="1.5"/></svg>并发孵化槽逐槽倒计时 & 物理载体落地</div>
+          <span class="mono muted" style="font-size:12px" id="f-hatch-cnt">— / — 槽</span>
+        </div>
+        <div class="slot-list" id="f-slots-list"></div>
+        <div style="margin-top:10px;padding-top:9px;border-top:1px solid var(--border-hair)">
+          <div style="font-size:12px;font-weight:700;color:var(--amber-bright);margin-bottom:6px">已落地物理载体（Verwa 保育体 / Womb 护壳重构体 · 玩家可击毁打断）</div>
+          <div class="facility-grid" id="f-carriers-grid"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ================= TAB 4: RTS 31-SKILL COMMAND DECK ================= -->
+  <div id="panel-skills" hidden>
+    <div class="beginner-hint mb-14"><strong>RTS 指挥官技能操作台（观战只读 · 仅由母皇自主操控）</strong>：这里列出母皇全部 <strong>31 项正交原子工具</strong>（Java 主线程桥接 24 项 + Node 零游戏费本地大脑 7 项）。点击任意技能按钮，右侧立即展开零基础「操作说明书」、消耗与护家限制，以及母皇最近一次真实调用的入参与游戏回执！</div>
+    <div class="rts-skill-layout">
+      <div class="deck" id="s-categories-wrap"></div>
+      <aside class="deck inspector-box" id="s-inspector">
+        <div class="deck-head">
+          <div class="deck-title"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 10v6m0-9h.01"/></svg><span id="si-title">点击左侧任意技能查看操作说明书</span></div>
+          <span class="pill pill-muted mono" id="si-op">—</span>
+        </div>
+        <div id="si-body">
+          <div class="empty-state">点选任意 31 项技能卡片，即可查看通俗机制说明、资源消耗、前置条件，以及母皇最近一次实战调用的真实参数与回执。</div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- ================= TAB 5: BRAIN, MEMORY, BEHAVIOR AI & MATH SANDBOX ================= -->
+  <div id="panel-brain" hidden>
+    <div class="grid-2 mb-14">
+      <section class="deck">
+        <div class="deck-head">
+          <div class="deck-title"><svg viewBox="0 0 24 24"><path d="M5 4h11l4 4v12H5V4Zm10 0v5h5M9 13h6M9 17h4"/></svg>母皇长期记忆档案、战后复盘与自写战术 Skill</div>
+          <span class="mono muted" style="font-size:12px" id="b-doc-cnt">0 篇</span>
+        </div>
+        <div class="beginner-hint">保存在本地 <code class="mono">private_docs/&lt;queen_epoch&gt;/</code>，0 游戏精力、0 热量；母皇战败重生默认清档从头学，绝不进公开脱敏回放。</div>
+        <div class="doc-list" id="b-doc-list"></div>
+      </section>
+
+      <div class="stack">
+        <section class="deck">
+          <div class="deck-head">
+            <div class="deck-title"><svg viewBox="0 0 24 24"><path d="M12 3v4m0 10v4M3 12h4m10 0h4"/><circle cx="12" cy="12" r="4"/></svg>小怪行为积木模板（16 IF + 12 THEN 白话翻译）与变异调权</div>
+            <span class="mono muted" style="font-size:12px" id="b-tpl-cnt">0 套模板</span>
+          </div>
+          <div id="b-behavior-list"></div>
+          <div style="margin-top:9px;padding-top:8px;border-top:1px solid var(--border-hair)" id="b-mutation-list"></div>
+        </section>
+
+        <section class="deck">
+          <div class="deck-head">
+            <div class="deck-title"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h14"/></svg>纯 AST 数学沙箱（math_sandbox）已存算法库</div>
+            <span class="mono muted" style="font-size:12px" id="b-alg-cnt">0 个公式</span>
+          </div>
+          <div id="b-alg-list"></div>
+        </section>
+      </div>
+    </div>
+
+    <section class="deck">
+      <div class="deck-head">
+        <div class="deck-title"><svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-7 5 14 2.5-7H21"/></svg>母皇决策闭环时间线（情报输入 → 记忆/计算 → 工具执行 → 游戏回执）</div>
+        <span class="mono muted" style="font-size:12px" id="b-loop-cnt">0 条</span>
+      </div>
+      <div class="tl-wrap">
+        <table class="tl-table">
+          <thead>
+            <tr><th style="width:76px">游戏刻</th><th style="width:180px">母皇操作</th><th style="width:110px">耗费与产热</th><th style="width:92px">状态</th><th>真实入参与游戏回执摘要</th></tr>
+          </thead>
+          <tbody id="b-loop-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- Hidden legacy hooks so viewer.mjs runs cleanly without error if loaded -->
+<div hidden><small></small><main></main><input id="file" type="file"><input id="time" type="range"></div>
+<div class="toast" id="toast" hidden role="status" aria-live="polite"></div>
+
+<!--MW_RUNTIME_BUNDLE-->
+
+<script>
+'use strict';
+(function initRtsCommandDeck(){
+  const boot = window.__MW_CONSOLE__ || {};
+  const csrf = boot.csrfToken || '';
+  const $ = id => document.getElementById(id);
+
+  // Full 31-Tool Plain-Chinese Beginner Encyclopedia (7 tactical RTS groups)
+  const SKILL_CATEGORIES = [
+    { id: 'recon', title: '一、侦察、视野与眼位真图（7 项）', ops: ['get_units','query_units','read_intel','observe_unit','capture_image','list_images','read_image'] },
+    { id: 'econ', title: '二、经济、心智网络与后勤补给（5 项）', ops: ['balance','query_minds','transfer_biomass','set_mind_rule','support_mind'] },
+    { id: 'prod', title: '三、兵种与器官投放、并发孵化与回收（1 项总控）', ops: ['deploy_and_produce'] },
+    { id: 'army', title: '四、军团编队、作战军令与空点重炮（5 项）', ops: ['manage_direct','manage_force','order_force','bombard_point','order_status'] },
+    { id: 'evo', title: '五、行为 AI 积木研发与自然变异调权（3 项）', ops: ['assign_research','edit_behavior','tune_mutation'] },
+    { id: 'queen', title: '六、战局目录、唤醒闹钟与主动开胸散热（3 项）', ops: ['catalog','schedule_wakeup','vent_heat'] },
+    { id: 'brain', title: '七、长期记忆档案、自写攻略与数学沙箱（7 项 · 0 游戏费）', ops: ['doc_list','doc_read','doc_write','doc_search','doc_organize','doc_archive','math_sandbox'] }
+  ];
+
+  const SKILL_GUIDE = {
+    catalog: { name: '查战局目录', cost: '0 精', brief: '分页翻看新送达事件、截图、告警与订单索引', pre: '母皇在线', mech: '每次母皇醒来的第一步：只看编号与数量不剧透正文，省 Token 且不泄密。' },
+    balance: { name: '查总仓与生理', cost: '0 精', brief: '查生物质、精力、热量、胸腔、孵化槽与在途净额', pre: '母皇在线', mech: '免费核对总仓余额、预留资金、在途调拨汇总、摇篮维护费和散热明细。' },
+    schedule_wakeup: { name: '定唤醒闹钟', cost: '0 精', brief: '约定下次巡检游戏刻与待办战术假设', pre: '母皇在线', mech: '本轮思考结束准备休眠前设定下一次自动唤醒刻，平时休眠 0 API 花费。' },
+    vent_heat: { name: '主动开胸散热', cost: '0 精 · 露弱点', brief: '强开胸腔吃满最高 +10 热/秒降温，闭胸延迟 4 秒', pre: '母皇在线且热量可读', mech: '散热加成按完好触手组数/4×10 热/秒计算；主动敞开弱点，下令关闭后强制暴露 80 刻（约 4 秒），暂停不缩时。' },
+    doc_list: { name: '翻看私有目录', cost: '0 游戏费', brief: '按档案/复盘/自写攻略分页查看本任私文', pre: '本地私密目录', mech: 'Node 本地私有记忆管理，消耗 0 游戏精力与 0 热量；新母皇重生默认清档。' },
+    doc_read: { name: '精读私有文档', cost: '0 游戏费', brief: '按章节或版本号读取历史情报与自写攻略', pre: '已有文档编号', mech: '读取母皇自己沉淀的对手档案与战术 SOP，内容绝不进入公开脱敏回放。' },
+    doc_write: { name: '撰写复盘攻略', cost: '0 游戏费', brief: '新建、改写或追加战场证据与应对心得', pre: '带版本号防冲突', mech: '记录战斗复盘与玩家弱点，附带证据等级（目击/回报/假设/反例/SOP）。' },
+    doc_search: { name: '检索历史记忆', cost: '0 游戏费', brief: '全文检索历史档案、标签与自写战术', pre: '本地私密目录', mech: '按关键词召回历史经验；历史结论绝不能替代当前合法目击证据。' },
+    doc_organize: { name: '晋升长期攻略', cost: '0 游戏费', brief: '重命名、改标签，或把复盘晋升为长期 Skill', pre: '已有文档编号', mech: '将打赢过的有效战术沉淀为 skill 分类，以后每次唤醒简报自动附带标题提醒。' },
+    doc_archive: { name: '归档旧文档', cost: '0 游戏费', brief: '归档或恢复过期假设，保留历史版本', pre: '已有文档编号', mech: '整理过时战术文档，不物理抹除历史修订，可随时恢复。' },
+    math_sandbox: { name: '纯数学沙箱', cost: '0 游戏费', brief: '纯 AST 计算器与算法库，算弹道/回本/路损', pre: '严格 50ms/1万步限额', mech: '零联网、零文件读写的独立解释器，用于算重炮落点、摇篮回本周期或比较中继线损耗。' },
+    get_units: { name: '盘点己方兵力', cost: '0 精', brief: '按阶位、物种与分区统计去重后的己方部队', pre: '母皇在线', mech: '统计本方感染体分布，支持盲盒匿名代号；自动排除弹体与多部件重复计数。' },
+    query_units: { name: '查单位详情', cost: '直属0 / 非直属1精', brief: '批查最多 20 只单位的最新合法坐标、血量与任务', pre: '单位已联网或受观测', mech: '全部是直属亲卫时免费，包含普通/非直属单位时每批收 1 精力；普通兵未被观测时无坐标。' },
+    read_intel: { name: '拉取战区情报', cost: '常规1 / 看破4精', brief: '批读净扣血、破墙硬度、常规看破或精神领域暴露', pre: '事件在有效期内', mech: '常规批读 1 精（复读免费）；看破 4 精可见装备/Buff（不透视背包）；mental_domain 查 ±256/±64 格未戴防精神头盔玩家坐标与背包。' },
+    observe_unit: { name: '检视眼位能力', cost: '0 精', brief: '检查某单位是否具备拍图眼位、哨戒免席与看破能力', pre: '母皇在线', mech: '拍照前免费确认该单位是否合法且当前服务端渲染端是否在线。' },
+    capture_image: { name: '哨戒实拍原图', cost: '0 精', brief: '让合法眼位拍摄 640×360 无 HUD 真实截图入库', pre: '需本机或外接渲染端', mech: '免费触发第一视角实拍，拍完先存入待阅图库，由母皇决定是否花精力精读。' },
+    list_images: { name: '翻看待阅图库', cost: '0 精', brief: '查看待阅截图的编号、机位、拍摄/过期刻与报价', pre: '母皇在线', mech: '只列元数据和报价不含像素，让母皇挑最有价值的侦察照片再花精力看。' },
+    read_image: { name: '多模态亲眼看图', cost: '首读 8 精', brief: '将 640×360 真实游戏截图私下交给视觉大模型', pre: '需渲染端与有效原图', mech: '首次交付收 8 精力（有效期内复读免费）；独立服无渲染端时自动停用且 0 扣费。' },
+    query_minds: { name: '查心智网络', cost: '0 精', brief: '查心智在线状态、研究职责、余额与中继路线', pre: '母皇在线', mech: '总览全部授权心智节点的本地资金、中继损耗率与告警摘要；离线节点只报旧样本。' },
+    transfer_biomass: { name: '双向调拨生物质', cost: '1 精 + 路损', brief: '在总仓与心智间批量打钱，自动优选直连或中继', pre: '每批 1–10 笔', mech: '发出即扣不可撤回！超出 256 格直连路损 8%–40%（40 格/秒），中继链每跳 3%（80 格/秒）；沿途中继被毁净额永久蒸发 50%。' },
+    set_mind_rule: { name: '挂心智应急规则', cost: '告警1 / 留图2 / 预案3精', brief: '给心智配置自动告警、受击留图或 0 唤醒本地自卫', pre: '目标心智在线', mech: '本地自卫预案直接花心智本地余额执行增援或撤退，完全不唤醒大模型、不烧 API 钱。' },
+    assign_research: { name: '任命研究心智', cost: '4 精', brief: '任命、交接或撤销负责行为与变异研发的心智', pre: '目标心智在线', mech: '开展 4 倍行为模板定型和自然变异调权的前提设施；兼任研究不关闭原生自卫。' },
+    support_mind: { name: '远距辖区支援', cost: '按三层地理报价', brief: '由母皇总仓出资向在线心智 ±128 格内投器官或增援', pre: '目标心智在线（禁盲投）', mech: '支援远方前线心智，支持投放器官、保育体增援或局部观察脉冲；严禁越界盲投。' },
+    manage_direct: { name: '任免直属亲卫', cost: '直属15 / 精英2精', brief: '提拔核心直属席位或标撤精英标记（哨戒体免占席）', pre: '有空余直属席', mech: '直属单位免费查询位置且可挂接单兵试错规则；在编直属需缴 +0.30 质/分军费。' },
+    manage_force: { name: '编队与集结岗点', cost: '岗点1 / 建队6精', brief: '设撤岗点、按选区冻结兵单、建 4 种阵型军团', pre: '选区内有己方单位', mech: '支持横队/纵队/散兵/预备队 4 种阵型；快照冻结名单，退编免费，再入伍收 25% 整备费。' },
+    order_force: { name: '下达军团军令', cost: '单体4 / 军团12精', brief: '7 类军令、3D 分段远征或单兵 1–1200 刻持续接管', pre: '有冻结编队或单兵', mech: '长距移动自动拆 3D 分段航点（有效期 +6000 刻）；持续微操接管按 1 精/秒 + 6 热/秒计费。' },
+    bombard_point: { name: '空点重炮洗地', cost: '2D:8质8精 / 3D:12', brief: '指挥重炮对双轴线区或三轴坐标点轰炸 1–20 轮', pre: '射手具爆炸远程武器', mech: '无需活体目标，按真实出手逐轮结账；武装核弹须服主与本单双许可，发射不可撤回。' },
+    order_status: { name: '查战报与撤单', cost: '0 精', brief: '查看订单阶段、编队态势或撤销未动用预留', pre: '母皇在线', mech: '跟踪已受理/已投递/已执行/已观测四阶段，撤单只退尚未动用的预留预算。' },
+    deploy_and_produce: { name: '兵种器官投放与孵化', cost: '免费询价 · 三层定价', brief: '投兵(1–32只)/投器官(摇篮/地雷)/建护壳/管队列/60%回收', pre: '三选址模式与落地核验', mech: '支持自动选点(0)/区域(4质2精)/精确(10质5精)；盲投加收 +50%(最低8质)+6精；支持 spore:random 随机池 quote_token；并发槽=3+2×心智+1×摇篮，固定工期(10/20/25/40/120秒)出 Verwa/Womb 物理载体，recycle_organ 免费回收退至多 60% 基础质。' },
+    edit_behavior: { name: '现场编小怪 AI', cost: '试错6–20质 · 定型×4', brief: '用 16 IF + 12 THEN 积木改写战术，含可见方块定向拆毁', pre: '定型需在线研究心智', mech: '可单兵低价试错或 4 倍直定模板；breach_path 与 bombard_wall 支持 specific_blocks 指定 1–16 个可见方块 ID/标签，严格受 standard/safe_base/hardcore 三档保护。' },
+    tune_mutation: { name: '自然变异调权', cost: '6L(L+1)质 · 2L(L+1)精', brief: '为未来 20 次自然变异按 1–5 档提高目标兵种与模板概率', pre: '在线研究心智且物种已解锁', mech: '让定型 AI 模板自然流传到新生部队；全部模板合计占比封顶 50%，未抽取批次可免费撤回退款。' }
+  };
+
+  const COND_CN = {
+    self_hp_lt: p => '自身血量 < ' + (p.ratio ? Math.round((p.value||0)*100)+'%' : p.value),
+    self_hp_ratio_lt: p => '自身血量比例 < ' + Math.round((p.value||0)*100) + '%',
+    self_net_hp_loss_ge: p => (p.window_ticks||'?') + ' 刻内净掉血 ≥ ' + p.ratio_or_hp,
+    self_hit_count_ge: p => (p.window_ticks||'?') + ' 刻内受击 ≥ ' + p.count + ' 次',
+    self_state_is: p => '自身状态为 ' + ({on_ground:'在地面',in_water:'在水中',on_fire:'着火中',ability_ready:'技能就绪'}[p.flag]||p.flag),
+    self_dist_from_rally_gt: p => '距离岗点 ' + p.rally_ref + ' > ' + p.blocks + ' 格',
+    target_in_range: p => '可见目标距离在 ' + (p.min??0) + '–' + (p.max??'∞') + ' 格',
+    target_unseen_ticks_ge: p => '目标失视 ≥ ' + p.ticks + ' 刻',
+    target_is_focus: () => '目标在母皇集火名单内',
+    path_or_los_blocked: () => '前进路径或攻击视线受阻',
+    last_contact_outcome_is: p => '上次碰壁结果为 ' + ({broken:'破开',resisted:'受阻',protected:'被保护拦截'}[p.outcome]||p.outcome),
+    last_contact_hardness_is: p => '上次触碰表面硬度为 ' + ({fragile:'易碎',medium:'中等',hard:'高硬',unbreakable:'不可破'}[p.hardness]||p.hardness),
+    mind_contact_burst_ge: p => '心智在 ' + p.window_ticks + ' 刻内连续撞墙 ≥ ' + p.count + ' 次',
+    squad_loss_ratio_ge: p => '小队确证阵亡比 ≥ ' + Math.round((p.ratio||0)*100) + '%',
+    cooldown_ready: () => '行为冷却已完成',
+    target_outside_zone: () => '目标位于预设区域外',
+    always: () => '无条件恒真'
+  };
+  const ACT_CN = {
+    retreat_to_rally: p => '撤回至集结岗点 ' + (p.rally_ref||'默认'),
+    flee_target: () => '背离当前敌方目标撤退',
+    kite_at_range: p => '保持约 ' + (p.preferred_blocks||12) + ' 格距离远程风筝',
+    hold_position: () => '原地固守警戒',
+    toggle_attack: p => '切换原生近战/远程攻击模式',
+    prioritize_target: p => '重排选敌优先级' + (p.indiscriminate ? '（开启无差别）' : ''),
+    breach_path: p => '破障开路' + (p.target_preference==='specific_blocks' ? '（定向拆可见特定方块）' : p.target_preference==='visible_containers_or_beds' ? '（优先可见容器/床）' : '（拆可见阻挡）'),
+    bombard_wall: p => '远程火力轰墙' + (p.target_preference==='specific_blocks' ? '（定向轰炸可见特定方块）' : ''),
+    escort_ally: () => '贴身护卫友军核心',
+    disperse_search: () => '散开扇形搜敌',
+    trigger_capture: () => '触发眼位自动留图',
+    emit_alert: p => '向心智上报战情提醒' + (p.tag ? ' ['+p.tag+']' : '')
+  };
+
+  const TIER_CN = { normal:'普通', evolved:'进化', special:'特殊', hyper:'高阶', calamity:'灾厄', organoid:'器官', unknown:'未知' };
+  const FORM_CN = { line:'横队', column:'纵队', dispersed:'散兵', reserve:'预备队' };
+  const ORDER_CN = { march:'行军', attack_move:'行进攻击', attack_area:'区域进攻', focus_targets:'集火', guard:'驻守', retreat:'撤退', expedition:'远征', bombard_point:'空点轰炸' };
+  const EXP_CN = { scout:'侦察远征', assault:'强攻远征', expand:'扩张远征' };
+  const GRIEF_CN = { standard:'标准对抗', hardcore:'硬核抄家', safe_base:'护档模式' };
+  const KIND_CN = { damage:'前线净扣血', block_contact:'方块接触/破墙', enemy:'敌情目击/看破', vibration:'震动感知', alert:'心智告警' };
+  const RULE_CN = { alert:'战情告警', low_balance_alert:'低余额提醒', auto_capture:'自动眼位留图', local_contingency:'本地应急自卫（0唤醒）' };
+
+  const fmtPt = (v, d = 1) => {
+    if (v === undefined || v === null || v === '') return '—';
+    const n = Number(v) / 120000;
+    return Number.isFinite(n) ? n.toLocaleString('zh-CN', { maximumFractionDigits: d }) : '—';
+  };
+  const fmtPos = p => p ? `(${Math.round(p.x)}, ${Math.round(p.y)}, ${Math.round(p.z)})` : '—';
+  const el = (tag, cls, text) => {
+    const d = document.createElement(tag);
+    if (cls) d.className = cls;
+    if (text !== undefined) d.textContent = text;
+    return d;
+  };
+
+  let presets = [], currentProvider = 'opencode-go', currentMode = 'live', currentConfig = null, currentStatus = null;
+  let activeTab = 'setup';
+  let spectatorMode = 'live'; // 'live' | 'sample'
+  let currentBundle = null;
+  let selectedSkillOp = 'deploy_and_produce';
+  let toastTimer = null;
+
+  function showToast(msg, isError = false) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.className = isError ? 'toast error' : 'toast';
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, 3200);
+  }
+
+  async function api(path, options = {}) {
+    const method = options.method || 'GET';
+    const headers = { ...(options.headers || {}) };
+    if (method !== 'GET') {
+      headers['Content-Type'] = 'application/json';
+      headers['X-MW-CSRF'] = csrf;
+    }
+    const res = await fetch(path, {
+      method, cache: 'no-store', headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: '响应解析失败' }));
+    if (!res.ok || data.ok === false) throw new Error(data.error || ('请求失败 (' + res.status + ')'));
+    return data;
+  }
+
+  // Navigation switching across all 6 tabs
+  const TABS = ['setup', 'intel', 'minds', 'forces', 'skills', 'brain'];
+  function switchTab(tab) {
+    if (!TABS.includes(tab)) return;
+    activeTab = tab;
+    for (const t of TABS) {
+      $('panel-' + t).hidden = t !== tab;
+      $('tab-' + t).classList.toggle('active', t === tab);
+    }
+    $('rts-hud').hidden = tab === 'setup';
+    if (tab !== 'setup') pollSpectator();
+  }
+  for (const t of TABS) $('tab-' + t).addEventListener('click', () => switchTab(t));
+
+  // ================= RTS SPECTATOR RENDERING =================
+  function renderSpectatorBundle(bundle) {
+    currentBundle = bundle;
+    const isSample = bundle?.source === 'sample';
+    const isLive = Boolean(bundle?.live && bundle?.spectator);
+    const sp = bundle?.spectator || {};
+    const bal = sp.balance || bundle?.desk?.balance || {};
+    const vent = sp.vent_heat || bundle?.desk?.vent_heat || {};
+    const intel = sp.intel || {};
+    const minds = Array.isArray(sp.minds) ? sp.minds : [];
+    const transfers = sp.transfers?.transfers || [];
+    const cradles = Array.isArray(sp.cradles) ? sp.cradles : [];
+    const prod = sp.production || {};
+    const forces = sp.forces || {};
+    const bombards = Array.isArray(sp.bombards) ? sp.bombards : [];
+    const behavior = sp.behavior || {};
+    const mutations = Array.isArray(sp.mutations) ? sp.mutations : [];
+    const images = Array.isArray(bundle?.images) ? bundle.images : [];
+    const docs = Array.isArray(bundle?.docs) ? bundle.docs : [];
+    const algorithms = Array.isArray(bundle?.algorithms) ? bundle.algorithms : [];
+    const toolHistory = Array.isArray(bundle?.toolHistory) ? bundle.toolHistory : [];
+
+    // 0. Persistent HUD Strip
+    const srcEl = $('hud-source');
+    if (isSample) {
+      srcEl.className = 'pill pill-sample';
+      srcEl.textContent = '演示战局（非实时）';
+    } else if (isLive) {
+      srcEl.className = 'pill pill-emerald pill-live';
+      srcEl.textContent = '实时本机 · ' + (bundle.worldName || '世界');
+    } else {
+      srcEl.className = 'pill pill-muted';
+      srcEl.textContent = '等待游戏发布（可点右侧载入演示）';
+    }
+    $('rts-back-live').hidden = spectatorMode !== 'sample';
+    $('hud-vault').textContent = fmtPt(bal.vault_b) + ' / ' + fmtPt(bal.vault_cap_b);
+    $('hud-energy').textContent = fmtPt(bal.energy) + ' / ' + fmtPt(bal.energy_cap);
+    const heatReadable = vent.heat_readable !== false;
+    const heatEl = $('hud-heat');
+    heatEl.textContent = !heatReadable ? '未知' : (vent.heat ?? '—') + (vent.heat_opening || vent.vent_state === 'open' ? ' · 开胸露弱点!' : '');
+    heatEl.className = 'mono ' + (vent.heat_opening || vent.vent_state === 'open' ? 'accent-crimson' : 'accent-amber');
+    $('hud-slots').textContent = (bal.active_hatch_slots ?? '—') + ' / ' + (bal.max_hatch_slots ?? '—') + ' (队 ' + (bal.hatch_queue_len ?? '0') + ')';
+    const onlineMinds = minds.filter(m => m.online).length;
+    $('hud-minds').textContent = minds.length ? (onlineMinds + ' / ' + minds.length + ' 在线') : '—';
+    $('hud-direct').textContent = (bal.direct_used ?? '—') + ' / ' + (bal.direct_cap ?? '—');
+    $('hud-tick').textContent = '刻 ' + (sp.tick ?? bundle?.session?.tick ?? '—') + ' · ' + (GRIEF_CN[sp.structure_grief_mode] || '—');
+
+    if (bundle?.usage) {
+      $('usage-mini-badge').textContent = '今日已用 $' + Number(bundle.usage.usd || 0).toFixed(2) + ' · 近1时 ' + (bundle.usage.callsLastHour || 0) + ' 次';
+    }
+
+    // 1. TAB: VISION & INTEL
+    const arc = $('v-heat-arc');
+    const totalLen = 234.57;
+    if (!heatReadable) {
+      arc.style.strokeDashoffset = String(totalLen);
+      arc.style.stroke = 'var(--text-tertiary)';
+      $('v-heat-num').textContent = '未知';
+      $('v-vent-badge').className = 'pill pill-muted';
+      $('v-vent-badge').textContent = '热量不可读';
+    } else {
+      const h = Number(vent.heat), cap = Number(vent.heat_cap) > 0 ? Number(vent.heat_cap) : 100;
+      const ratio = Number.isFinite(h) ? Math.max(0, Math.min(1, h / cap)) : 0;
+      arc.style.strokeDashoffset = String(totalLen * (1 - ratio));
+      arc.style.stroke = (vent.heat_opening || ratio >= 0.75) ? 'var(--crimson)' : ratio >= 0.45 ? 'var(--amber)' : 'var(--emerald)';
+      $('v-heat-num').textContent = Number.isFinite(h) ? String(h) : '—';
+      $('v-heat-cap').textContent = '/ ' + cap;
+      $('v-vent-badge').className = 'pill ' + (vent.vent_state === 'open' || vent.heat_opening ? 'pill-crimson' : vent.vent_state === 'closing' ? 'pill-amber' : 'pill-emerald');
+      $('v-vent-badge').textContent = vent.vent_state === 'open' || vent.heat_opening ? '主动开胸 · 弱点暴露' : vent.vent_state === 'closing' ? '闭胸延迟 80 刻中' : '胸腔闭锁';
+    }
+    const tWrap = $('v-tendrils');
+    tWrap.replaceChildren();
+    for (let i = 0; i < 4; i++) {
+      const alive = vent.tendrils?.[i]?.alive;
+      const box = el('div', 'tendril ' + (alive === true ? 'alive' : alive === false ? 'dead' : 'unknown'));
+      box.append(el('span', 'tendril-dot'), el('span', '', '组 ' + (i + 1)), el('span', 'tendril-state', alive === true ? '完好' : alive === false ? '损毁' : '—'));
+      tWrap.append(box);
+    }
+    $('v-tendril-cnt').textContent = (vent.surviving_tendril_groups ?? '—') + ' / 4';
+    const cb = vent.cooling_breakdown || {};
+    $('v-cooling-line').textContent = heatReadable
+      ? `散热/秒：原版 ${cb.native_per_sec ?? '—'} + 心智 ${cb.mind_bonus_per_sec ?? '—'} + 开胸 ${cb.chest_open_bonus_per_sec ?? '—'} = ${cb.total_per_sec ?? '—'}`
+      : '散热拆解：读数不可用';
+
+    const wake = sp.wake || bundle?.wake || {};
+    $('v-wake-tick').textContent = '唤醒刻 ' + (wake.tick ?? '—');
+    $('v-wake-summary').textContent = wake.summary || '当前暂无新唤醒摘要。点击右上角“载入完整演示战局”可体验全量战局画面。';
+    const wr = $('v-wake-reasons');
+    wr.replaceChildren();
+    const reasonCn = { mind_alert:'心智战情告警', block_contact_burst:'前线连续撞墙', mental_domain_exposure:'精神领域无盔暴露', timer:'定时闹钟到期', low_balance:'低余额告警' };
+    for (const r of (wake.reasons || [])) wr.append(el('span', 'tag tag-amber', reasonCn[r] || r));
+    $('v-queen-pos').textContent = '母皇位置：' + (sp.queen_site ? `${sp.queen_site.dimension} ${fmtPos(sp.queen_site)}` : '未上报');
+    $('v-catalog-stats').textContent = `目录共 ${wake.catalog_total ?? 0} 条 · 新增 ${wake.new_count ?? 0} 条`;
+
+    $('v-blind-badge').className = 'pill ' + (intel.blind_mode ? 'pill-amber' : 'pill-emerald');
+    $('v-blind-badge').textContent = intel.blind_mode ? '盲盒探索开启' : '全图鉴可见';
+    const spChips = $('v-species-chips');
+    spChips.replaceChildren();
+    const disc = intel.discovered_species || [];
+    if (!disc.length) spChips.append(el('span', 'dim', '暂无已解锁物种记录'));
+    else for (const s of disc) spChips.append(el('span', 'tag tag-muted mono', s.replace(/^spore:/, '')));
+
+    // Mental Domain + Lawful Intel Inbox
+    const domWrap = $('v-domain-wrap');
+    domWrap.replaceChildren();
+    for (const p of (intel.mental_domain || [])) {
+      const box = el('div', 'domain-box');
+      const head = el('div', 'intel-top');
+      head.append(el('strong', 'accent-crimson', '精神领域无防精神头盔暴露 · 目标 ' + p.target_ref), el('span', 'tag tag-crimson mono', '坐标 ' + fmtPos(p.pos)));
+      const sub = el('div', 'muted', '该玩家处于母皇 ±256/±64 格精神领域且未佩戴防精神头盔，戴上头盔即刻切断。');
+      sub.style.fontSize = '11.5px';
+      const inv = el('div', 'inv-chips mono');
+      for (const it of (p.inventory || [])) inv.append(el('span', 'inv-chip', it.item_id.replace(/^minecraft:/, '') + ' ×' + it.count));
+      box.append(head, sub, inv);
+      domWrap.append(box);
+    }
+
+    const inbox = intel.inbox || [];
+    $('v-inbox-cnt').textContent = inbox.length + ' 条';
+    const inboxList = $('v-inbox-list');
+    inboxList.replaceChildren();
+    if (!inbox.length) {
+      inboxList.append(el('div', 'empty-state', '暂无前线情报送达。可点击顶部“载入完整演示战局”预览真实战情。'));
+    } else {
+      for (const ev of inbox) {
+        const item = el('div', 'intel-item' + (ev.read ? '' : ' unread'));
+        const top = el('div', 'intel-top');
+        const left = el('div', '', '');
+        left.style.display = 'flex'; left.style.gap = '6px'; left.style.alignItems = 'center';
+        left.append(el('span', 'tag ' + (ev.kind === 'damage' ? 'tag-crimson' : ev.kind === 'block_contact' ? 'tag-amber' : 'tag-emerald'), KIND_CN[ev.kind] || ev.kind));
+        left.append(el('strong', 'mono', ev.source_ref));
+        if (ev.species) left.append(el('span', 'muted mono', ev.species.replace(/^spore:/, '')));
+        top.append(left, el('span', 'tag ' + (ev.read ? 'tag-muted' : 'tag-amber'), ev.read ? '母皇已读' : '未读新情报'));
+
+        const p = ev.payload || {};
+        let desc = '';
+        if (ev.kind === 'block_contact') {
+          const outCn = { broken: '已破开', resisted: '受阻弹开', protected: '被领地/护家拦截' }[p.outcome] || p.outcome;
+          const hardCn = { fragile: '易碎', medium: '中等硬度', hard: '高硬墙体', unbreakable: '不可破' }[p.coarse_hardness] || p.coarse_hardness;
+          desc = `手段 ${p.method || '接触'} · 结果：${outCn} · 粗略硬度：${hardCn}` + (p.block_hint ? ` · 推断目标 ${p.block_hint}` : '');
+        } else if (ev.kind === 'damage') {
+          desc = `真实净扣血 ${p.net_hp_loss ?? '?'} 点` + (p.hp_after !== undefined ? `（剩余血量 ${p.hp_after}）` : '');
+        } else if (ev.kind === 'enemy') {
+          desc = `目击敌方 ${p.target_ref || '目标'}` + (p.see_through ? ` · 常规看破：血量 ${p.hp ?? '?'} · 手持 ${(p.held || '无').replace(/^minecraft:/, '')} · 护甲 ${(p.armor || []).map(a => a.replace(/^minecraft:/, '')).join(', ') || '无'}` : '');
+        } else if (ev.kind === 'vibration') {
+          desc = `感知 20 格内震动源（距离约 ${p.range_blocks ?? '?'} 格）`;
+        } else {
+          desc = JSON.stringify(p);
+        }
+        const meta = el('div', 'intel-meta mono');
+        meta.append(el('span', '', '上报刻 ' + ev.seen_tick), el('span', '', '经由心智 ' + (ev.node_ref || '直连')), el('span', '', '事件号 ' + ev.event_id));
+        item.append(top, el('div', 'intel-body', desc), meta);
+        inboxList.append(item);
+      }
+    }
+
+    // Vigil Eye-Level Photo Gallery
+    $('v-img-cnt').textContent = images.length + ' 张';
+    const gal = $('v-eye-gallery');
+    gal.replaceChildren();
+    if (!images.length) {
+      const em = el('div', 'empty-state', '当前存档尚未拍摄哨戒体第一视角原图。游戏内触发 capture_image 后将实时显示在此。');
+      em.style.gridColumn = '1 / -1';
+      gal.append(em);
+    } else {
+      for (const im of images) {
+        const card = el('div', 'eye-card');
+        if (im.url) {
+          const img = document.createElement('img');
+          img.className = 'eye-img';
+          img.src = im.url;
+          img.alt = '哨戒体 ' + im.unit_ref + ' 实拍画面';
+          card.append(img);
+        }
+        const meta = el('div', 'eye-meta');
+        const top = el('div', 'eye-meta-top');
+        top.append(el('strong', 'mono', im.image_id), el('span', 'tag ' + (im.read ? 'tag-emerald' : 'tag-amber'), im.read ? '已花 8 精精读' : '待阅（需 8 精）'));
+        const sub = el('div', 'muted mono', `机位 ${im.unit_ref || '—'} · 拍于刻 ${im.captured_tick ?? '—'} · 过期刻 ${im.expires_tick ?? '—'}`);
+        sub.style.fontSize = '11px';
+        meta.append(top, sub);
+        card.append(meta);
+        gal.append(card);
+      }
+    }
+
+    // 2. TAB: MINDS & LOGISTICS
+    $('m-mind-cnt').textContent = `${onlineMinds} / ${minds.length} 座在线`;
+    const mGrid = $('m-mind-grid');
+    mGrid.replaceChildren();
+    if (!minds.length) {
+      mGrid.append(el('div', 'empty-state', '暂无心智节点数据。'));
+    } else {
+      for (const m of minds) {
+        const card = el('div', 'mind-card' + (m.online ? ' online' : ''));
+        const top = el('div', 'mind-top');
+        const left = el('div', '', '');
+        left.style.display = 'flex'; left.style.gap = '6px'; left.style.alignItems = 'center';
+        left.append(el('span', 'dot ' + (m.online ? 'dot-emerald' : 'dot-muted')), el('strong', 'mono', m.node_ref));
+        left.append(el('span', 'tag ' + (m.online ? 'tag-emerald' : 'tag-muted'), m.online ? '在线' : '离线/区块卸载'));
+        if (m.is_research) left.append(el('span', 'tag tag-amber', '演化研究所'));
+        const tierLabel = m.zone_tier === 'queen_core' ? '0% 老巢核心区' : m.route_mode === 'relay' ? `中继链 ${m.relay_hops} 跳 (${Math.round((m.loss_ratio||0)*100)}% 损)` : `孤立直连 (${Math.round((m.loss_ratio||0)*100)}% 损)`;
+        top.append(left, el('span', 'tag ' + (m.zone_tier === 'queen_core' ? 'tag-emerald' : 'tag-amber'), tierLabel));
+
+        const loc = el('div', 'muted mono', `坐标 ${fmtPos(m.pos)} · 距母皇 ${m.distance_blocks !== undefined ? Math.round(m.distance_blocks) + ' 格' : '—'}`);
+        loc.style.fontSize = '11.5px';
+        const kvs = el('div', 'mind-kv-row mono');
+        const kv = (k, v, cls = '') => { const d = el('div', 'mind-kv'); d.append(el('span', '', k), el('strong', cls, v)); return d; };
+        kvs.append(
+          kv('本地可用余额', fmtPt(m.available_b) + ' 质', 'accent-emerald'),
+          kv('散热分担', '+' + (m.cooling_bonus_per_sec ?? 0) + ' 热/秒'),
+          kv('孵化槽贡献', '+' + (m.hatch_slots_bonus ?? 0) + ' 槽')
+        );
+        const rWrap = el('div', 'rule-list');
+        if ((m.rules || []).length) {
+          for (const r of m.rules) rWrap.append(el('span', 'tag tag-muted', (RULE_CN[r.rule_kind] || r.rule_kind) + ' · 余' + r.uses_left + '次'));
+        } else rWrap.append(el('span', 'dim', '暂未挂载心智告警或本地自卫预案'));
+        card.append(top, loc, kvs, rWrap);
+        mGrid.append(card);
+      }
+    }
+
+    $('m-tr-summary').textContent = `在途 ${sp.transfers?.in_transit_count ?? 0} 笔 · 净额 ${fmtPt(sp.transfers?.in_transit_b)} 质`;
+    const lt = bal.last_tribute;
+    $('m-tribute-line').textContent = lt ? `最近自然上交：心智扣 ${fmtPt(lt.local_debited_b)} · 路损 ${fmtPt(lt.distance_loss_b)} · 入总仓 ${fmtPt(lt.vault_credited_b)}（${lt.route_mode === 'relay' ? '中继 ' + lt.relay_hops + ' 跳' : '直连'}）` : '最近自然上交：暂无记录';
+    const trList = $('m-transfer-list');
+    trList.replaceChildren();
+    if (!transfers.length) trList.append(el('div', 'empty-state', '近期无生物质调拨单。'));
+    else {
+      for (const t of transfers) {
+        const item = el('div', 'transfer-item');
+        const top = el('div', 'transfer-top');
+        const ep = v => v === 'vault' ? '总仓' : v;
+        const hops = [ep(t.from), ...(t.relay_node_refs || []), ep(t.to)].join(' → ');
+        const left = el('div', '', '');
+        left.style.display = 'flex'; left.style.gap = '7px'; left.style.alignItems = 'center';
+        left.append(el('span', 'id-chip mono', t.transfer_id), el('strong', 'mono', hops));
+        const stCn = { in_transit: '在途 · 截胡蒸发50%风险', arrived: '已抵达入账', aborted: '遭半路截断', pending_refund: '待退回起点' }[t.status] || t.status;
+        const stCls = t.status === 'in_transit' ? 'tag-amber' : t.status === 'arrived' ? 'tag-emerald' : 'tag-crimson';
+        top.append(left, el('span', 'tag ' + stCls, stCn));
+        item.append(top);
+        if (t.status === 'in_transit' && t.arrive_tick && t.start_tick) {
+          const prog = Math.max(5, Math.min(100, ((Number(sp.tick || t.tick) - Number(t.start_tick)) / Math.max(1, Number(t.arrive_tick) - Number(t.start_tick))) * 100));
+          const bw = el('div', 'mini-bar-wrap');
+          const bar = el('div', 'mini-bar'); const fill = el('span', 'mini-fill'); fill.style.width = prog.toFixed(1) + '%'; bar.append(fill);
+          const remSec = Math.max(0, Math.round((Number(t.arrive_tick) - Number(sp.tick || t.tick)) / 20));
+          bw.append(bar, el('span', 'muted mono', `剩余约 ${remSec} 秒 · 距离 ${Math.round(t.distance_blocks || 0)} 格`));
+          item.append(bw);
+        }
+        const meta = el('div', 'transfer-meta mono muted');
+        meta.append(
+          el('span', '', '发出 ' + fmtPt(t.origin_debited_b, 2)),
+          el('span', '', '路损 ' + fmtPt(t.distance_loss_b, 2)),
+          el('span', Number(t.in_transit_b) > 0 ? 'accent-amber' : '', '在途 ' + fmtPt(t.in_transit_b, 2)),
+          el('span', Number(t.destination_credited_b) > 0 ? 'accent-emerald' : '', '到账 ' + fmtPt(t.destination_credited_b, 2)),
+          el('span', Number(t.abort_loss_b) > 0 ? 'accent-crimson' : '', '截损 ' + fmtPt(t.abort_loss_b, 2)),
+          el('span', '', '退回 ' + fmtPt(t.origin_refunded_b ?? t.refund_b, 2))
+        );
+        item.append(meta);
+        trList.append(item);
+      }
+    }
+
+    // Cradles & Sinker Mines (enriched with coordinates from intel.units)
+    const unitById = new Map((intel.units || []).map(u => [u.unit_ref, u]));
+    const activeCradles = cradles.filter(c => c.active).length;
+    $('m-cradle-summary').textContent = `生效 ${activeCradles} / 共 ${cradles.length} 座 · 维护 ${fmtPt(bal.cradle_energy_upkeep_per_min)} 精/分`;
+    const cGrid = $('m-cradle-grid');
+    cGrid.replaceChildren();
+    if (!cradles.length) cGrid.append(el('div', 'empty-state', '暂无已部署摇篮。'));
+    else for (const c of cradles) {
+      const u = unitById.get(c.unit_ref);
+      const card = el('div', 'facility-card');
+      const top = el('div', 'intel-top');
+      top.append(el('strong', 'mono', '摇篮 ' + c.unit_ref), el('span', 'tag ' + (c.active ? 'tag-emerald' : 'tag-muted'), c.active ? `生效 · ${c.tribute_b_per_min} 质/分` : '软休眠（停供槽与税）'));
+      const sub = el('div', 'muted mono', `坐标 ${u ? fmtPos(u) : '—'} · 维护 ${c.energy_upkeep_per_min} 精/分`);
+      sub.style.fontSize = '11px';
+      card.append(top, sub);
+      cGrid.append(card);
+    }
+
+    const sinkers = (intel.units || []).filter(u => u.species === 'spore:sinker');
+    $('m-sinker-summary').textContent = sinkers.length + ' 枚已部署';
+    const sGrid = $('m-sinker-grid');
+    sGrid.replaceChildren();
+    if (!sinkers.length) sGrid.append(el('div', 'empty-state', '当前未部署潜伏体真菌地雷。'));
+    else for (const s of sinkers) {
+      const card = el('div', 'facility-card');
+      const top = el('div', 'intel-top');
+      top.append(el('strong', 'mono', '潜伏体地雷 ' + s.unit_ref), el('span', 'tag tag-crimson', '待触发 · 25质2精'));
+      const sub = el('div', 'muted mono', `埋设坐标 ${fmtPos(s)} · 所在区域 ${s.region_ref || '核心区'}`);
+      sub.style.fontSize = '11px';
+      card.append(top, sub);
+      sGrid.append(card);
+    }
+
+    // 3. TAB: FORCES, DIRECT GUARDS, HATCHERY & BOMBARD
+    const teams = forces.teams || [];
+    const orders = forces.orders || [];
+    $('f-team-cnt').textContent = `${teams.length} 支编队 · ${orders.length} 项军令`;
+    const tList = $('f-teams-list');
+    tList.replaceChildren();
+    if (!teams.length && !orders.length) {
+      tList.append(el('div', 'empty-state', '暂无活跃军团编队或远征军令。'));
+    } else {
+      for (const tm of teams) {
+        const ord = orders.find(o => o.team_ref === tm.team_ref && !o.stopped);
+        const card = el('div', 'team-card');
+        const top = el('div', 'intel-top');
+        const left = el('div', '', '');
+        left.style.display = 'flex'; left.style.gap = '6px'; left.style.alignItems = 'center';
+        left.append(el('span', 'id-chip mono', tm.team_ref), el('strong', '', `${FORM_CN[tm.formation] || tm.formation}阵型 · ${(tm.members || []).length} 员`), el('span', 'muted mono', '队长 ' + tm.leader_ref));
+        top.append(left, el('span', 'tag ' + (ord ? 'tag-emerald' : 'tag-muted'), ord ? (ORDER_CN[ord.order_type] || ord.order_type) + (ord.expedition_mode ? '·' + (EXP_CN[ord.expedition_mode] || ord.expedition_mode) : '') : '待命驻守'));
+        card.append(top);
+        const memLine = el('div', 'muted mono', '冻结成员：' + (tm.members || []).join(', '));
+        memLine.style.fontSize = '11.5px';
+        card.append(memLine);
+        if (ord) {
+          const od = el('div', 'muted mono', `目标坐标 ${fmtPos(ord.destination)}${ord.destination?.radius ? ' (半径 ' + ord.destination.radius + ' 格)' : ''} · 无差别：${ord.indiscriminate ? '开启' : '关闭'} · 集火：${(ord.focus_targets || []).join(',') || '无'}`);
+          od.style.fontSize = '11.5px';
+          const wp = el('div', 'muted mono', `执行进度：已投递 ${ord.delivered_count}/${ord.accepted_count} · 到位 ${ord.arrived_count} · 受阻 ${ord.blocked_count}` + ((ord.waypoints || []).length ? ` · 3D 接力航点 ${ord.waypoints.map(w => w.unit_ref + fmtPos(w)).join(' / ')}` : ''));
+          wp.style.fontSize = '11.5px';
+          card.append(od, wp);
+        }
+        tList.append(card);
+      }
+    }
+
+    $('f-bombard-cnt').textContent = bombards.length + ' 个炮单';
+    const bList = $('f-bombard-list');
+    bList.replaceChildren();
+    if (!bombards.length) bList.append(el('div', 'empty-state', '当前无空点炮击任务。'));
+    else for (const bm of bombards) {
+      const card = el('div', 'team-card');
+      const top = el('div', 'intel-top');
+      top.append(el('span', 'id-chip mono', bm.order_id), el('strong', '', `${bm.aim_kind} 空点洗地`), el('span', 'tag tag-amber mono', `已射 ${bm.rounds_fired} / ${bm.max_rounds} 轮`));
+      const aimStr = bm.aim_kind === 'XYZ' ? `定点 (${bm.x}, ${bm.y}, ${bm.z})` : `线区 ${bm.aim_kind} 范围 [${bm.range_min}, ${bm.range_max}]`;
+      const meta = el('div', 'muted mono', `${aimStr} · 射手：${(bm.shooters || []).join(', ')} · 核弹许可：${bm.allow_armed_nuke ? '已开启' : '关闭'}`);
+      meta.style.fontSize = '11.5px';
+      card.append(top, meta);
+      bList.append(card);
+    }
+
+    // Direct Guards & Core Units Table
+    const directSet = new Set(forces.direct_units || []);
+    const trialMap = new Map((behavior.trials || []).map(tr => [tr.unit_ref, tr]));
+    const bindMap = behavior.bindings || {};
+    $('f-direct-cnt').textContent = `直属 ${bal.direct_used ?? directSet.size} / ${bal.direct_cap ?? '—'}`;
+    const uBody = $('f-units-body');
+    uBody.replaceChildren();
+    const combatUnits = (intel.units || []).filter(u => u.tier !== 'organoid');
+    if (!combatUnits.length) {
+      const tr = el('tr'); const td = el('td', 'empty-state', '暂无前线战斗单位记录。'); td.colSpan = 6; tr.append(td); uBody.append(tr);
+    } else {
+      for (const u of combatUnits.slice(0, 30)) {
+        const tr = el('tr');
+        tr.append(el('td', 'mono', u.unit_ref));
+        tr.append(el('td', '', u.species.replace(/^spore:/, '') + ' · ' + (TIER_CN[u.tier] || u.tier)));
+        const roleTd = el('td');
+        if (u.direct || directSet.has(u.unit_ref)) roleTd.append(el('span', 'tag tag-amber', '直属亲卫'));
+        else if (trialMap.has(u.unit_ref)) roleTd.append(el('span', 'tag tag-crimson', 'AI 试验位'));
+        else roleTd.append(el('span', 'tag tag-muted', u.team_ref ? '编队 ' + u.team_ref : '野战'));
+        tr.append(roleTd);
+        const hpTd = el('td', 'mono');
+        const hpPct = u.max_hp > 0 ? Math.max(0, Math.min(100, (u.hp / u.max_hp) * 100)) : 0;
+        const bar = el('span', 'hp-bar'); const f = el('span', 'hp-fill'); f.style.width = hpPct.toFixed(0) + '%'; bar.append(f);
+        hpTd.append(bar, el('span', '', `${Math.round(u.hp)}/${Math.round(u.max_hp)}`));
+        tr.append(hpTd);
+        tr.append(el('td', 'mono muted', fmtPos(u)));
+        const bnd = bindMap[u.unit_ref];
+        const trl = trialMap.get(u.unit_ref);
+        tr.append(el('td', 'mono', bnd ? `${bnd.template_id} v${bnd.version}` : trl ? '单兵试错中' : '原生 AI'));
+        uBody.append(tr);
+      }
+    }
+
+    // Per-Slot Hatchery & Physical Carriers
+    const slots = prod.slots || [];
+    $('f-hatch-cnt').textContent = `${bal.active_hatch_slots ?? slots.filter(s => s.locked).length} / ${bal.max_hatch_slots ?? '—'} 并发槽`;
+    const slWrap = $('f-slots-list');
+    slWrap.replaceChildren();
+    if (!slots.length) slWrap.append(el('div', 'empty-state', '当前并发孵化队列空闲。'));
+    else for (const s of slots) {
+      const row = el('div', 'slot-row' + (s.locked ? ' running' : ''));
+      const top = el('div', 'slot-top');
+      const remSec = Math.ceil((s.remaining_ticks || 0) / 20);
+      const totSec = Math.ceil((s.hatch_ticks || 200) / 20);
+      const prog = s.hatch_ticks > 0 ? Math.max(2, Math.min(100, ((s.hatch_ticks - s.remaining_ticks) / s.hatch_ticks) * 100)) : 0;
+      top.append(
+        el('strong', 'mono', (s.species || '').replace(/^spore:/, '') + (s.template_id ? ` [${s.template_id} v${s.template_ver}]` : '')),
+        el('span', 'tag ' + (s.locked ? 'tag-amber' : 'tag-muted'), s.locked ? `孵化中 · 剩 ${remSec}s / ${totSec}s` : `队列等待 (${totSec}s)`)
+      );
+      const bar = el('div', 'bar-track'); const fill = el('div', 'bar-fill ' + (s.locked ? 'amber' : 'emerald')); fill.style.width = (s.locked ? prog : 0).toFixed(1) + '%'; bar.append(fill);
+      const sub = el('div', 'muted mono', `载体 ${s.carrier_kind === 'spore:reconstructor' ? 'Womb 护壳重构体' : 'Verwa 保育体'} · 选址 ${s.placement_mode}${s.target_pos ? ' ' + fmtPos(s.target_pos) : ''}`);
+      sub.style.fontSize = '11px';
+      row.append(top, bar, sub);
+      slWrap.append(row);
+    }
+
+    const carGrid = $('f-carriers-grid');
+    carGrid.replaceChildren();
+    const carriers = prod.carriers || [];
+    if (!carriers.length) carGrid.append(el('div', 'empty-state', '当前无已落地待破壳载体。'));
+    else for (const c of carriers) {
+      const u = unitById.get(c.carrier_ref);
+      const card = el('div', 'facility-card');
+      const top = el('div', 'intel-top');
+      top.append(el('strong', 'mono', (c.carrier_kind === 'spore:reconstructor' ? 'Womb 护壳 ' : 'Verwa 保育 ') + c.carrier_ref), el('span', 'tag tag-amber', (c.species || '').replace(/^spore:/, '')));
+      const sub = el('div', 'muted mono', `坐标 ${u ? fmtPos(u) : '—'} · 血量 ${u ? Math.round(u.hp) + '/' + Math.round(u.max_hp) : '—'}`);
+      sub.style.fontSize = '11px';
+      card.append(top, sub);
+      carGrid.append(card);
+    }
+
+    // 4. TAB: RTS 31-SKILL COMMAND DECK
+    renderSkillDeck(toolHistory, sp);
+
+    // 5. TAB: BRAIN, MEMORY, BEHAVIOR AI & MATH SANDBOX
+    $('b-doc-cnt').textContent = docs.length + ' 篇私密档案';
+    const dList = $('b-doc-list');
+    dList.replaceChildren();
+    if (!docs.length) {
+      dList.append(el('div', 'empty-state', '母皇尚未撰写私有档案、复盘或自写 Skill。点击顶部“载入完整演示战局”可预览示例。'));
+    } else {
+      const catCn = { skill: '自写攻略 Skill', archive: '战场档案', debrief: '战后复盘' };
+      const catTone = { skill: 'tag-amber', archive: 'tag-emerald', debrief: 'tag-crimson' };
+      for (const d of docs) {
+        const card = el('div', 'doc-card');
+        const top = el('div', 'intel-top');
+        top.append(el('strong', '', d.title || d.doc_id), el('span', 'tag ' + (catTone[d.category] || 'tag-muted'), `${catCn[d.category] || d.category} · v${d.rev}`));
+        const tags = el('div', 'rule-list');
+        for (const tg of (d.tags || [])) tags.append(el('span', 'tag tag-muted', '#' + tg));
+        tags.append(el('span', 'dim mono', '更新于刻 ' + d.updated_tick));
+        card.append(top, tags);
+        for (const sec of (d.sections || [])) {
+          card.append(el('div', 'doc-body', sec.body || ''));
+        }
+        dList.append(card);
+      }
+    }
+
+    // Behavior Templates & Specific Blocks Translator
+    const tpls = behavior.templates || [];
+    const trials = behavior.trials || [];
+    $('b-tpl-cnt').textContent = `${tpls.length} 套定型 · ${trials.length} 只试错`;
+    const bhList = $('b-behavior-list');
+    bhList.replaceChildren();
+    if (!tpls.length && !trials.length) {
+      bhList.append(el('div', 'empty-state', '尚未创建行为积木模板或单兵试错规则。'));
+    } else {
+      const renderRulesCard = (title, badgeText, badgeTone, rules) => {
+        const card = el('div', 'behavior-card');
+        const top = el('div', 'intel-top');
+        top.append(el('strong', '', title), el('span', 'tag ' + badgeTone, badgeText));
+        card.append(top);
+        for (const r of (rules || [])) {
+          const condText = (r.conditions || []).map(c => (COND_CN[c.id] ? COND_CN[c.id](c.params || {}) : c.id)).join(' 且 ');
+          const actText = (r.actions || []).map(a => (ACT_CN[a.id] ? ACT_CN[a.id](a.params || {}) : a.id)).join('，并 ');
+          const clause = el('div', 'rule-clause');
+          clause.append(el('span', 'accent-amber mono', `[P${r.priority}] `), el('span', '', `如果【${condText}】→ 执行【${actText}】`));
+          const blocks = (r.actions || []).flatMap(a => a.params?.target_blocks || []);
+          if (blocks.length) {
+            const bw = el('div', '', '');
+            bw.style.marginTop = '4px';
+            bw.append(el('span', 'dim', '定向拆毁可见方块清单：'));
+            for (const b of blocks) bw.append(el('span', 'block-pill', b));
+            clause.append(bw);
+          }
+          card.append(clause);
+        }
+        return card;
+      };
+      for (const t of tpls) bhList.append(renderRulesCard(`模板 ${t.template_id} v${t.version} · ${t.species.replace(/^spore:/, '')}`, `已定型 · 预留 ${t.reserved_slots} 槽`, 'tag-emerald', t.rules));
+      for (const tr of trials) bhList.append(renderRulesCard(`单兵试验位 ${tr.unit_ref} · ${tr.species.replace(/^spore:/, '')}`, '低价试错中', 'tag-amber', tr.rules));
+    }
+
+    const mutWrap = $('b-mutation-list');
+    mutWrap.replaceChildren();
+    if (!mutations.length) mutWrap.append(el('div', 'dim', '当前无进行中的自然变异调权批次（tune_mutation）。'));
+    else for (const mt of mutations) {
+      const row = el('div', 'rule-clause mono');
+      row.textContent = `自然变异调权 [${mt.batch_id}]：研究心智 ${mt.node_ref} · 目标 ${mt.target_species.replace(/^spore:/, '')}${mt.template_id ? ' + 模板 ' + mt.template_id + ' v' + mt.template_ver : ''} · 档位 ${mt.level} (${mt.slot_share}) · 剩余 ${mt.draws_remaining}/${mt.initial_draws} 次`;
+      mutWrap.append(row);
+    }
+
+    // Math Sandbox Algorithms
+    $('b-alg-cnt').textContent = algorithms.length + ' 个公式';
+    const aList = $('b-alg-list');
+    aList.replaceChildren();
+    if (!algorithms.length) aList.append(el('div', 'empty-state', '母皇尚未在 math_sandbox 保存常用公式。'));
+    else for (const a of algorithms) {
+      const box = el('div', 'rule-clause');
+      box.style.marginBottom = '7px';
+      box.append(el('strong', 'mono accent-amber', a.name + '(' + (a.params || []).join(', ') + ')'), el('div', 'muted', a.description || ''), el('div', 'mono', '=> ' + a.expression));
+      aList.append(box);
+    }
+
+    // Decision Loop Timeline (newest tick first)
+    const sortedHist = [...toolHistory].sort((a, b) => Number(BigInt(b.tick || '0') - BigInt(a.tick || '0')));
+    $('b-loop-cnt').textContent = sortedHist.length + ' 条闭环回执';
+    const lBody = $('b-loop-body');
+    lBody.replaceChildren();
+    if (!sortedHist.length) {
+      const tr = el('tr'); const td = el('td', 'empty-state', '暂无工具调用与回执记录。'); td.colSpan = 5; tr.append(td); lBody.append(tr);
+    } else for (const h of sortedHist.slice(0, 60)) {
+      const tr = el('tr');
+      const g = SKILL_GUIDE[h.op] || { name: h.op };
+      tr.append(el('td', 'mono muted', h.tick));
+      const opTd = el('td');
+      opTd.append(el('strong', '', g.name), el('span', 'dim mono', ' ' + h.op));
+      tr.append(opTd);
+      const costStr = `${fmtPt(h.charged_b, 1)}质 · ${fmtPt(h.charged_e, 1)}精 · +${Number(h.heat_delta || 0).toFixed(1)}热`;
+      tr.append(el('td', 'mono muted', costStr));
+      const ok = h.accepted && !h.error;
+      const stTd = el('td');
+      stTd.append(el('span', 'tag ' + (ok ? 'tag-emerald' : 'tag-crimson'), ok ? (h.observed ? '已观测' : h.applied ? '已执行' : '已受理') : (h.error || '拒绝')));
+      tr.append(stTd);
+      const argBrief = JSON.stringify(h.args || {}).slice(0, 88);
+      const resBrief = JSON.stringify(h.private_result && Object.keys(h.private_result).length ? h.private_result : (h.public_result || {})).slice(0, 88);
+      tr.append(el('td', 'mono muted', `入参 ${argBrief} → 回执 ${resBrief}`));
+      lBody.append(tr);
+    }
+  }
+
+  function renderSkillDeck(toolHistory, sp) {
+    const byOp = new Map();
+    const asc = [...toolHistory].sort((a, b) => Number(BigInt(a.tick || '0') - BigInt(b.tick || '0')));
+    let latestOp = '';
+    for (const h of asc) {
+      if (!h.op) continue;
+      const list = byOp.get(h.op) || [];
+      list.push(h);
+      byOp.set(h.op, list);
+      latestOp = h.op;
+    }
+    const wrap = $('s-categories-wrap');
+    wrap.replaceChildren();
+    const rendererOff = sp?.renderer_status === 'unavailable';
+    for (const cat of SKILL_CATEGORIES) {
+      const sec = el('div', 'skill-cat');
+      const head = el('div', 'skill-cat-head');
+      head.append(el('div', 'skill-cat-title', cat.title), el('span', 'dim mono', cat.ops.length + ' 项'));
+      sec.append(head);
+      const grid = el('div', 'skill-grid');
+      for (const op of cat.ops) {
+        const g = SKILL_GUIDE[op] || { name: op, cost: '—', brief: '' };
+        const hist = byOp.get(op) || [];
+        const isUnavail = rendererOff && (op === 'capture_image' || op === 'read_image');
+        const btn = el('button', 'skill-btn' + (op === selectedSkillOp ? ' selected' : '') + (op === latestOp ? ' recent-cast' : ''));
+        btn.type = 'button';
+        const top = el('div', 'skill-btn-top');
+        top.append(el('span', 'skill-name', g.name), el('span', 'skill-cost', g.cost));
+        const foot = el('div', 'skill-foot mono');
+        foot.append(
+          el('span', isUnavail ? 'accent-crimson' : (op === latestOp ? 'accent-emerald' : ''), isUnavail ? '无渲染端停用' : (op === latestOp ? '● 刚刚施放' : '观战只读')),
+          el('span', '', hist.length ? `已调 ${hist.length} 次` : '0 次')
+        );
+        btn.append(top, el('div', 'skill-brief', g.brief), foot);
+        btn.addEventListener('click', () => {
+          selectedSkillOp = op;
+          renderSkillDeck(toolHistory, sp);
+        });
+        grid.append(btn);
+      }
+      sec.append(grid);
+      wrap.append(sec);
+    }
+    renderSkillInspector(selectedSkillOp, byOp.get(selectedSkillOp) || []);
+  }
+
+  function renderSkillInspector(op, hist) {
+    const g = SKILL_GUIDE[op];
+    const spec = (boot.tools || []).find(t => t.op === op);
+    if (!g) return;
+    $('si-title').textContent = g.name + ' · 操作说明书';
+    $('si-op').textContent = op;
+    const body = $('si-body');
+    body.replaceChildren();
+    const banner = el('div', 'beginner-hint', '观战只读 · 该操作由母皇大模型在游戏内自主触发，人不可手动点击施放。');
+    const dl = el('dl', 'spec-dl');
+    const addRow = (k, v) => { dl.append(el('dt', '', k), el('dd', '', v)); };
+    addRow('一句话作用', g.brief);
+    addRow('执行层', spec?.layer === 'java_bridge' ? 'Java 游戏主线程裁判（真实世界生效）' : 'Node 本地母皇私密大脑（0 游戏精力/热量）');
+    addRow('资源消耗', g.cost);
+    addRow('前置条件', g.pre);
+    addRow('机制与限制', g.mech);
+    if (spec?.description) addRow('协议摘要', spec.description);
+    body.append(banner, dl);
+
+    const last = hist.at(-1);
+    const recHead = el('div', 'deck-head');
+    recHead.style.marginTop = '12px';
+    recHead.append(el('strong', '', '最近一次真实调用与游戏回执'), el('span', 'tag ' + (last ? (last.accepted && !last.error ? 'tag-emerald' : 'tag-crimson') : 'tag-muted'), last ? '刻 ' + last.tick : '尚无调用'));
+    body.append(recHead);
+    if (!last) {
+      body.append(el('div', 'empty-state', '本局母皇尚未调用此技能。载入完整演示战局可查看常见技能的真实入参与回执样本。'));
+    } else {
+      body.append(el('div', 'dim', '真实入参 (args)：'), el('pre', 'code-pre', JSON.stringify(last.args || {}, null, 2)));
+      const resPayload = Object.keys(last.private_result || {}).length ? last.private_result : (last.public_result || {});
+      const lbl = el('div', 'dim', '游戏主线程回执 (result)：');
+      lbl.style.marginTop = '8px';
+      body.append(lbl, el('pre', 'code-pre', JSON.stringify({ accepted: last.accepted, applied: last.applied, charged_b: fmtPt(last.charged_b, 2), charged_e: fmtPt(last.charged_e, 2), heat_delta: last.heat_delta, error: last.error, result: resPayload }, null, 2)));
+    }
+  }
+
+  async function pollSpectator() {
+    if (spectatorMode === 'sample') return;
+    try {
+      const data = await api('/api/spectator');
+      renderSpectatorBundle(data);
+    } catch { /* keep last view */ }
+  }
+
+  $('rts-load-sample').addEventListener('click', async () => {
+    try {
+      const sample = await api('/api/spectator/sample');
+      spectatorMode = 'sample';
+      renderSpectatorBundle(sample);
+      showToast('已载入完整演示战局（非实时数据）');
+    } catch (e) { showToast(e.message, true); }
+  });
+  $('rts-back-live').addEventListener('click', () => {
+    spectatorMode = 'live';
+    pollSpectator();
+    showToast('已切换回本地实时存档监听');
+  });
+
+  // ================= SETUP CONSOLE LOGIC =================
+  function renderPresets() {
+    const wrap = $('preset-grid');
+    wrap.replaceChildren();
+    for (const p of presets) {
+      const btn = el('button', 'preset-card' + (p.id === currentProvider ? ' selected' : ''));
+      btn.type = 'button';
+      btn.append(el('div', 'preset-name', p.label), el('div', 'preset-meta', p.badge));
+      btn.addEventListener('click', () => {
+        currentProvider = p.id;
+        renderPresets();
+        $('cfg-model').value = p.model || '';
+        $('cfg-baseurl').value = p.baseUrl || '';
+        $('cfg-images').value = String(p.supportsImages);
+        updateStepper();
+      });
+      wrap.append(btn);
+    }
+  }
+
+  function setMode(mode) {
+    currentMode = mode === 'mock' ? 'mock' : 'live';
+    $('mode-live').classList.toggle('active', currentMode === 'live');
+    $('mode-mock').classList.toggle('active', currentMode === 'mock');
+    updateStepper();
+  }
+  $('mode-live').addEventListener('click', () => setMode('live'));
+  $('mode-mock').addEventListener('click', () => setMode('mock'));
+  $('toggle-key-vis').addEventListener('click', () => {
+    const inp = $('cfg-apikey');
+    inp.type = inp.type === 'text' ? 'password' : 'text';
+  });
+
+  function collectConfigPayload() {
+    const imgRaw = $('cfg-images').value;
+    return {
+      provider: currentProvider,
+      model: $('cfg-model').value.trim(),
+      baseUrl: $('cfg-baseurl').value.trim(),
+      supportsImages: imgRaw === 'true' ? true : imgRaw === 'false' ? false : 'auto',
+      apiKey: $('cfg-apikey').value.trim(),
+      worldDir: $('cfg-world').value.trim(),
+      mode: currentMode,
+      limits: {
+        dailyCostUsdCap: Number($('lim-cost').value),
+        maxApiCallsPerHour: Math.round(Number($('lim-hour').value)),
+        maxToolCallsPerTurn: Math.round(Number($('lim-turn').value)),
+        requestTimeoutMs: Math.round(Number($('lim-timeout').value) * 1000)
+      }
+    };
+  }
+
+  function applyConfigToForm(cfg) {
+    currentConfig = cfg;
+    currentProvider = cfg.provider || 'opencode-go';
+    renderPresets();
+    $('cfg-model').value = cfg.model || '';
+    $('cfg-baseurl').value = cfg.baseUrl || '';
+    $('cfg-images').value = String(cfg.supportsImages ?? 'auto');
+    $('cfg-world').value = cfg.worldDir || '';
+    $('cfg-apikey').value = '';
+    setMode(cfg.mode || 'live');
+    if (cfg.limits) {
+      $('lim-cost').value = String(cfg.limits.dailyCostUsdCap ?? 2);
+      $('lim-hour').value = String(cfg.limits.maxApiCallsPerHour ?? 120);
+      $('lim-turn').value = String(cfg.limits.maxToolCallsPerTurn ?? 12);
+      $('lim-timeout').value = String(Math.round((cfg.limits.requestTimeoutMs ?? 45000) / 1000));
+    }
+    const badge = $('key-saved-badge');
+    if (cfg.hasApiKey) {
+      badge.className = 'pill pill-emerald';
+      badge.textContent = '已保存在本地 · ' + cfg.apiKeyMask;
+    } else if (cfg.envApiKeyActive) {
+      badge.className = 'pill pill-emerald';
+      badge.textContent = '已通过 MW_API_KEY 注入';
+    } else {
+      badge.className = 'pill pill-amber';
+      badge.textContent = '尚未保存本地密钥';
+    }
+    updateStepper();
+  }
+
+  function renderWorldCheck(check) {
+    const badge = $('world-badge');
+    const tagsEl = $('world-status-tags');
+    tagsEl.replaceChildren();
+    if (!check || check.bridgeStatus === 'empty') {
+      badge.className = 'pill pill-muted'; badge.textContent = '未选择存档';
+      $('world-status-name').textContent = '尚未选择存档目录';
+      $('world-status-detail').textContent = check?.detail || '';
+      updateStepper(check);
+      return;
+    }
+    $('world-status-name').textContent = check.worldName || '世界存档';
+    $('world-status-detail').textContent = check.detail || '';
+    const map = { ready:['pill-emerald','母皇已就绪'], waiting_matriarch:['pill-emerald','已授权待诞生'], needs_setup:['pill-amber','待游戏内授权'], nested_bridge_dir:['pill-crimson','多选了一层'], no_level_dat:['pill-crimson','缺少 level.dat'], missing:['pill-crimson','目录不存在'] };
+    const [cls, lbl] = map[check.bridgeStatus] || ['pill-muted', check.bridgeLabel || '待校验'];
+    badge.className = 'pill ' + cls; badge.textContent = lbl;
+    tagsEl.append(el('span', 'tag ' + (check.hasLevelDat ? 'tag-emerald' : 'tag-crimson'), check.hasLevelDat ? 'level.dat 有效' : '缺少 level.dat'));
+    if (check.griefMode) tagsEl.append(el('span', 'tag tag-muted', '护家：' + check.griefMode));
+    if (check.tick !== null && check.tick !== undefined) tagsEl.append(el('span', 'tag tag-muted mono', '刻 ' + check.tick));
+    updateStepper(check);
+  }
+
+  function updateStepper(wc) {
+    const worldCheck = wc || currentStatus?.worldCheck || null;
+    const s1 = Boolean($('cfg-model').value.trim()) && (currentMode === 'mock' || Boolean($('cfg-apikey').value.trim()) || Boolean(currentConfig?.hasApiKey) || Boolean(currentConfig?.envApiKeyActive));
+    const s2 = Boolean(worldCheck?.valid);
+    const s3 = Boolean(worldCheck?.valid && worldCheck.requiresSetup === false);
+    const s4 = currentStatus?.status === 'running';
+    const set = (i, done, cur, desc) => {
+      $('step-' + i).className = 'step-item' + (done ? ' done' : cur ? ' current' : '');
+      $('step-' + i + '-num').textContent = done ? '✓' : String(i);
+      $('step-' + i + '-desc').textContent = desc;
+    };
+    set(1, s1, !s1, s1 ? `${currentProvider} · ${$('cfg-model').value.trim()}` : '选模型并填写 API Key');
+    set(2, s2, s1 && !s2, s2 ? worldCheck.worldName : '点浏览或自动发现存档');
+    set(3, s3, s2 && !s3, s3 ? `已授权 · ${worldCheck.griefMode || 'standard'}` : '进游戏执行 setup');
+    set(4, s4, s3 && !s4, currentStatus?.label || '未启动');
+  }
+
+  function renderDiscoveredWorlds(worlds) {
+    $('discovered-wrap').hidden = false;
+    $('discovered-title').textContent = '已发现的本机存档（' + worlds.length + ' 个）';
+    const list = $('discovered-list');
+    list.replaceChildren();
+    if (!worlds.length) {
+      const em = el('div', 'empty-state', '未在常见启动器目录发现存档，请点“浏览文件夹”直接点选。');
+      em.style.gridColumn = '1 / -1';
+      list.append(em);
+      return;
+    }
+    const sel = $('cfg-world').value.trim().toLowerCase();
+    for (const w of worlds) {
+      const btn = el('button', 'save-card' + (w.normalizedPath.toLowerCase() === sel ? ' active' : ''));
+      btn.type = 'button'; btn.title = w.normalizedPath;
+      const top = el('div', 'save-card-top');
+      top.append(el('span', 'save-name', w.worldName), el('span', 'tag ' + (w.bridgeStatus === 'needs_setup' ? 'tag-amber' : 'tag-emerald'), w.bridgeLabel));
+      const meta = el('div', 'save-meta mono');
+      meta.append(el('span', '', w.versionLabel || '本地存档'), el('span', '', w.mtimeMs ? new Date(w.mtimeMs).toLocaleDateString('zh-CN') : ''));
+      btn.append(top, meta);
+      btn.addEventListener('click', () => {
+        $('cfg-world').value = w.normalizedPath;
+        renderWorldCheck(w);
+        renderDiscoveredWorlds(worlds);
+        showToast('已选中存档：' + w.worldName);
+      });
+      list.append(btn);
+    }
+  }
+
+  function renderStatus(data) {
+    currentStatus = data;
+    const active = ['waiting_setup', 'waiting_matriarch', 'waiting_tick', 'running'].includes(data.status);
+    const tone = data.status === 'running' ? 'running' : data.status === 'error' ? 'error' : active ? 'waiting' : '';
+    $('top-status-chip').className = 'status-chip' + (tone ? ' ' + tone : '');
+    $('top-status-dot').className = 'dot ' + (data.status === 'running' ? 'dot-emerald' : data.status === 'error' ? 'dot-crimson' : active ? 'dot-amber' : 'dot-muted');
+    $('top-status-text').textContent = data.label || '未启动';
+    $('top-quick-action').textContent = active ? '停止母皇' : '启动母皇';
+    $('top-quick-action').className = active ? 'btn btn-danger btn-sm' : 'btn btn-primary btn-sm';
+    $('run-banner').className = 'run-banner' + (tone ? ' ' + tone : '');
+    $('run-status-label').textContent = data.label || '未启动';
+    $('run-meta-right').textContent = data.pid ? ('PID ' + data.pid) : (data.sessionTick ? ('刻 ' + data.sessionTick) : '待机');
+    $('run-status-msg').textContent = data.message || '';
+    $('run-status-advice').hidden = !data.advice;
+    $('run-status-advice').textContent = data.advice || '';
+    $('btn-stop').disabled = !active;
+    $('btn-restart').disabled = !active;
+
+    const logs = data.logs || [];
+    $('log-count-badge').textContent = logs.length + ' 条';
+    const lb = $('log-body');
+    lb.replaceChildren();
+    if (!logs.length) lb.append(el('div', 'dim', '暂无运行日志。'));
+    else for (const l of logs.slice(-80)) {
+      const row = el('div', 'log-line');
+      row.append(el('span', 'dim', (l.ts || '').slice(11, 19)), el('span', 'log-lvl-' + (l.level || 'info'), (l.level || 'info').toUpperCase()), el('span', '', l.text || ''));
+      lb.append(row);
+    }
+    if (data.worldCheck && data.worldCheck.normalizedPath === $('cfg-world').value.trim()) renderWorldCheck(data.worldCheck);
+    else updateStepper();
+  }
+
+  $('btn-browse-world').addEventListener('click', async () => {
+    $('btn-browse-world').disabled = true;
+    try {
+      const res = await api('/api/world/browse', { method: 'POST', body: { initialDir: $('cfg-world').value.trim() } });
+      if (res.unsupported) showToast(res.message, true);
+      else if (!res.cancelled && res.path) { $('cfg-world').value = res.path; if (res.worldCheck) renderWorldCheck(res.worldCheck); showToast('已选中存档目录'); }
+    } catch (e) { showToast(e.message, true); } finally { $('btn-browse-world').disabled = false; }
+  });
+  $('btn-discover-worlds').addEventListener('click', async () => {
+    $('btn-discover-worlds').disabled = true;
+    try {
+      const res = await api('/api/world/discover', { method: 'POST', body: {} });
+      renderDiscoveredWorlds(res.worlds || []);
+      showToast('扫描完成，共发现 ' + (res.worlds?.length || 0) + ' 个有效存档');
+    } catch (e) { showToast(e.message, true); } finally { $('btn-discover-worlds').disabled = false; }
+  });
+  const inspectWorld = async () => {
+    try { const r = await api('/api/world/inspect', { method: 'POST', body: { worldDir: $('cfg-world').value.trim() } }); renderWorldCheck(r.worldCheck); }
+    catch (e) { showToast(e.message, true); }
+  };
+  $('btn-check-world').addEventListener('click', inspectWorld);
+  let wTimer; $('cfg-world').addEventListener('input', () => { clearTimeout(wTimer); wTimer = setTimeout(inspectWorld, 400); });
+  $('cfg-model').addEventListener('input', () => updateStepper());
+  $('cfg-apikey').addEventListener('input', () => updateStepper());
+  $('btn-save-only').addEventListener('click', async () => {
+    try { const r = await api('/api/config', { method: 'POST', body: collectConfigPayload() }); applyConfigToForm(r.config); if (r.worldCheck) renderWorldCheck(r.worldCheck); showToast('配置已安全保存至本地'); }
+    catch (e) { showToast(e.message, true); }
+  });
+  const saveAndStart = async () => {
+    $('btn-save-start').disabled = true;
+    try { const r = await api('/api/agent/start', { method: 'POST', body: { config: collectConfigPayload() } }); if (r.config) applyConfigToForm(r.config); await pollStatus(); showToast('已保存配置并启动母皇会话'); }
+    catch (e) { showToast(e.message, true); } finally { $('btn-save-start').disabled = false; }
+  };
+  $('btn-save-start').addEventListener('click', saveAndStart);
+  const stopRun = async () => { try { await api('/api/agent/stop', { method: 'POST', body: {} }); await pollStatus(); showToast('已停止母皇大脑'); } catch (e) { showToast(e.message, true); } };
+  $('btn-stop').addEventListener('click', stopRun);
+  $('btn-restart').addEventListener('click', async () => { try { await api('/api/agent/restart', { method: 'POST', body: {} }); await pollStatus(); showToast('正在重启母皇会话'); } catch (e) { showToast(e.message, true); } });
+  $('top-quick-action').addEventListener('click', () => ['waiting_setup', 'waiting_matriarch', 'waiting_tick', 'running'].includes(currentStatus?.status) ? stopRun() : saveAndStart());
+
+  for (const btn of document.querySelectorAll('[data-copy]')) {
+    btn.addEventListener('click', async () => {
+      const cmd = btn.getAttribute('data-copy');
+      try { await navigator.clipboard.writeText(cmd); showToast('已复制：' + cmd); } catch { showToast('请手动复制：' + cmd); }
+    });
+  }
+  $('log-toggle').addEventListener('click', () => {
+    const b = $('log-body'); b.hidden = !b.hidden;
+    $('log-toggle').setAttribute('aria-expanded', String(!b.hidden));
+  });
+
+  async function pollStatus() {
+    try { renderStatus(await api('/api/status')); } catch {}
+  }
+
+  async function bootstrap() {
+    try {
+      const r = await api('/api/config');
+      presets = r.presets || [];
+      applyConfigToForm(r.config);
+      if (r.worldCheck) renderWorldCheck(r.worldCheck);
+    } catch {}
+    await pollStatus();
+    await pollSpectator();
+    setInterval(pollStatus, 2000);
+    setInterval(() => { if (activeTab !== 'setup') pollSpectator(); }, 2000);
+  }
+  window.MWConsole = { switchTab, pollStatus, pollSpectator };
+  bootstrap();
+})();
+</script>
+</body>
+</html>

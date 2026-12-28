@@ -294,4 +294,54 @@ public final class MindNetworkManager implements MindNetworkService {
         out.add("minds", rows);
         return out;
     }
+
+    /** Local read-only spectator projection with live coordinates, route tier and attached rules. */
+    public JsonArray spectatorMinds(GovernanceSnapshot g) {
+        JsonArray out = new JsonArray();
+        for (Node n : nodes.values()) {
+            Sample s = n.sample;
+            JsonObject row = new JsonObject();
+            row.addProperty("node_ref", s.ref);
+            row.addProperty("region_ref", s.region);
+            row.addProperty("dimension", s.dimension);
+            JsonObject pos = new JsonObject();
+            pos.addProperty("x", s.pos.x());
+            pos.addProperty("y", s.pos.y());
+            pos.addProperty("z", s.pos.z());
+            row.add("pos", pos);
+            boolean activeNode = n.active();
+            row.addProperty("online", activeNode);
+            row.addProperty("loaded", n.loaded);
+            row.addProperty("lost", n.lost);
+            row.addProperty("dormant", s.dormant);
+            row.addProperty("is_research", s.ref.equals(research));
+            row.addProperty("balance_b", encodeFixed(n.balance));
+            row.addProperty("reserved_b", encodeFixed(n.reserved()));
+            row.addProperty("available_b", encodeFixed(accounts.frozen(s.ref) ? 0 : n.free()));
+            row.addProperty("sampled_tick", encodeTick(s.tick));
+            row.addProperty("cooling_bonus_per_sec", activeNode ? g.mindCoolingPerSec() : 0.0);
+            row.addProperty("hatch_slots_bonus", activeNode ? g.hatchSlotsPerMind() : 0);
+            if (linked && vault != null && s.dimension.equals(dimension)) {
+                double dist = SupplyNetwork.distance(vault, s.pos);
+                boolean core = dist <= g.supplyFreeRadiusBlocks() && Math.abs((long) vault.y() - s.pos.y()) <= 64;
+                row.addProperty("distance_blocks", dist);
+                row.addProperty("zone_tier", core ? "queen_core" : "mind_zone");
+                try {
+                    SupplyNetwork.Route r = route(vault, s.pos, g);
+                    row.addProperty("route_mode", r.mode());
+                    row.addProperty("relay_hops", r.relayNodeRefs().size());
+                    row.addProperty("loss_ratio", r.lossRatio());
+                    JsonArray hops = new JsonArray();
+                    r.relayNodeRefs().forEach(hops::add);
+                    row.add("relay_node_refs", hops);
+                } catch (RuntimeException ignored) {
+                    row.addProperty("route_mode", "direct");
+                    row.addProperty("relay_hops", 0);
+                }
+            }
+            row.add("rules", rules.spectatorRules(s.ref));
+            out.add(row);
+        }
+        return out;
+    }
 }
