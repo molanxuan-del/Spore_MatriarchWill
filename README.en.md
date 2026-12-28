@@ -5,7 +5,7 @@
 [![Minecraft 1.20.1](https://img.shields.io/badge/Minecraft-1.20.1-62B47A?style=flat-square)](https://www.minecraft.net/)
 [![Forge 47.4.10](https://img.shields.io/badge/Forge-47.4.10-E07A5F?style=flat-square)](https://files.minecraftforge.net/)
 [![Spore 2.2.1b](https://img.shields.io/badge/Fungal%20Infection%3A%20Spore-2.2.1b-8E5572?style=flat-square)](https://www.curseforge.com/minecraft/mc-mods/fungal-infection-spore)
-[![Release v0.2.0](https://img.shields.io/badge/Release-v0.2.0-2563EB?style=flat-square)](https://github.com/molanxuan-del/Spore_MatriarchWill/releases/tag/v0.2.0-b3.1)
+[![Release v0.2.0](https://img.shields.io/badge/Release-v0.2.0-2563EB?style=flat-square)](https://github.com/molanxuan-del/Spore_MatriarchWill/releases/tag/v0.2.0-b3.1.1)
 [![License GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
 [![31 Atomic Tools](https://img.shields.io/badge/Atomic%20Tools-31-0EA5E9?style=flat-square)](shared/tools-manifest.json)
 [![132 Configs](https://img.shields.io/badge/Configs-132-10B981?style=flat-square)](docs/matriarchwill-common.toml)
@@ -365,7 +365,7 @@ All lawful actions live in the single runtime manifest [shared/tools-manifest.js
 ## 4. Download, Install & Quick Start
 
 Download the **`v0.2.0`** all-in-one Windows bundle or standalone Mod JAR from GitHub Releases:
-- **This release**: [`releases/tag/v0.2.0-b3.1`](https://github.com/molanxuan-del/Spore_MatriarchWill/releases/tag/v0.2.0-b3.1)
+- **This release**: [`releases/tag/v0.2.0-b3.1.1`](https://github.com/molanxuan-del/Spore_MatriarchWill/releases/tag/v0.2.0-b3.1.1)
 - **Latest release**: [`releases/latest`](https://github.com/molanxuan-del/Spore_MatriarchWill/releases/latest)
 
 ### Release Assets & SHA-256 Checksums
@@ -374,7 +374,7 @@ Download the **`v0.2.0`** all-in-one Windows bundle or standalone Mod JAR from G
 |---|---:|---|---|
 | `Spore-MatriarchWill-0.2.0-B3.1-Windows-x64.zip` | `51,796,243` | `cc719c9f38f4bb51ec375a070f232c1a447cd4c71595653d44b0837c9ee320e2` | Windows all-in-one bundle: portable Node `24.24.0`, Pi `0.80.3`, OpenCode Go `deepseekv4.1-flash` preset, `母皇 Agent\启动母皇.cmd` (Full RTS Command Deck & Web Console), redacted read-only dashboard, and `mods/matriarchwill-0.2.0.jar` |
 | `matriarchwill-0.2.0.jar` | `1,081,425` | `7e33f7a0b06aec684c34f61ce7ccf832169e055dc35bdd4067a3981f90b484c2` | Standalone Forge Mod JAR (with read-only local spectator snapshot, physical-client code strictly isolated) |
-| `SHA256SUMS.txt` | — | Attached on Release page | Checksum verification manifest |
+| `SHA256SUMS.txt` | `203` | `2d0fa90519afa923ff1dd14afb1a7eed954448bef5857ced07f090b91b090e25` | Checksum verification manifest |
 
 > **Dependencies note**: Game binaries for Minecraft, Forge, and Fungal Infection: Spore are **not** bundled. Prepare a working **Minecraft 1.20.1 + Forge 47.4.10 + Spore 2.2.1b** instance first.
 
