@@ -1,6 +1,6 @@
 # 十分钟扩展练习
 
-以 0.2.0 / B3.1 的 31 项工具（24 个 Java、7 个 Node）、132 项治理配置为起点。先读 [冻结契约](CONTRACT_FREEZE.md)。选下面一个练习，在独立分支上做最小验证。示例使用 Java 17，类和安装方法放在同一个 `Examples` 类内。注册时传入启动装配已有的实例，避免创建孤立的表。十分钟目标是跑通本地契约，正式发布还要同步协议和游戏验证。
+以 v0.2.0 的 31 项工具（24 个 Java、7 个 Node）、132 项治理配置为起点。先读 [接口与协议契约](CONTRACT_FREEZE.md)。选下面一个练习，在独立分支上做最小验证。示例使用 Java 17，类和安装方法放在同一个 `Examples` 类内。注册时传入启动装配已有的实例，避免创建孤立的表。十分钟目标是跑通本地契约，正式发布还要同步协议和游戏验证。
 
 ```java
 import com.google.gson.*;
@@ -12,11 +12,11 @@ import java.util.*;
 import java.util.function.BiPredicate;
 ```
 
-核对 [31 项工具清单](shared/tools-manifest.json) 和 [132 键默认值](docs/matriarchwill-common.toml)。[服主手册](docs/SERVER-ADMIN-GUIDE.md) 的表格按快照顺序逐项校验，包括 `blind_species_discovery`、`cost_organ_sinker` 和 `cost_organ_sinker_e`。变更定向破障时，请同步两个动作的参数、`BehaviorTest`、`Wave4AssemblyTest` 和 Pi 校验，详见[可见表面规则](docs/B3.1-architecture.md#定向破障与轰墙)。
+核对 [31 项工具清单](shared/tools-manifest.json) 和 [132 键默认值](docs/matriarchwill-common.toml)。[服主手册](docs/SERVER-ADMIN-GUIDE.md) 的表格按快照顺序逐项校验，包括 `blind_species_discovery`、`cost_organ_sinker` 和 `cost_organ_sinker_e`。变更定向破障时，请同步两个动作的参数、行为与装配测试套件以及 Pi 校验，详见[可见表面规则](docs/B3.1-architecture.md#定向破障与轰墙)。
 
 ## 1 · 添加只读工具
 
-把以下对象追加到 `shared/tools-manifest.json` 的 `tools` 数组。这里只回报本次采样刻，模型不填写信封。先批准新清单，再注册匹配的处理器。核心逐项核对已加载声明、层级与处理器，无需修改 `QueenCore` 中的任何数量。发布基线、名称和样本由 `manifest-check.mjs`、`Wave0ContractTest` 和装配测试维护，同步更新启动器、发行检查和观察台内嵌名单。B 组保留 6 个 `node_local_docs` 和独立的 `node_local` 数学解释器，两层均禁止安装 Java 处理器。
+把以下对象追加到 `shared/tools-manifest.json` 的 `tools` 数组。这里只回报本次采样刻，模型不填写信封。先批准新清单，再注册匹配的处理器。核心逐项核对已加载声明、层级与处理器，无需修改 `QueenCore` 中的任何数量。发布基线、名称和样本由 `manifest-check.mjs`、核心契约测试和装配测试维护，同步更新启动器、发行检查和观察台内嵌名单。B 组保留 6 个 `node_local_docs` 和独立的 `node_local` 数学解释器，两层均禁止安装 Java 处理器。
 
 ```json
 {
